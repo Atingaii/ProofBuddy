@@ -18,11 +18,11 @@ const source = `${utilsSource}\n${orchestrationComponentsSource}\n${orchestratio
 // Render the actual result component: automatic closure has one result label,
 // while failed verification details remain visible and are never called proved.
 const conclusionSource = orchestrationComponentsSource.slice(
-  orchestrationComponentsSource.indexOf('export function RunConclusionCard'),
+  orchestrationComponentsSource.indexOf('export const orchestrationConclusionAnchor'),
   orchestrationComponentsSource.indexOf('export function CapabilityMatrix'),
-).replace('export function', 'function');
+).replace(/^export /gm, '');
 const conclusionContext = {
-  React, cn: (...classes) => classes.join(' '),
+  React, cn: (...classes) => classes.join(' '), cleanOrchestrationDisplayContent: (content) => content,
   CircleCheckBig: () => null, CircleX: () => null,
   MessageContent: ({ content }) => React.createElement('div', null, content),
 };
@@ -53,7 +53,6 @@ assert.match(source, /role: 'summary'/);
 assert.match(source, /function isBridgeRelayNotice\(event: Pick<OrchestrationEvent, 'kind' \| 'source' \| 'severity'>\)/);
 assert.match(source, /function canMergeAdjacentOrchestrationDelta\(previous: OrchestrationEvent \| undefined, event: OrchestrationEvent\)/);
 assert.match(source, /function orchestrationTurnDeltaContentByKey\(events: OrchestrationEvent\[\]\)/);
-assert.match(source, /function turnEndDisplayContent\(content: string, deltaContent: string\)/);
 assert.match(source, /export function orchestrationTimelineGroups\(\s*items: OrchestrationTimelineItem\[\]/);
 assert.match(source, /export function OrchestrationTimelineGroupItem\(/);
 assert.match(source, /export function groupedOrchestrationTimelineItems\(items: OrchestrationTimelineItem\[\]\)/);
@@ -64,7 +63,6 @@ assert.match(source, /const completeTurnKeys = completedOrchestrationTurnGroupKe
 assert.match(source, /group\.incomplete = terminalRun && !group\.complete && group\.items\.length > 0;/);
 assert.match(source, /visible\.push\(statusVisibleEvent\(event, index, ':status'\)\);/);
 assert.doesNotMatch(source, /contentfulTurnEnds\.has\(orchestrationTurnKey\(event\)\)/);
-assert.match(source, /const rawContent = item\.content \|\| item\.error \|\| '';/);
 assert.match(utilsSource, /function isInternalOrchestrationBootstrapEvent\(event: OrchestrationEvent\)/);
 assert.match(utilsSource, /const round = firstNumber\(event\.task\?\.round, event\.turnStartData\?\.round/);
 assert.match(utilsSource, /if \(meta\.turnInfo\) group\.turnInfo = meta\.turnInfo;/);
@@ -348,93 +346,6 @@ function orchestrationStatusContent(event) {
   return error || content || stringsTrim(event.status) || event.kind;
 }
 
-function orchestrationTurnKey(event) {
-  return `${event.runId}:${event.turnId || ''}:${event.role || ''}:${event.cli || ''}`;
-}
-
-function isBridgeRelayNotice(event) {
-  return event.source === 'bridge' && (event.kind === 'turn.delta' || event.kind === 'run.conclusion' || Boolean(event.severity));
-}
-
-function mergeDeltaContent(previous, next) {
-  if (!previous) return next;
-  if (!next) return previous;
-  if (next.startsWith(previous)) return next;
-  if (previous.endsWith(next)) return previous;
-  return previous + next;
-}
-
-function canMergeAdjacentOrchestrationDelta(previous, event) {
-  if (!previous || previous.kind !== 'turn.delta') return false;
-  return orchestrationTurnKey(previous) === orchestrationTurnKey(event)
-    && isBridgeRelayNotice(previous) === isBridgeRelayNotice(event);
-}
-
-function mergeOrchestrationDeltaEvents(events) {
-  const merged = [];
-  events.forEach((event) => {
-    if (event.kind !== 'turn.delta') {
-      merged.push(event);
-      return;
-    }
-    const content = String(event.content || '');
-    if (!stringsTrim(content)) return;
-    if (isBridgeRelayNotice(event)) {
-      merged.push({ ...event, content });
-      return;
-    }
-    const previous = merged[merged.length - 1];
-    if (!canMergeAdjacentOrchestrationDelta(previous, event)) {
-      merged.push({ ...event, content });
-      return;
-    }
-    merged[merged.length - 1] = {
-      ...previous,
-      content: mergeDeltaContent(previous.content || '', content),
-      status: event.status || previous.status,
-      error: event.error || previous.error,
-      createdAt: previous.createdAt || event.createdAt,
-      seq: previous.seq || event.seq,
-    };
-  });
-  return merged;
-}
-
-function turnEndDisplayContent(content, deltaContent) {
-  const value = stringsTrim(content);
-  const deltas = stringsTrim(deltaContent);
-  if (!value || !deltas) return value;
-  return '';
-}
-
-function visibleEventKindsAndContent(events) {
-  const ordered = mergeOrchestrationDeltaEvents(events);
-  const deltaContent = new Map();
-  ordered.forEach((event) => {
-    if (event.kind !== 'turn.delta' || isBridgeRelayNotice(event)) return;
-    const content = stringsTrim(event.content);
-    if (!content) return;
-    const key = orchestrationTurnKey(event);
-    deltaContent.set(key, mergeDeltaContent(deltaContent.get(key) || '', content));
-  });
-  return ordered.flatMap((event) => {
-    if (event.kind === 'turn.delta') {
-      const content = stringsTrim(event.content);
-      return content ? [{ kind: event.kind, seq: event.seq, content }] : [];
-    }
-    if (event.kind.startsWith('command.')) {
-      return [{ kind: event.kind, seq: event.seq, content: event.status || '' }];
-    }
-    if (event.kind === 'turn.end') {
-      const content = turnEndDisplayContent(event.content, deltaContent.get(orchestrationTurnKey(event)) || '');
-      const out = content ? [{ kind: event.kind, seq: event.seq, content }] : [];
-      if (event.error) out.push({ kind: event.kind, seq: event.seq, content: orchestrationStatusContent(event), type: 'status' });
-      return out;
-    }
-    return [];
-  });
-}
-
 const failedAssessment = orchestrationStatusContent({
   kind: 'run.error',
   content: '最终测试结果：未通过\n\n验收维度：\n- 假设审计：未通过',
@@ -480,33 +391,13 @@ assert.equal(visible.length, 2);
 assert.equal(visible[1].role, 'summary');
 assert.ok(visible[1].content.includes('最终测试结果'));
 
-const orderedProgress = visibleEventKindsAndContent([
-  { runId: 'run1', turnId: 'turn1', role: 'reviewer', cli: 'codex', kind: 'turn.delta', seq: 39, content: '我会加入两个很小的辅助引理。' },
-  { runId: 'run1', turnId: 'turn1', role: 'reviewer', cli: 'codex', kind: 'command.start', seq: 40, status: 'in_progress' },
-  { runId: 'run1', turnId: 'turn1', role: 'reviewer', cli: 'codex', kind: 'command.end', seq: 41, status: 'completed' },
-  { runId: 'run1', turnId: 'turn1', role: 'reviewer', cli: 'codex', kind: 'turn.delta', seq: 104, content: '目标 lemma 的多数 assert 基本过了。' },
-  { runId: 'run1', turnId: 'turn1', role: 'reviewer', cli: 'codex', kind: 'turn.end', seq: 122, status: 'success', content: '我会加入两个很小的辅助引理。目标 lemma 的多数 assert 基本过了。' },
-]);
-
-assert.deepEqual(orderedProgress.map((item) => item.seq), [39, 40, 41, 104]);
-assert.ok(orderedProgress[0].content.includes('辅助引理'));
-assert.ok(orderedProgress[3].content.includes('多数 assert'));
-assert.ok(!orderedProgress.some((item) => item.seq === 122));
-
-const failedTurnEnd = visibleEventKindsAndContent([
-  { runId: 'run1', turnId: 'turn1', role: 'reviewer', cli: 'codex', kind: 'turn.end', seq: 10, content: '继续编译。', error: 'codex app-server turn ended after coqc failed without a follow-up response' },
-]);
-
-assert.equal(failedTurnEnd.length, 2);
-assert.equal(failedTurnEnd[1].type, 'status');
-assert.ok(failedTurnEnd[1].content.includes('without a follow-up response'));
-
 // Exercise the real reducer, rather than a copied display implementation.
 const requireModule = createRequire(import.meta.url);
 const compiledUtils = ts.transpileModule(utilsSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const reducerContext = { exports: {}, require: name => name === './i18n' ? { uiText: {} } : requireModule(name) };
 vm.runInNewContext(compiledUtils, reducerContext);
-const renderHistory = events => reducerContext.exports.visibleOrchestrationEvents(events, 'boundary');
+const renderHistory = (events, run) => reducerContext.exports.visibleOrchestrationEvents(events, 'boundary', run);
+const replies = events => Array.from(renderHistory(events)).filter(event => event.type === 'message' && !event.internalActivity);
 const boundary = [
   { runId: 'boundary', turnId: 'turn', kind: 'turn.delta', cli: 'codex', seq: 10, content: 'Only the tail.' },
   { runId: 'boundary', turnId: 'turn', kind: 'turn.end', cli: 'codex', seq: 11, content: 'Full answer. Only the tail.' },
@@ -515,8 +406,64 @@ assert.equal(renderHistory(boundary).filter(event => event.type === 'message').m
 assert.equal(renderHistory(boundary.slice(0, 1)).find(event => event.type === 'message').content, 'Only the tail.', 'unfinished boundary remains visible');
 const complete = [{ runId: 'boundary', turnId: 'turn', kind: 'turn.start', cli: 'codex', seq: 1 },
   { runId: 'boundary', turnId: 'turn', kind: 'turn.delta', cli: 'codex', seq: 2, content: 'Full answer. ' }, ...boundary];
-assert.equal(renderHistory(complete).filter(event => event.type === 'message').map(event => event.content).join('|'), 'Full answer. Only the tail.', 'prepending turn start restores ordinary delta display without duplication');
-console.log('Latest-page boundary answers and unfinished fragments passed.');
+assert.equal(replies(complete).map(event => event.content).join('|'), 'Full answer. Only the tail.', 'prepending a page keeps the same complete answer');
+assert.equal(replies(boundary)[0].kind, 'turn.end');
+assert.equal(replies(complete)[0].kind, 'turn.end');
 
-assert.equal(renderHistory(boundary).find(event => event.type === 'message').kind, 'turn.end');
-assert.equal(renderHistory(complete).find(event => event.type === 'message').kind, 'turn.delta');
+const make = (kind, seq, content, extra = {}) => ({
+  runId: 'boundary', turnId: 'candidate', role: 'candidate-a', cli: 'codex', kind, seq, content, ...extra,
+});
+const fence = '```';
+const marker = '[PLAN_UPDATE id="P1" status="completed" progress="100"]';
+const handoff = 'Msg: to=peer; intent=review; need=independent check\nHandoff: status=resolved; changed=Proof.thy; verified=build; next=review; risks=none';
+const chunks = [
+  '## Final proof', '\n\n', fence + 'isabelle', '\n', '  ', 'qed', 'qed', '\n',
+  marker, '\n', fence, '\n\n', '[PLAN_', 'UPDATE id="P1" status="completed" progress="100"]',
+  ' Audited successfully.', '\n\n', 'Run `printf "\\n\\t"`.', '\n\n', handoff,
+];
+const liveEvents = [make('turn.start', 1, ''), ...chunks.map((text, index) => make('turn.delta', index + 2, text))];
+const expected = ['## Final proof', '', fence + 'isabelle', '  qedqed', marker, fence, '', 'Audited successfully.', '', 'Run `printf "\\n\\t"`.', ''].join('\n');
+assert.equal(replies(liveEvents)[0].content, expected, 'retain literal escapes, repeat fragments, indentation and both fence boundaries');
+assert.equal(replies([...liveEvents, liveEvents[7]])[0].content, expected, 'overlapping history and live updates dedupe by identity, preserving repeated content with distinct sequence numbers');
+const terminal = make('turn.end', 35, chunks.join(''), { status: 'success' });
+assert.equal(replies([...liveEvents, terminal]).map(event => event.content).join('|'), expected, 'a complete final answer replaces its stream exactly once');
+assert.equal(replies([...liveEvents, terminal])[0].kind, 'turn.end');
+const compactEnd = make('turn.end', 35, 'Audited successfully.', { status: 'success' });
+assert.equal(replies([...liveEvents, compactEnd]).map(event => event.content).join('|'), expected, 'a compact final summary does not replace the full streamed answer');
+const flattenedEnd = make('turn.end', 35, expected.replaceAll('\n', ' '), { status: 'success' });
+assert.equal(replies([...liveEvents, flattenedEnd]).map(event => event.content).join('|'), expected, 'a flattened copy does not replace a well-formed stream');
+
+const authenticated = { agentId: 'agent-owner' };
+const privateMessages = Array.from(renderHistory([...liveEvents, terminal], authenticated)).filter(event => event.type === 'message');
+assert.equal(privateMessages.filter(event => event.internalActivity).map(event => event.content).join('|'), handoff, 'show one exact handoff in authorized activity');
+assert.ok(!Array.from(renderHistory([...liveEvents, terminal], {})).some(event => event.content.includes('Msg: to=peer')), 'anonymous display does not expose a handoff activity row');
+
+const livePartial = replies([make('turn.delta', 1, 'Current text. [PLAN_UPDATE id="P1" status=')]);
+assert.equal(livePartial[0].content, 'Current text. ', 'unfinished protocol syntax does not flash in the live reply');
+const planActivity = renderHistory([make('turn.delta', 1, marker + ' Compiled')], authenticated);
+assert.equal(planActivity.find(event => event.type === 'message').content, 'Compiled');
+assert.equal(planActivity.find(event => event.type === 'message').internalActivity, true);
+const literals = 'Keep `' + marker + '`, an escaped \\' + marker + ', and [PLAN_UPDATE id="P1" status="not-a-status"].';
+assert.equal(replies([make('turn.delta', 1, literals)])[0].content, literals, 'quoted or invalid tags stay literal');
+const multilineLiteral = ['Keep `this example', marker, 'inside the code span`.'].join('\n');
+assert.equal(replies([make('turn.delta', 1, multilineLiteral)])[0].content, multilineLiteral);
+assert.equal(replies([make('turn.delta', 1, marker + ' 最终结论：采用候选方案。')])[0].content, '最终结论：采用候选方案。');
+assert.equal(replies([make('user.message', 1, marker)])[0].content, marker, 'user-authored text stays literal');
+
+const bridgeInfo = make('turn.delta', 1, 'Bridge routing notice', { source: 'bridge', severity: 'info' });
+const bridgeError = make('turn.delta', 2, 'Connection failed', { source: 'bridge', severity: 'error', error: 'Disconnected' });
+const failedEnd = make('turn.end', 3, '', { status: 'error', error: 'Compilation failed' });
+assert.equal(renderHistory([bridgeInfo]).find(event => event.type === 'message').internalActivity, true);
+assert.equal(replies([bridgeInfo, bridgeError])[0].content, 'Connection failed');
+assert.equal(renderHistory([failedEnd]).find(event => event.type === 'status').content, 'Compilation failed');
+const command = make('command.end', 2, '', { commandData: { id: 'build', command: 'isabelle build', exitCode: 1 } });
+const duringCommand = [make('turn.delta', 1, 'Starting the build.'), command, make('turn.delta', 3, 'The build stopped.')];
+assert.deepEqual(Array.from(renderHistory(duringCommand)).map(event => event.type), ['message', 'command', 'message'], 'preserve live command chronology');
+const withTerminal = renderHistory([...duringCommand, make('turn.end', 4, 'Starting the build.\n\nThe build stopped.')]);
+assert.deepEqual(Array.from(withTerminal).map(event => event.type), ['command', 'message'], 'a complete terminal reply does not discard its command evidence');
+const verdict = { status: 'continue', reason: 'one obligation remains', checkers: [{ name: 'build', status: 'pass' }] };
+const verifierAgents = [{ agent: 'agent-1', slot: 'codex-a', status: 'continue' }];
+const verdictItem = replies([make('verifier.verdict', 1, '', { data: { verdict, verifiers: verifierAgents } })])[0];
+assert.equal(verdictItem.verifierVerdict, verdict);
+assert.equal(verdictItem.verifierAgents, verifierAgents);
+console.log('Live fragments, history, machine activity, material errors and structured verdicts passed.');

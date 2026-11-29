@@ -1,0 +1,95 @@
+.orchestration-workspace[data-desktop-layout="true"] .orchestration-history-sidebar {
+  display: flex;
+  flex: 0 0 var(--orchestration-history-width, 280px);
+  width: var(--orchestration-history-width, 280px);
+}
+
+.orchestration-workspace[data-desktop-layout="true"] .phone-orchestration-layout {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.orchestration-workspace[data-desktop-layout="true"] .orchestration-configuration-sidebar {
+  container: orchestration-config / inline-size;
+  width: var(--orchestration-configuration-width, 360px);
+  border-top-width: 0;
+  border-left-width: 1px;
+}
+
+.orchestration-workspace[data-desktop-layout="true"] .phone-history-actions {
+  flex-wrap: wrap;
+}
+
+.orchestration-workspace[data-desktop-layout="true"] .orchestration-sidebar-collapsed {
+  display: none;
+}
+
+.orchestration-workspace[data-desktop-layout="true"] > main {
+  container: orchestration-main / inline-size;
+}
+
+@container orchestration-main (max-width: 740px) {
+  .orchestration-header-action-text {
+    display: none;
+  }
+
+  .orchestration-header-actions {
+    gap: 0.25rem;
+  }
+
+  .orchestration-header-actions .orchestration-header-agent {
+    width: 8.75rem;
+    min-width: 0;
+  }
+}
+
+@container orchestration-config (max-width: 304px) {
+  .orchestration-worker-profile-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.orchestration-sidebar-divider {
+  position: relative;
+  flex: 0 0 8px;
+  width: 8px;
+}
+
+.orchestration-sidebar-divider[role="separator"] {
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.orchestration-sidebar-divider::after {
+  position: absolute;
+  inset: 0 3px;
+  background: var(--border);
+  content: "";
+}
+
+.orchestration-sidebar-divider[role="separator"]:hover::after,
+.orchestration-sidebar-divider[data-resizing]::after,
+.orchestration-sidebar-divider:focus-visible::after {
+  background: var(--primary);
+}
+
+.orchestration-sidebar-divider:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.orchestration-sidebar-grip {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  width: 8px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  pointer-events: none;
+}

@@ -4,7 +4,7 @@ import { Button } from './ui';
 import { cn } from '../lib/utils';
 
 // Presentation only: this breakpoint also covers short, touch-driven landscape phones.
-const phoneQuery = '(max-width: 767px), (max-height: 500px) and (pointer: coarse)';
+export const phoneQuery = '(max-width: 767px), (max-height: 500px) and (pointer: coarse)';
 const topVisibleDialog = () => Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'))
   .filter((dialog) => dialog.getClientRects().length > 0 && getComputedStyle(dialog).visibility !== 'hidden').at(-1);
 

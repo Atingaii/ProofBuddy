@@ -63,7 +63,7 @@ export function MessageItem({ msg, t, readOnly = false }: { msg: Extract<ChatIte
           </Button>
         </div>
 
-        <MessageContent content={visibleContent} stripMachineContracts={stripContracts} />
+        <MessageContent content={visibleContent} t={t} />
       </div>
     </div>
   );

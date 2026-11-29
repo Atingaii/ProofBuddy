@@ -104,15 +104,36 @@ Scrolling to the top does not fetch older history; the explicit load-more
 button reads 300 earlier events and preserves the scroll anchor. These defaults
 keep the first read small; event counts are not counts of complete messages.
 For a boundary turn with a complete final answer, rendering uses that answer
-without duplicating streamed fragments. An unfinished boundary turn remains
-a clearly identified recent-history fragment. Run selection
+without duplicating streamed fragments. Latest and manual reads opt into
+`completeReply=1`. When a page starts inside a reply, the Hub reads the
+contiguous prefix in reverse sequence order and returns it in the same
+response. The prefix is bounded by 3,000 rows, 512 KiB of message text,
+and a 500 ms database deadline. A partial reply remains identified and
+the load-more button stays available when recovery reaches a limit. The
+previous browser lookback path supports Hubs without the response marker.
+Run selection
 and request cancellation still govern response ownership. Live reconnection
 catch-up uses sequential response cursors, independently of newer WebSocket
 event sequence numbers, while plan and usage projections retain full history.
 
-The events API defaults to 200 and caps each page at 1000 source events.
+The events API defaults to 200 and caps the requested page at 1,000 source
+events. With `completeReply=1`, a latest or before-page response may also
+include a contiguous prefix. `replyPrefixIncluded: true` signals that the
+server handled that opt-in, including clean and bounded partial pages.
 `hasMoreBefore` describes older history; `hasMoreAfter` describes further
-incremental pages. The extra lookahead row is never returned as page content.
+incremental pages. On latest and `beforeSeq` pages, `startsInsideReply` uses the
+excluded predecessor to identify a reply split across the page boundary.
+The normal page excludes the lookahead row. A matched row can be part of the
+requested reply prefix.
+
+A manual page whose start cuts a reply must render with one HTTP request on
+a supporting Hub. Test both complete and partial prefixes and confirm that the
+next manual cursor starts before the earliest displayed event. Realtime
+catch-up keeps its existing budget and sequential cursor.
+
+**Does reply recovery need another datastore?** It walks the SQLite run and
+sequence index used for pagination and stops at the first unrelated event.
+The same stored events, access check, and cursor semantics apply.
 
 Administrator content previews also use bounded pages (default 200, maximum
 1000). Orchestration pagination uses `beforeSeq` and returns `nextBeforeSeq`;

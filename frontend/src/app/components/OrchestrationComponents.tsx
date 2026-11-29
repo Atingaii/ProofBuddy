@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, ArrowUpToLine, Check, ChevronDown, Command, GitBranch, RefreshCw, Terminal, User, X, Sparkles, CircleCheckBig, CircleX } from 'lucide-react';
-import type { Agent, BridgeCLICapability, OrchestrationEvent, OrchestrationTimelineGroup, OrchestrationTimelineItem, OrchestrationVisibleEvent } from '../lib/types';
+import { Activity, AlertTriangle, ArrowUpToLine, Check, ChevronDown, Clipboard, Command, GitBranch, RefreshCw, Terminal, User, X, Sparkles, CircleCheckBig, CircleX } from 'lucide-react';
+import type { Agent, BridgeCLICapability, OrchestrationEvent, OrchestrationTimelineGroup, OrchestrationTimelineItem, OrchestrationVisibleEvent, VerifierVerdict } from '../lib/types';
 import type { UIText } from '../lib/i18n';
 import { Button } from './ui';
 import { OrchestrationFileList } from './OrchestrationFiles';
 import { MessageContent } from './chat/MessageContent';
 import { ApprovalCard } from './chat/ApprovalCard';
 import {
+  cleanOrchestrationDisplayContent,
   cn,
   commandData,
+  copyText,
   formatDuration,
   formatTime,
   orchestrationApprovalMode,
@@ -16,26 +18,90 @@ import {
   orchestrationEventKey,
   orchestrationParticipantLabel,
   orchestrationTurnLabel,
-  stripMachineContractLines,
 } from '../lib/utils';
+
+export const orchestrationConclusionAnchor = 'orchestration-final-conclusion';
 
 export function RunConclusionCard({ conclusion, status, t }: { conclusion: NonNullable<OrchestrationEvent['runConclusion']>; status?: string; t: UIText }) {
   const outcome = conclusion.outcome || status || t.ready;
   const positive = outcome === 'satisfied' || outcome === 'completed';
-  const obligations = conclusion.unmetObligations || [];
-  return <section className={cn('mx-auto mt-5 w-full max-w-4xl rounded-lg border-2 p-5 shadow-sm', positive ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-destructive/45 bg-destructive/10')}>
+  const chinese = t.turnPrefix === '第';
+  let outcomeLabel = outcome;
+  if (positive) outcomeLabel = t.executionCompleted;
+  else if (outcome === 'blocked') outcomeLabel = chinese ? '受阻' : 'Blocked';
+  else if (outcome === 'unsatisfied') outcomeLabel = chinese ? '有未完成项' : 'Outstanding items';
+  else if (outcome === 'errored' || outcome === 'failed') outcomeLabel = t.historyFailed;
+  else if (outcome === 'canceled' || outcome === 'cancelled') outcomeLabel = t.historyCanceled;
+  const verification = verificationStatusLabel(conclusion.verificationStatus, t);
+  const obligations = [...new Set(conclusion.unmetObligations || [])];
+  const commands = [...new Set(conclusion.buildOrAuditCommands || [])];
+  const refs = [...new Set(conclusion.evidenceRefs || [])];
+  return <section
+    id={orchestrationConclusionAnchor}
+    tabIndex={-1}
+    className={cn('mx-auto mt-5 w-full min-w-0 max-w-4xl scroll-mt-4 rounded-lg border-2 p-3 shadow-sm focus-visible:outline-2 focus-visible:outline-ring sm:p-5', positive ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-destructive/45 bg-destructive/10')}
+  >
     <div className="flex items-start gap-3">
-      <div className={cn('mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-md', positive ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' : 'bg-destructive/15 text-destructive')}>
-        {positive ? <CircleCheckBig className="h-5 w-5" /> : <CircleX className="h-5 w-5" />}
+      <div className={cn('mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md sm:size-10', positive ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' : 'bg-destructive/15 text-destructive')}>
+        {positive ? <CircleCheckBig className="size-5" aria-hidden="true" /> : <CircleX className="size-5" aria-hidden="true" />}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2"><h2 className="text-base font-bold">{t.runConclusion}</h2><span className="rounded-full border border-current/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide">{positive ? t.executionCompleted : outcome}</span></div>
-        <div className="mt-2 text-sm leading-6"><MessageContent content={conclusion.summary || t.noVisibleAnswer} /></div>
-        {obligations.length ? <div className="mt-3 border-t border-current/15 pt-3 text-xs"><div className="mb-1 font-semibold">{positive ? t.verificationRecords : t.unmetObligations}</div><ul className="list-disc space-y-1 pl-4">{[...new Set(obligations)].map((item) => <li key={item}>{item}</li>)}</ul></div> : null}
-        {conclusion.buildOrAuditCommands?.length ? <div className="mt-3 space-y-1 text-xs text-muted-foreground"><div className="font-semibold">{t.commands}</div>{conclusion.buildOrAuditCommands.map((command) => <code key={command} className="block rounded bg-background/60 px-2 py-1">{command}</code>)}</div> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-base font-bold">{t.runConclusion}</h2>
+          <span className="max-w-full rounded-full border border-current/20 px-2 py-0.5 text-[11px] font-semibold [overflow-wrap:anywhere]">
+            {outcomeLabel}
+          </span>
+          {verification && (
+            <span className="rounded-full border border-current/20 px-2 py-0.5 text-[11px] text-muted-foreground">
+              {chinese ? `独立验证：${verification}` : `Independent verification: ${verification}`}
+            </span>
+          )}
+        </div>
+        <div className="mt-2 [overflow-wrap:anywhere]"><MessageContent content={cleanOrchestrationDisplayContent(conclusion.summary) || t.noVisibleAnswer} t={t} /></div>
+        {obligations.length > 0 && (
+          <div className="mt-3 border-t border-current/15 pt-3 text-xs">
+            <h3 className="mb-1 font-semibold">{positive ? t.verificationRecords : t.unmetObligations}</h3>
+            <ul className="list-disc space-y-1 pl-4 [overflow-wrap:anywhere]">{obligations.map((item) => <li key={item}>{item}</li>)}</ul>
+          </div>
+        )}
+        {(commands.length > 0 || refs.length > 0) && (
+          <details className="group/evidence mt-3 min-w-0 rounded-md border border-current/15 bg-background/40">
+            <summary className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium marker:content-none hover:bg-muted/35">
+              <span className="min-w-0 flex-1">{chinese ? '验证依据' : 'Verification evidence'}</span>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{commands.length + refs.length}</span>
+              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/evidence:rotate-180" aria-hidden="true" />
+            </summary>
+            <div className="min-w-0 space-y-2 border-t border-current/15 p-2">
+              {commands.map((command) => (
+                <CommandEvidenceBlock key={command} value={command} label={chinese ? '命令' : 'Command'} copyLabel={chinese ? '复制命令' : 'Copy command'} t={t} />
+              ))}
+              {refs.length > 0 && (
+                <div className="min-w-0 px-1 py-1 text-xs">
+                  <h3 className="mb-1 font-medium">{chinese ? '相关文件' : 'Referenced files'}</h3>
+                  <ul className="space-y-1 text-muted-foreground [overflow-wrap:anywhere]">
+                    {refs.map((ref) => <li key={ref}><code>{ref}</code></li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </details>
+        )}
       </div>
     </div>
   </section>;
+}
+
+function verificationStatusLabel(status: string | undefined, t: UIText) {
+  if (!status) return '';
+  const chinese = t.turnPrefix === '第';
+  switch (status.toLowerCase()) {
+    case 'pass': return chinese ? '通过' : 'Passed';
+    case 'continue': return chinese ? '待核实' : 'Needs follow-up';
+    case 'fail':
+    case 'failed':
+    case 'error': return chinese ? '未通过' : 'Failed';
+    default: return chinese ? '未确认' : 'Unconfirmed';
+  }
 }
 
 export function CapabilityMatrix({ agent, t }: { agent: Agent | null; t: UIText }) {
@@ -77,48 +143,60 @@ export function CapabilityMatrix({ agent, t }: { agent: Agent | null; t: UIText 
   );
 }
 
-export function OrchestrationEventItem({ item, t }: {
+export function OrchestrationEventItem({ item, t, inTurn = false }: {
   item: OrchestrationVisibleEvent & Pick<OrchestrationEvent, 'turnStartData' | 'data'>;
   t: UIText;
+  inTurn?: boolean;
 }) {
   const isUser = item.kind === 'user.message';
   const isRun = item.kind.startsWith('run.');
+  const verdictItem = item.type === 'message' && item.kind === 'verifier.verdict' ? item : null;
+  const isReply = inTurn && item.type === 'message' && item.kind === 'turn.delta';
   const avatar = orchestrationAvatar(item, t);
   const roleLabel = orchestrationRoleLabel(item.role, item.taskName, t);
   const participant = orchestrationParticipantLabel(item.cli, item.workerSlot);
-  const title = isUser ? t.user : isRun ? t.run : participant || roleLabel;
-  const detailLabel = isUser || isRun ? '' : item.type === 'command' ? t.commands : participant ? roleLabel : '';
+  const verdictLabel = t.turnPrefix === '第' ? '独立验证' : 'Independent verification';
+  const title = verdictItem ? verdictLabel : isUser ? t.user : isRun ? t.run : participant || roleLabel;
+  const detailLabel = isUser || isRun || verdictItem ? '' : item.type === 'command' ? t.commands : participant ? roleLabel : '';
   const rawContent = item.content || item.error || '';
-  const content = isUser ? rawContent : stripMachineContractLines(rawContent);
-  const status = isUser ? '' : item.status;
+  const status = isUser ? '' : verdictItem ? verificationStatusLabel(verdictItem.verifierVerdict?.status || item.status, t) : item.status;
   const roleTone = orchestrationRoleTone(item.role, item.taskName);
 	const model = item.turnStartData?.model || (typeof item.data?.model === 'string' ? item.data.model : '');
 	const effort = item.turnStartData?.reasoningEffort || (typeof item.data?.reasoningEffort === 'string' ? item.data.reasoningEffort : '');
 	const preset = item.turnStartData?.presetName || (typeof item.data?.presetName === 'string' ? item.data.presetName : '');
 
   return (
-    <div className={cn('group mx-auto flex w-full max-w-4xl gap-4 rounded-lg border px-3 py-3', roleTone.card)}>
-      <div className="shrink-0 mt-1">
+    <div className={cn(
+      'group mx-auto flex w-full min-w-0 max-w-4xl gap-3 px-3 sm:gap-4',
+      isReply ? 'py-2 sm:pl-12' : cn('rounded-lg border py-3', roleTone.card),
+    )}>
+      {!isReply && <div className="shrink-0 mt-1">
         <div className={cn(
           "h-6 w-6 rounded-md flex items-center justify-center shadow-sm border",
           avatar.className
         )}>
           {avatar.icon}
         </div>
-      </div>
+      </div>}
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2 mb-1 min-h-6">
-          <span className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-xs font-semibold', roleTone.badge)}>{title}</span>
-          {detailLabel && <span className="text-[10px] text-muted-foreground">{detailLabel}</span>}
+        {!isReply && <div className="mb-1 flex min-h-6 min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
+          <span className={cn('max-w-full rounded-md px-1.5 py-0.5 text-xs font-semibold', roleTone.badge)}>{title}</span>
+          {detailLabel && <span className="max-w-full text-[10px] text-muted-foreground">{detailLabel}</span>}
           {item.turnInfo && <span className="text-[10px] font-medium text-muted-foreground">{orchestrationTurnLabel(item.turnInfo, t)}</span>}
-		  {model && <span className="max-w-[18rem] truncate font-mono text-[10px] text-muted-foreground" title={[preset, model, effort].filter(Boolean).join(' · ')}>{[preset, model, effort].filter(Boolean).join(' · ')}</span>}
+          {model && !verdictItem && (
+            <span className="max-w-full truncate font-mono text-[10px] text-muted-foreground sm:max-w-[18rem]" title={[preset, model, effort].filter(Boolean).join(' · ')}>
+              {[preset, model, effort].filter(Boolean).join(' · ')}
+            </span>
+          )}
           {item.createdAt && <span className="text-[10px] text-muted-foreground">{formatTime(item.createdAt)}</span>}
-          {status && <span className="ml-auto rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground">{status}</span>}
-        </div>
+          {status && <span className="ml-auto max-w-full rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground">{status}</span>}
+        </div>}
         {item.type === 'command' ? (
-          <CommandEvent event={item.command} t={t} open={commandEventIsActiveOrFailed(item.command)} />
-        ) : content ? (
-          <MessageContent content={content} stripMachineContracts={!isUser} />
+          <CommandEvent event={item.command} t={t} />
+        ) : verdictItem ? (
+          <VerifierVerdictBody item={verdictItem} t={t} />
+        ) : rawContent ? (
+          <MessageContent content={rawContent} t={t} />
         ) : item.type === 'message' && item.commands.length > 0 ? (
           <p className="text-sm text-muted-foreground">{t.noVisibleAnswer}</p>
         ) : null}
@@ -144,41 +222,77 @@ export function OrchestrationEventItem({ item, t }: {
   );
 }
 
-export function defaultCollapsedTimelineGroups(groups: OrchestrationTimelineGroup[]) {
-  const collapsed: Record<string, boolean> = {};
-  const shouldCompact = groups.length > 4;
-  const latestTurnKey = latestTurnGroupKey(groups);
-  groups.forEach((group, index) => {
-    if (group.type !== 'turn') return;
-    const isLatest = group.key === latestTurnKey || index === groups.length - 1;
-    if (shouldCompact && !isLatest && group.complete && !group.active && !group.incomplete && !group.hasError) {
-      collapsed[group.key] = true;
-    }
-  });
-  return collapsed;
+function VerifierVerdictBody({ item, t }: { item: Extract<OrchestrationVisibleEvent, { type: 'message' }>; t: UIText }) {
+  const chinese = t.turnPrefix === '第';
+  const verdict = item.verifierVerdict;
+  const agents = item.verifierAgents || [];
+  const legacyContent = item.content || item.error || '';
+  const legacyPrefix = /^Verifier(?: \(([^\r\n)]*)\))?:[ \t]*/.exec(legacyContent);
+  const legacyMetadata = agents.length === 0 ? legacyPrefix?.[1] : '';
+  const checkers = verdict?.checkers || [];
+  const evidence = verdict?.evidence || [];
+  const reason = verdict?.reason || legacyContent.slice(legacyPrefix?.[0].length || 0);
+  const visibleReason = chinese && reason === 'an independent Agent Verifier confirmed completion'
+    ? '独立验证已确认完成。'
+    : reason;
+
+  return <div className="min-w-0 [overflow-wrap:anywhere]">
+    {visibleReason && <MessageContent content={visibleReason} t={t} />}
+    {(agents.length > 0 || checkers.length > 0 || evidence.length > 0 || legacyMetadata) && (
+      <details className="group/verifier mt-2 rounded-md border border-border/70 bg-background/40">
+        <summary className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-xs font-medium marker:content-none hover:bg-muted/35">
+          {t.verificationRecords}
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/verifier:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="min-w-0 space-y-2 border-t border-border/70 px-3 py-2.5 text-xs">
+          {legacyMetadata && <p className="font-mono text-muted-foreground">{legacyMetadata}</p>}
+          {checkers.length > 0 && <VerifierCheckList checks={checkers} t={t} />}
+          {evidence.length > 0 && (
+            <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+              {evidence.map((entry, index) => <li key={index}>{entry}</li>)}
+            </ul>
+          )}
+          {agents.map((agent, index) => {
+            const participant = orchestrationParticipantLabel(agent.cli, agent.slot);
+            const label = [agent.agent, participant, agent.model].filter(Boolean).join(' · ') || (chinese ? '验证者' : 'Verifier');
+            const agentReason = agent.reason || agent.error;
+            return <div key={index} className="space-y-1.5 rounded-md border border-border/70 p-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-medium">{label}</span>
+                {agent.status && <span className="text-muted-foreground">{verificationStatusLabel(agent.status, t)}</span>}
+              </div>
+              {agentReason && agentReason !== reason && <p className="text-muted-foreground">{agentReason}</p>}
+              {agent.checks?.length ? <VerifierCheckList checks={agent.checks} t={t} /> : null}
+            </div>;
+          })}
+        </div>
+      </details>
+    )}
+  </div>;
+}
+
+function VerifierCheckList({ checks, t }: { checks: NonNullable<VerifierVerdict['checkers']>; t: UIText }) {
+  return <ul className="list-disc space-y-1.5 pl-4">
+    {checks.map((check, index) => {
+      const title = [check.name, verificationStatusLabel(check.status, t)].filter(Boolean).join(' · ');
+      return <li key={index}>
+        {title && <p className="font-medium">{title}</p>}
+        {check.reason && <p className="text-muted-foreground">{check.reason}</p>}
+        {check.target && <p><code>{check.target}</code></p>}
+        {check.evidence && <p className="text-muted-foreground">{check.evidence}</p>}
+      </li>;
+    })}
+  </ul>;
 }
 
 export function reconcileCollapsedTimelineGroups(current: Record<string, boolean>, groups: OrchestrationTimelineGroup[]) {
   const next: Record<string, boolean> = {};
-  const known = new Set(groups.map((group) => group.key));
-  const shouldCompact = groups.length > 4;
-  Object.entries(current).forEach(([key, value]) => {
-    if (known.has(key)) next[key] = value;
-  });
-  const latestTurnKey = latestTurnGroupKey(groups);
-  groups.forEach((group, index) => {
-    if (group.type !== 'turn' || Object.prototype.hasOwnProperty.call(next, group.key)) return;
-    const isLatest = group.key === latestTurnKey || index === groups.length - 1;
-    next[group.key] = shouldCompact && !isLatest && group.complete && !group.active && !group.incomplete && !group.hasError;
-  });
+  for (const group of groups) if (current[group.key]) next[group.key] = true;
   return next;
 }
 
-function latestTurnGroupKey(groups: OrchestrationTimelineGroup[]) {
-  for (let index = groups.length - 1; index >= 0; index -= 1) {
-    if (groups[index].type === 'turn') return groups[index].key;
-  }
-  return '';
+function isTimelineActivity(item: OrchestrationTimelineItem) {
+  return item.type === 'event' && (item.event.type === 'command' || item.event.internalActivity === true);
 }
 
 export function OrchestrationTimelineGroupItem({
@@ -196,12 +310,31 @@ export function OrchestrationTimelineGroupItem({
   onApprovalDecision: (requestId: string, decision: 'accept' | 'decline' | 'cancel') => void;
   t: UIText;
 }) {
+  const [activityOpen, setActivityOpen] = useState(false);
+  const activity = group.items.filter(isTimelineActivity);
+  const conversation = group.items.filter((item) => !isTimelineActivity(item));
+  const hasPendingApproval = conversation.some((item) => item.type === 'approval' && item.approval.status === 'pending');
+  const isCollapsed = collapsed && !hasPendingApproval;
+  const activityDetails = activity.length > 0 && <details open={activityOpen} onToggle={(event) => setActivityOpen(event.currentTarget.open)} className="group/activity mx-auto w-full min-w-0 max-w-4xl rounded-lg border border-border/65 bg-muted/15">
+    <summary className="flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground marker:content-none hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring">
+      <Activity className="size-3.5 shrink-0" aria-hidden="true" />
+      <span>{t.orchestrationActivity}</span>
+      {group.commandCount > 0 && <span className="tabular-nums">· {group.commandCount} {t.commands}</span>}
+      <ChevronDown className="ml-auto size-3.5 shrink-0 transition-transform group-open/activity:rotate-180" aria-hidden="true" />
+    </summary>
+    {activityOpen && <div className="min-w-0 space-y-2 border-t border-border/60 p-2">
+      {groupedOrchestrationTimelineItems(activity).map((block) => block.type === 'command-batch'
+        ? <CommandEventBatch key={block.key} items={block.items} t={t} />
+        : block.item.type === 'event' && <OrchestrationEventItem key={block.item.key} item={block.item.event} t={t} />)}
+    </div>}
+  </details>;
   if (group.type === 'standalone') {
     return (
       <>
-        {group.items.map((item) => item.type === 'event'
+        {conversation.map((item) => item.type === 'event'
           ? <OrchestrationEventItem key={item.key} item={item.event} t={t} />
           : <ApprovalCard key={item.key} item={item.approval} t={t} onDecision={onApprovalDecision} />)}
+        {activityDetails}
       </>
     );
   }
@@ -215,20 +348,18 @@ export function OrchestrationTimelineGroupItem({
   const countLabel = orchestrationTimelineGroupCountLabel(group, t);
   const stateLabel = group.incomplete ? t.turnMissingEnd : group.active ? t.running : group.hasError ? t.error : group.complete ? t.ready : t.status;
   const durationLabel = formatDuration(group.durationMs);
-  const firstMessage = group.items.find((item) => item.type === 'event' && item.event.type === 'message');
+  const firstMessage = conversation.find((item) => item.type === 'event' && item.event.type === 'message');
 
   return (
     <div className="space-y-2">
-      <div className={cn(
-        "mx-auto flex w-full max-w-4xl items-center rounded-lg border bg-muted/15 hover:bg-muted/35 focus-within:ring-1 focus-within:ring-ring",
-        group.incomplete || group.hasError ? "border-destructive/35" : roundTone.header,
-      )}>
+      <div className="mx-auto flex w-full max-w-4xl items-center rounded-lg hover:bg-muted/35 focus-within:ring-1 focus-within:ring-ring">
         <button
           type="button"
           onClick={onToggle}
           className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left focus-visible:outline-none"
-          aria-expanded={!collapsed}
-          title={collapsed ? t.expandTurn : t.collapseTurn}
+          aria-expanded={!isCollapsed}
+          disabled={hasPendingApproval}
+          title={isCollapsed ? t.expandTurn : t.collapseTurn}
         >
           <div className={cn(
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-md border shadow-sm",
@@ -256,7 +387,7 @@ export function OrchestrationTimelineGroupItem({
               )}
             </div>
           </div>
-          <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", collapsed && "-rotate-90")} />
+          <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", isCollapsed && "-rotate-90")} />
         </button>
         {firstMessage && (
           <Button
@@ -272,21 +403,16 @@ export function OrchestrationTimelineGroupItem({
           </Button>
         )}
       </div>
-      {!collapsed && (
+      {!isCollapsed && (
         <div className="space-y-3">
-          {groupedOrchestrationTimelineItems(group.items).map((block) => {
-            if (block.type === 'command-batch') {
-              return <CommandEventBatch key={block.key} items={block.items} t={t} />;
-            }
-            const item = block.item;
-            return (
+          {conversation.map((item) => (
               <div key={item.key} id={orchestrationTimelineItemAnchorID(item.key)} className="scroll-mt-4">
                 {item.type === 'event'
-                  ? <OrchestrationEventItem item={item.event} t={t} />
+                  ? <OrchestrationEventItem item={item.event} t={t} inTurn />
                   : <ApprovalCard item={item.approval} t={t} onDecision={onApprovalDecision} />}
               </div>
-            );
-          })}
+          ))}
+          {activityDetails}
           {group.incomplete && (
             <div className="mx-auto flex w-full max-w-4xl items-start gap-2 rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -347,32 +473,25 @@ function CommandEventBatch({ items, t }: { items: CommandTimelineItem[]; t: UITe
   const commands = items.map((item) => item.event.command);
   const hasActive = commands.some(commandEventIsActive);
   const hasError = commands.some(commandEventHasError);
-  const open = hasActive || hasError;
+  const chinese = t.turnPrefix === '第';
   return (
-    <details className="mx-auto w-full max-w-4xl overflow-hidden rounded-lg border border-border/70 bg-card/50" open={open}>
-      <summary className="flex cursor-pointer items-center gap-2 bg-muted/20 px-3 py-2 text-xs marker:content-none hover:bg-muted/35">
+    <details className="group/commands mx-auto w-full min-w-0 max-w-4xl rounded-lg border border-border/70 bg-card/50">
+      <summary className="flex min-w-0 cursor-pointer items-center gap-2 rounded-lg bg-muted/20 px-3 py-2 text-xs marker:content-none hover:bg-muted/35">
         {hasActive ? (
-          <RefreshCw className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+          <RefreshCw className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
         ) : hasError ? (
-          <AlertTriangle className="h-3.5 w-3.5 text-destructive" />
+          <AlertTriangle className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
         ) : (
-          <Command className="h-3.5 w-3.5 text-muted-foreground" />
+          <Command className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         )}
-        <span className="font-semibold">{t.commands}</span>
-        <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">{items.length}</span>
-        <code className="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground">
-          {commandData(commands[0]).command || t.commandEvent}
-        </code>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 font-medium">{t.commands} <span className="tabular-nums text-muted-foreground">{commands.length}</span></span>
+        {hasActive && <span className="sr-only">{t.running}</span>}
+        {hasError && <span className="sr-only">{chinese ? '有命令报告非零退出码或错误' : 'Some commands returned a nonzero exit code or an error'}</span>}
+        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/commands:rotate-180" aria-hidden="true" />
       </summary>
-      <div className="space-y-2 border-t border-border p-2">
+      <div className="min-w-0 space-y-2 border-t border-border p-2">
         {items.map((item) => (
-          <CommandEvent
-            key={item.key}
-            event={item.event.command}
-            t={t}
-            open={commandEventIsActive(item.event.command) || commandEventHasError(item.event.command)}
-          />
+          <CommandEvent key={item.key} event={item.event.command} t={t} />
         ))}
       </div>
     </details>
@@ -389,10 +508,6 @@ function commandEventHasError(event: OrchestrationEvent) {
   const data = commandData(event);
   const status = String(data.status || event.status || '').toLowerCase();
   return Boolean(event.error) || status === 'failed' || status === 'error' || (typeof data.exitCode === 'number' && data.exitCode !== 0);
-}
-
-function commandEventIsActiveOrFailed(event: OrchestrationEvent) {
-  return commandEventIsActive(event) || commandEventHasError(event);
 }
 
 function orchestrationTimelineGroupCountLabel(group: OrchestrationTimelineGroup, t: UIText) {
@@ -544,14 +659,15 @@ function OpenAIMark() {
   );
 }
 
-export function CommandEvent({ event, t, open = false }: { event: OrchestrationEvent, t: UIText, open?: boolean }) {
+export function CommandEvent({ event, t }: { event: OrchestrationEvent; t: UIText }) {
   const [, setClockTick] = useState(0);
   const data = commandData(event);
+  const chinese = t.turnPrefix === '第';
   const command = data.command || '';
-  const output = data.output || '';
-  const status = data.status || event.status || '';
+  const status = String(data.status || event.status || '').toLowerCase();
   const exitCode = typeof data.exitCode === 'number' ? data.exitCode : undefined;
-  const isActive = event.kind === 'command.start' || status === 'running' || status === 'in_progress';
+  const isActive = commandEventIsActive(event);
+  const hasError = commandEventHasError(event);
   const startedAt = typeof data.startedAt === 'number' ? data.startedAt : event.createdAt;
   const completedAt = typeof data.completedAt === 'number' ? data.completedAt : undefined;
   const durationMs = typeof data.durationMs === 'number'
@@ -568,26 +684,72 @@ export function CommandEvent({ event, t, open = false }: { event: OrchestrationE
     return () => window.clearInterval(timer);
   }, [isActive, startedAt]);
 
+  let statusLabel = '';
+  if (isActive) statusLabel = t.runningFor;
+  else if (typeof exitCode === 'number') statusLabel = chinese ? `退出码 ${exitCode}` : `Exit ${exitCode}`;
+  else if (['cancelled', 'canceled'].includes(status)) statusLabel = t.historyCanceled;
+  else if (hasError) statusLabel = t.historyFailed;
+  else if (['completed', 'success', 'succeeded'].includes(status)) statusLabel = t.executionCompleted;
+
   return (
-    <details className="rounded-md border border-border bg-background/70 overflow-hidden" open={open}>
-      <summary className="flex cursor-pointer items-center gap-2 border-b border-border bg-muted/30 px-3 py-2 text-[11px] marker:content-none">
-        {isActive ? <RefreshCw className="h-3.5 w-3.5 animate-spin text-muted-foreground" /> : <Terminal className="h-3.5 w-3.5 text-muted-foreground" />}
-        <code className="min-w-0 flex-1 truncate text-foreground">{command || t.commandEvent}</code>
-        {startedAt && <span className="shrink-0 text-[10px] text-muted-foreground">{formatTime(startedAt)}</span>}
-        {durationLabel && (
-          <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
-            {isActive ? t.runningFor : t.duration} {durationLabel}
-          </span>
+    <details className="group/command min-w-0 rounded-md border border-border bg-background/70">
+      <summary className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md bg-muted/30 px-3 py-2 text-xs marker:content-none hover:bg-muted/50">
+        {isActive
+          ? <RefreshCw className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+          : <Terminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+        <code className="min-w-0 flex-1 truncate text-foreground">{command || data.name || t.commandEvent}</code>
+        {statusLabel && (
+          <span className={cn('shrink-0 whitespace-nowrap text-[11px] tabular-nums', hasError ? 'text-destructive' : 'text-muted-foreground')}>{statusLabel}</span>
         )}
-        {status && <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">{status}</span>}
-        {typeof exitCode === 'number' && <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">exit {exitCode}</span>}
-        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/command:rotate-180" aria-hidden="true" />
       </summary>
-      {output && (
-        <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words bg-muted/40 p-3 font-mono text-[11px] leading-relaxed text-foreground/80 dark:bg-[#0f172a] dark:text-slate-200 elegant-scrollbar">
-          {output}
-        </pre>
-      )}
+      <div className="min-w-0 space-y-2 border-t border-border p-2">
+        {(startedAt || durationLabel) && (
+          <p className="flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11px] tabular-nums text-muted-foreground">
+            {startedAt ? <span>{formatTime(startedAt)}</span> : null}
+            {durationLabel && <span>{isActive ? t.runningFor : t.duration} {durationLabel}</span>}
+          </p>
+        )}
+        {command && <CommandEvidenceBlock value={command} label={chinese ? '命令' : 'Command'} copyLabel={chinese ? '复制命令' : 'Copy command'} t={t} />}
+        {data.output && <CommandEvidenceBlock value={data.output} label={chinese ? '输出' : 'Output'} copyLabel={t.copyOutput} t={t} />}
+        {event.error && event.error !== data.output && (
+          <p className="px-1 text-xs text-destructive [overflow-wrap:anywhere]">{event.error}</p>
+        )}
+      </div>
     </details>
+  );
+}
+
+function CommandEvidenceBlock({ label, copyLabel, value, t }: { label: string; copyLabel: string; value: string; t: UIText }) {
+  const [copyResult, setCopyResult] = useState<'copied' | 'failed' | null>(null);
+  useEffect(() => {
+    if (!copyResult) return;
+    const timer = window.setTimeout(() => setCopyResult(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copyResult]);
+
+  async function copyValue() {
+    try {
+      setCopyResult(await copyText(value) ? 'copied' : 'failed');
+    } catch {
+      setCopyResult('failed');
+    }
+  }
+
+  const copyFeedback = copyResult === 'copied' ? t.copied : copyResult === 'failed' ? t.copyCodeFailed : '';
+  return (
+    <div className="min-w-0 rounded-md border border-border bg-muted/30">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 border-b border-border px-2 py-0.5 text-xs">
+        <span className="font-medium">{label}</span>
+        <Button type="button" variant="ghost" size="sm" className="ml-auto h-8 gap-1 px-2 text-xs" onClick={copyValue} aria-label={copyLabel}>
+          {copyResult === 'copied' ? <Check className="size-3.5" aria-hidden="true" /> : <Clipboard className="size-3.5" aria-hidden="true" />}
+          {copyFeedback || t.copy}
+        </Button>
+        <span role="status" className="sr-only">{copyFeedback}</span>
+      </div>
+      <pre className="elegant-scrollbar m-0 max-h-72 min-w-0 max-w-full overflow-auto whitespace-pre-wrap px-2 py-2 font-mono text-xs leading-relaxed [overflow-wrap:anywhere]" tabIndex={0} aria-label={label}>
+        <code>{value}</code>
+      </pre>
+    </div>
   );
 }

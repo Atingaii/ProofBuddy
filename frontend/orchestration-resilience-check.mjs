@@ -66,7 +66,7 @@ assert.match(proofProgress, /return planItems\?\.length \? planItems : \[\];/);
 assert.doesNotMatch(proofProgress, /OrchestrationTask/);
 assert.match(workspace, /onJumpToFirstMessage=\{\(targetID\) => jumpToTimelineItem\(group\.key, targetID\)\}/);
 assert.match(workspace, /container\.scrollTo\(\{ top: container\.scrollTop \+ targetTop - containerTop - 12, behavior: 'smooth' \}\)/);
-assert.match(orchestrationComponents, /firstMessage = group\.items\.find\(\(item\) => item\.type === 'event' && item\.event\.type === 'message'\)/);
+assert.match(orchestrationComponents, /firstMessage = conversation\.find\(\(item\) => item\.type === 'event' && item\.event\.type === 'message'\)/);
 assert.match(orchestrationComponents, /aria-label=\{t\.jumpToFirstTurnMessage\}/);
 assert.match(orchestrationComponents, /id=\{orchestrationTimelineItemAnchorID\(item\.key\)\}/);
 assert.match(publicShare, /onJumpToFirstMessage=\{\(targetID\) => jumpToTimelineItem\(group\.key, targetID\)\}/);

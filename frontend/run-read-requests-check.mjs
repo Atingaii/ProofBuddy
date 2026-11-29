@@ -34,5 +34,11 @@ try {
   assert.equal(calls.length, 3, 'completed responses must not be cached across refreshes');
   calls[2].resolve({ fresh: 'refreshed' });
   assert.deepEqual(await refresh, { fresh: 'refreshed' });
-  console.log('Run read deduplication, cancellation, ignored abort and same-URL reselection passed.');
+  await assert.rejects(scope.read('/run/a/boundary', 20), { name: 'StatsTimeoutError' });
+  assert.equal(calls[3].signal.aborted, true, 'optional boundary lookback aborts at its shorter deadline');
+  const retry = scope.read('/run/a/boundary');
+  await Promise.resolve();
+  calls[4].resolve({ fresh: 'retried after deadline' });
+  assert.deepEqual(await retry, { fresh: 'retried after deadline' });
+  console.log('Run read deduplication, cancellation, ignored abort, same-URL reselection and optional deadline passed.');
 } finally { globalThis.fetch = originalFetch; }

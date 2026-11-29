@@ -612,6 +612,20 @@ export type VerifierVerdict = {
   checkers?: Array<{ name?: string; status?: string; reason?: string; code?: string; target?: string; evidence?: string }>;
 };
 
+export type OrchestrationVerifierAgent = {
+  agent?: string;
+  slot?: string;
+  cli?: string;
+  model?: string;
+  status?: string;
+  reason?: string;
+  checks?: VerifierVerdict['checkers'];
+  error?: string;
+  timedOut?: boolean;
+  attempts?: number;
+  timeoutSeconds?: number;
+};
+
 export type NativeResumeInfo = {
 	cli?: 'codex' | 'claude' | string;
 	workerSlot?: string;
@@ -801,7 +815,7 @@ export type OrchestrationTimelineGroup = {
   durationLive?: boolean;
 };
 
-export type OrchestrationVisibleEvent =
+export type OrchestrationVisibleEvent = { internalActivity?: true } & (
   | {
       type: 'message';
       key: string;
@@ -821,6 +835,8 @@ export type OrchestrationVisibleEvent =
       timelineOrder?: number;
       files?: OrchestrationFile[];
       commands: OrchestrationEvent[];
+      verifierVerdict?: VerifierVerdict;
+      verifierAgents?: OrchestrationVerifierAgent[];
     }
   | {
       type: 'command';
@@ -858,7 +874,7 @@ export type OrchestrationVisibleEvent =
       error?: string;
       createdAt?: number;
       timelineOrder?: number;
-    };
+    });
 
 export type Envelope = {
   type: string;

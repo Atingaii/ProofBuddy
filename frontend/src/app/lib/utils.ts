@@ -15,10 +15,12 @@ import type {
   OrchestrationTimelineGroup,
   OrchestrationTimelineItem,
   OrchestrationTurnInfo,
+  OrchestrationVerifierAgent,
   OrchestrationVisibleEvent,
   PublicOrchestrationRun,
   Session,
   UploadAttachment,
+  VerifierVerdict,
   WorkerPair,
 } from './types';
 
@@ -186,7 +188,7 @@ export function commandData(event: OrchestrationEvent): CommandData {
 }
 
 export function bridgeConclusionContent(event: OrchestrationEvent) {
-  return stringsTrim(event.runConclusion?.summary || event.content || event.error);
+  return event.runConclusion?.summary || event.content || event.error || '';
 }
 
 export function mergeOrchestrationEvents(current: OrchestrationEvent[], incoming: OrchestrationEvent[]) {
@@ -662,15 +664,19 @@ export function orchestrationParticipantLabel(cli?: string, workerSlot?: string)
 
 export function visibleOrchestrationEvents(events: OrchestrationEvent[], runId: string, run?: OrchestrationRun | PublicOrchestrationRun | null, t?: UIText): OrchestrationVisibleEvent[] {
   const ordered = finalizeClosedCommandSegments(mergeOrchestrationDeltaEvents(
-    mergeOrchestrationToolEvents(events.filter((event) => event.runId === runId).slice().sort(compareOrchestrationEvents))
+    mergeOrchestrationToolEvents(mergeOrchestrationEvents([], events.filter((event) => event.runId === runId)))
       .filter((event) => !isEmptyPagesReadFailureEvent(event))
   ));
+  const showHandoffs = Boolean(run && 'agentId' in run);
   const turnDeltaContent = orchestrationTurnDeltaContentByKey(ordered);
-  const startedTurns = new Set(ordered.filter((event) => event.kind === 'turn.start').map(orchestrationTurnKey));
-  // A latest-page boundary can bisect a turn. Its final answer is authoritative;
-  // keeping only the available deltas would otherwise show a misleading tail.
-  const boundaryAnswers = new Set(ordered.filter((event) => event.kind === 'turn.end'
-    && !startedTurns.has(orchestrationTurnKey(event)) && cleanOrchestrationDisplayContent(event.content)).map(orchestrationTurnKey));
+  const terminalReplies = new Map<string, { event: OrchestrationEvent; reply: OrchestrationReply; stream: OrchestrationReply; canonical: boolean }>();
+  for (const event of ordered) {
+    if (event.kind !== 'turn.end') continue;
+    const turn = orchestrationTurnKey(event);
+    const reply = projectOrchestrationReply(event.content);
+    const stream = projectOrchestrationReply(turnDeltaContent.get(turn));
+    terminalReplies.set(turn, { event, reply, stream, canonical: canonicalTurnAnswer(event, reply, stream) });
+  }
   const visible: OrchestrationVisibleEvent[] = [];
   // Starts may be hidden from the timeline, but own the stable worker identity.
   const turnMeta = new Map<string, ReturnType<typeof orchestrationVisibleTaskMeta>>();
@@ -689,8 +695,8 @@ export function visibleOrchestrationEvents(events: OrchestrationEvent[], runId: 
   ordered.forEach((event, index) => {
     if (isInternalOrchestrationBootstrapEvent(event)) return;
     if (event.kind === 'user.message') {
-      const content = stringsTrim(event.content);
-      if (!content) return;
+      const content = event.content || '';
+      if (!content.trim()) return;
       visible.push({
         type: 'message',
         key: orchestrationEventKey(event, index),
@@ -712,31 +718,26 @@ export function visibleOrchestrationEvents(events: OrchestrationEvent[], runId: 
     }
 
     if (event.kind === 'turn.delta') {
-      if (boundaryAnswers.has(orchestrationTurnKey(event)) && !isBridgeRelayNotice(event)) return;
-      const content = cleanOrchestrationDisplayContent(event.content);
-      if (!content) return;
-      visible.push({
-        type: 'message',
-        key: orchestrationEventKey(event, index),
-        runId: event.runId,
-        kind: event.kind,
-        role: event.role,
-        cli: event.cli,
-        ...orchestrationVisibleTaskMeta(event),
-        turnId: event.turnId,
-        content,
-        status: event.status,
-        error: event.error,
-        createdAt: event.createdAt,
-        timelineOrder: event.timelineOrder,
-        commands: [],
-      });
+      const relay = isBridgeRelayNotice(event);
+      const terminal = relay ? undefined : terminalReplies.get(orchestrationTurnKey(event));
+      const reply = projectOrchestrationReply(event.content || (relay ? event.error : ''), !terminal);
+      const answer = terminal?.canonical ? terminal.reply : undefined;
+      const covered = Boolean(answer && orchestrationReplyIncludes(answer.content, reply.content));
+      if (reply.content && !covered) {
+        const internal = Boolean(answer || reply.planOnly || (relay && internalOrchestrationNotice(event)));
+        visible.push(orchestrationReplyMessage(event, index, reply.content, internal));
+      }
+      if (showHandoffs && reply.handoffs && !answer?.handoffs.includes(reply.handoffs)) {
+        visible.push(orchestrationReplyMessage(event, index, reply.handoffs, true, ':handoff'));
+      }
       return;
     }
 
     if (event.kind === 'verifier.verdict') {
-      const content = cleanOrchestrationDisplayContent(event.content);
-      if (!content) return;
+      const verifierVerdict = event.data?.verdict as VerifierVerdict | undefined;
+      const verifierAgents = Array.isArray(event.data?.verifiers) ? event.data.verifiers as OrchestrationVerifierAgent[] : undefined;
+      const content = cleanOrchestrationDisplayContent(event.content) || verifierVerdict?.reason || '';
+      if (!content && !verifierVerdict?.status && !event.status) return;
       visible.push({
         type: 'message',
         key: orchestrationEventKey(event, index),
@@ -752,6 +753,8 @@ export function visibleOrchestrationEvents(events: OrchestrationEvent[], runId: 
         createdAt: event.createdAt,
         timelineOrder: event.timelineOrder,
         commands: [],
+        verifierVerdict,
+        verifierAgents,
       });
       return;
     }
@@ -804,35 +807,18 @@ export function visibleOrchestrationEvents(events: OrchestrationEvent[], runId: 
     }
 
     if (event.kind === 'turn.end') {
-      const content = turnEndDisplayContent(
-        cleanOrchestrationDisplayContent(event.content),
-        boundaryAnswers.has(orchestrationTurnKey(event)) ? '' : turnDeltaContent.get(orchestrationTurnKey(event)) || ''
-      );
-      if (content) {
-        visible.push({
-          type: 'message',
-          key: orchestrationEventKey(event, index),
-          runId: event.runId,
-          kind: event.kind,
-          role: event.role,
-          cli: event.cli,
-          ...orchestrationVisibleTaskMeta(event),
-          turnId: event.turnId,
-          content,
-          status: event.status,
-          error: event.error,
-          createdAt: event.createdAt,
-          timelineOrder: event.timelineOrder,
-          commands: [],
-        });
-        if (shouldShowOrchestrationStatus(event)) {
-          visible.push(statusVisibleEvent(event, index, ':status'));
+      const turn = orchestrationTurnKey(event);
+      const terminal = terminalReplies.get(turn);
+      if (terminal?.event === event) {
+        const { reply, stream, canonical } = terminal;
+        if (reply.content && (canonical || !orchestrationReplyIncludes(stream.content, reply.content))) {
+          visible.push(orchestrationReplyMessage(event, index, reply.content, reply.planOnly));
         }
-        return;
+        if (showHandoffs && reply.handoffs && (canonical || !stream.handoffs.includes(reply.handoffs))) {
+          visible.push(orchestrationReplyMessage(event, index, reply.handoffs, true, ':handoff'));
+        }
       }
-      if (event.error) {
-        visible.push(statusVisibleEvent(event, index));
-      }
+      if (shouldShowOrchestrationStatus(event)) visible.push(statusVisibleEvent(event, index, ':status'));
       return;
     }
 
@@ -903,6 +889,49 @@ export function visibleOrchestrationEvents(events: OrchestrationEvent[], runId: 
     return { ...event, taskName: event.taskName || meta?.taskName,
       workerSlot: event.workerSlot || meta?.workerSlot, turnInfo: event.turnInfo || meta?.turnInfo };
   });
+}
+
+function orchestrationReplyMessage(event: OrchestrationEvent, index: number, content: string, internal: boolean, keySuffix = ''): OrchestrationVisibleEvent {
+  return {
+    type: 'message',
+    key: `${orchestrationEventKey(event, index)}${keySuffix}`,
+    runId: event.runId,
+    kind: event.kind,
+    role: event.role,
+    cli: event.cli,
+    ...orchestrationVisibleTaskMeta(event),
+    turnId: event.turnId,
+    content,
+    status: event.status,
+    error: event.error,
+    createdAt: event.createdAt,
+    timelineOrder: event.timelineOrder,
+    commands: [],
+    internalActivity: internal ? true : undefined,
+  };
+}
+
+function internalOrchestrationNotice(event: OrchestrationEvent) {
+  if (event.severity === 'error' || event.status === 'error') return false;
+  if (!event.error && event.severity !== 'warning' && event.status !== 'warning') return true;
+  return event.data?.recoverable === true || event.data?.category === 'cli-transport-retry-wait';
+}
+
+function canonicalTurnAnswer(event: OrchestrationEvent, reply: OrchestrationReply, stream: OrchestrationReply) {
+  if (!reply.content || reply.planOnly || event.error || event.severity === 'error') return false;
+  if (event.status === 'error' || event.status === 'failed') return false;
+  // Saved events can carry only a terminal summary. A complete snapshot covers
+  // the preceding stream, including a paginated tail, without losing evidence.
+  if (stream.content && (
+    !orchestrationReplyIncludes(reply.content, stream.content)
+    || reply.content.trim().split('\n').length < stream.content.trim().split('\n').length
+  )) return false;
+  return !/^CLI (?:returned without a final text response|process failed before returning a final text response)\b/.test(reply.content.trimStart());
+}
+
+function orchestrationReplyIncludes(complete: string, candidate: string) {
+  const compact = candidate.replace(/\s+/g, '');
+  return Boolean(compact) && complete.replace(/\s+/g, '').includes(compact);
 }
 
 function isInternalOrchestrationBootstrapEvent(event: OrchestrationEvent) {
@@ -989,8 +1018,8 @@ export function mergeOrchestrationDeltaEvents(events: OrchestrationEvent[]): Orc
       merged.push(event);
       return;
     }
-    const content = decodeEscapedLineBreaks(String(event.content || ''));
-    if (!stringsTrim(content)) return;
+    const content = event.content || '';
+    if (!content && !event.error) return;
     if (isBridgeRelayNotice(event)) {
       merged.push({ ...event, content });
       return;
@@ -1002,7 +1031,7 @@ export function mergeOrchestrationDeltaEvents(events: OrchestrationEvent[]): Orc
     }
     merged[merged.length - 1] = {
       ...previous,
-      content: mergeDeltaContent(previous.content || '', content),
+      content: (previous.content || '') + content,
       status: event.status || previous.status,
       error: event.error || previous.error,
       createdAt: previous.createdAt || event.createdAt,
@@ -1014,68 +1043,23 @@ export function mergeOrchestrationDeltaEvents(events: OrchestrationEvent[]): Orc
 }
 
 export function canMergeAdjacentOrchestrationDelta(previous: OrchestrationEvent | undefined, event: OrchestrationEvent) {
-  if (!previous || previous.kind !== 'turn.delta') return false;
+  if (!previous || previous.kind !== 'turn.delta' || !event.turnId) return false;
   return orchestrationTurnKey(previous) === orchestrationTurnKey(event)
     && isBridgeRelayNotice(previous) === isBridgeRelayNotice(event);
-}
-
-export function mergeDeltaContent(previous: string, next: string) {
-  if (!previous) return next;
-  if (!next) return previous;
-  if (next.startsWith(previous)) return next;
-  if (previous.endsWith(next)) return previous;
-  return previous + next;
 }
 
 export function orchestrationTurnDeltaContentByKey(events: OrchestrationEvent[]) {
   const out = new Map<string, string>();
   events.forEach((event) => {
     if (event.kind !== 'turn.delta' || isBridgeRelayNotice(event)) return;
-    const content = cleanOrchestrationDisplayContent(event.content);
-    if (!content) return;
     const key = orchestrationTurnKey(event);
-    out.set(key, mergeDeltaContent(out.get(key) || '', content));
+    out.set(key, (out.get(key) || '') + (event.content || ''));
   });
   return out;
 }
 
-export function turnEndDisplayContent(content: string, deltaContent: string) {
-  const value = stringsTrim(content);
-  const deltas = stringsTrim(deltaContent);
-  if (!value || !deltas) return value;
-  return '';
-}
-
 export function cleanOrchestrationDisplayContent(content?: string) {
-  const value = stringsTrim(stripMachineContractLines(content));
-  if (!value) return '';
-  const index = conclusionDisplayTrimIndex(value);
-  return index > 0 && shouldTrimConclusionDisplayPrefix(value.slice(0, index)) ? value.slice(index).trim() : value;
-}
-
-export function conclusionDisplayTrimIndex(value: string) {
-  const lower = value.toLowerCase();
-  const markerGroups = [
-    ['最终结论', '最终总结', 'final conclusion', 'final summary'],
-    ['审查结论', '本轮结论', '结论：', '结论:', 'conclusion:', 'summary:'],
-  ];
-  for (const markers of markerGroups) {
-    let best = -1;
-    markers.forEach((marker) => {
-      const index = lower.lastIndexOf(marker.toLowerCase());
-      if (index > best) best = index;
-    });
-    if (best >= 0) return best;
-  }
-  return -1;
-}
-
-export function shouldTrimConclusionDisplayPrefix(prefix: string) {
-  const value = stringsTrim(prefix).toLowerCase();
-  if (!value) return false;
-  const signals = ['我会', '我先', '我将', '接下来', '正在', '不展开新的', 'i will', "i'll", 'i am going to', 'next i'];
-  const count = signals.reduce((sum, signal) => sum + value.split(signal).length - 1, 0);
-  return count >= 2 || value.startsWith('我会') || value.startsWith('我先') || Array.from(value).length > 240;
+  return projectOrchestrationReply(content).content;
 }
 
 export function stringsTrim(value?: string) {
@@ -1085,19 +1069,121 @@ export function stringsTrim(value?: string) {
 export function stripMachineContractLines(content?: string) {
   const value = decodeEscapedLineBreaks(String(content || ''));
   if (!value) return '';
-  let changed = false;
-  const lines = value.split(/\r?\n/).filter((line) => {
-    const remove = isMachineContractLine(line);
-    if (remove) changed = true;
-    return !remove;
-  });
-  return changed ? lines.join('\n').trim() : value;
+  const lines = value.split(/\r?\n/);
+  const prose = lines.filter((line) => !isMachineContractLine(line));
+  return prose.length === lines.length ? value : prose.join('\n').trim();
 }
 
 export function isMachineContractLine(line: string) {
   const value = line.trim();
   return /^Msg:\s*to=[^;]+;\s*intent=[^;]+;\s*need=/i.test(value)
     || /^Handoff:\s*status=(needs_next|blocked|resolved)\b/i.test(value);
+}
+
+function isReplyHandoffLine(line: string) {
+  const match = /^ {0,3}(Msg|Handoff):[ \t]*(.*)$/i.exec(line.trimEnd());
+  if (!match) return false;
+  const fields = new Map([...match[2].matchAll(/(?:^|;)[ \t]*([a-z_]+)[ \t]*=[ \t]*([^;]*)/gi)]
+    .map((field) => [field[1].toLowerCase(), field[2].trim().toLowerCase()]));
+  if (match[1].toLowerCase() === 'msg') {
+    return Boolean(fields.get('to')) && /^(review|continue|revise|final)$/.test(fields.get('intent') || '') && fields.has('need');
+  }
+  return /^(needs_next|blocked|resolved)$/.test(fields.get('status') || '')
+    && ['changed', 'verified', 'next', 'risks'].every((field) => fields.has(field));
+}
+
+type OrchestrationReply = { content: string; handoffs: string; planOnly: boolean };
+
+function projectOrchestrationReply(content?: string, streaming = false): OrchestrationReply {
+  const lines = (content || '').split('\n');
+  const prose: string[] = [];
+  const handoffs: string[] = [];
+  let fence = '';
+  let inlineDelimiterLength = 0;
+  let sawPlan = false;
+  let sawOtherProse = false;
+  lines.forEach((line, index) => {
+    const match = /^ {0,3}(`+|~+)([^\n]*)$/.exec(line);
+    const delimiter = match?.[1] || '';
+    if (fence) {
+      prose.push(line);
+      if (delimiter[0] === fence[0] && delimiter.length >= fence.length && !match?.[2].trim()) fence = '';
+      return;
+    }
+    if (delimiter.length >= 3 && (delimiter[0] === '~' || !match?.[2].includes('`'))) {
+      prose.push(line);
+      sawOtherProse = true;
+      fence = delimiter;
+      inlineDelimiterLength = 0;
+      return;
+    }
+    if (!line.trim()) inlineDelimiterLength = 0;
+    if (!inlineDelimiterLength && isReplyHandoffLine(line)) {
+      handoffs.push(line);
+      return;
+    }
+    const isCodeOrQuote = /^(?: {4}|\t| {0,3}>)/.test(line);
+    const projected = !isCodeOrQuote
+      ? stripPlanMarkersFromLine(line, inlineDelimiterLength, streaming && index === lines.length - 1)
+      : { line, startsWithUpdate: false, delimiterLength: inlineDelimiterLength };
+    inlineDelimiterLength = projected.delimiterLength;
+    if (projected.line.trim()) {
+      if (projected.startsWithUpdate && !/(?:^|\s)(?:#{1,6}\s|最终(?:结论|总结|测试结果)|审查结论|final (?:conclusion|summary)\b)/i.test(projected.line)) sawPlan = true;
+      else sawOtherProse = true;
+    }
+    prose.push(projected.line);
+  });
+  const text = prose.join('\n');
+  return { content: text.trim() ? text : '', handoffs: handoffs.join('\n'), planOnly: sawPlan && !sawOtherProse };
+}
+
+function stripPlanMarkersFromLine(line: string, delimiterLength: number, streaming: boolean) {
+  let cursor = 0;
+  let text = '';
+  let startsWithUpdate = false;
+  for (const token of line.matchAll(/`+|\[(PLAN_GOAL|PLAN_ITEM|PLAN_UPDATE)([^\]\r\n]*)\]/g)) {
+    const index = token.index;
+    if (escapedReplyToken(line, index)) continue;
+    if (token[0][0] === '`') {
+      if (!delimiterLength) delimiterLength = token[0].length;
+      else if (delimiterLength === token[0].length) delimiterLength = 0;
+      continue;
+    }
+    if (delimiterLength) continue;
+    const atStart = !line.slice(0, index).trim();
+    if (!isPlanMarker(token[1], token[2], atStart)) continue;
+    if (atStart && token[1] === 'PLAN_UPDATE') startsWithUpdate = true;
+    if (!atStart) text += line.slice(cursor, index);
+    cursor = index + token[0].length;
+    if (atStart || /[ \t]$/.test(text)) cursor += /^[ \t]*/.exec(line.slice(cursor))?.[0].length || 0;
+  }
+  let end = line.length;
+  if (streaming && !delimiterLength) {
+    const start = line.lastIndexOf('[');
+    if (start >= cursor && !escapedReplyToken(line, start)) {
+      const pending = line.slice(start);
+      if (pending.startsWith('[PLAN') && !pending.includes(']') && (
+        ['[PLAN_GOAL]', '[PLAN_ITEM ', '[PLAN_UPDATE '].some((marker) => marker.startsWith(pending))
+        || /^\[PLAN_(?:ITEM|UPDATE)[ \t][^\]\r\n]*$/.test(pending)
+      )) end = start;
+    }
+  }
+  return { line: text + line.slice(cursor, end), startsWithUpdate, delimiterLength };
+}
+
+function isPlanMarker(kind: string, attributes: string, atStart: boolean) {
+  if (kind === 'PLAN_GOAL') return atStart && attributes === '';
+  if (!/^(?:[ \t]+[a-zA-Z][a-zA-Z0-9_-]*="[^"]*")+[ \t]*$/.test(attributes)) return false;
+  const fields = new Map([...attributes.matchAll(/([a-zA-Z][a-zA-Z0-9_-]*)="([^"]*)"/g)]
+    .map((field) => [field[1].toLowerCase(), field[2].trim()]));
+  return /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(fields.get('id') || '')
+    && /^(pending|in_progress|completed|blocked)$/.test(fields.get('status') || '');
+}
+
+function escapedReplyToken(line: string, index: number) {
+  let escapes = 0;
+  while (line[index - escapes - 1] === '\\') escapes += 1;
+  return escapes % 2 === 1;
 }
 
 export function orchestrationEventFiles(event: OrchestrationEvent): OrchestrationFile[] {
@@ -1201,6 +1287,7 @@ export function statusVisibleEvent(event: OrchestrationEvent, index: number, key
     error: event.error,
     createdAt: event.createdAt,
     timelineOrder: event.timelineOrder,
+    internalActivity: !event.error && (event.kind === 'run.start' || event.kind === 'turn.start') ? true : undefined,
   };
 }
 
@@ -1446,12 +1533,22 @@ const inlineFenceInfoPrefixes = [
   'rs',
 ].sort((a, b) => b.length - a.length);
 
-type MarkdownFenceOpen = {
-  inlineContent: string;
+export type MarkdownCodeBlock = { source: string; language: string; fileName?: string; filePath?: string };
+
+type MarkdownFenceOpen = Omit<MarkdownCodeBlock, 'source'> & {
+  marker: string;
+  inlineContent?: string;
 };
 
-export function renderMarkdown(text: string) {
-  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+const renderPlainMarkdownCode = ({ source, language, filePath }: MarkdownCodeBlock) => {
+  const path = filePath ? `<p><code>${escapeBasic(filePath)}</code></p>` : '';
+  return `${path}<pre class="${codeBlockClass}"><code data-language="${escapeBasic(language)}">${escapeBasic(source)}</code></pre>`;
+};
+
+export function renderMarkdown(text: string, renderCodeBlock = renderPlainMarkdownCode, repairJoinedHeadings = true) {
+  const parts = String(text || '').split(/(\r\n|\r|\n)/);
+  const lines = parts.filter((_part, index) => index % 2 === 0);
+  const lineBreaks = parts.filter((_part, index) => index % 2 === 1);
   const blocks: string[] = [];
   let index = 0;
 
@@ -1461,17 +1558,42 @@ export function renderMarkdown(text: string) {
       continue;
     }
 
-    const fence = readMarkdownFenceOpen(lines[index]);
+    let fence = readMarkdownFenceOpen(lines[index]);
+    let filePath: string | undefined;
+    if (!fence) {
+      const file = readMarkdownFileReference(lines[index]);
+      if (file && file.label === file.fileName) {
+        let next = index + 1;
+        while (next < lines.length && isBlankLine(lines[next])) next += 1;
+        const followingFence = readMarkdownFenceOpen(lines[next] ?? '');
+        if (followingFence && (!followingFence.fileName || followingFence.fileName === file.fileName)) {
+          fence = followingFence;
+          filePath = file.path;
+          index = next;
+        }
+      }
+    }
     if (fence) {
-      const codeLines: string[] = [];
-      if (fence.inlineContent) codeLines.push(fence.inlineContent);
+      const fileName = fence.fileName || readPrecedingMarkdownFileName(lines, index);
+      const codeParts: string[] = [];
+      if (fence.inlineContent) codeParts.push(fence.inlineContent, lineBreaks[index] || '');
       index += 1;
-      while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) {
-        codeLines.push(lines[index]);
+      while (index < lines.length) {
+        if (isMarkdownFenceClose(lines[index], fence.marker)) {
+          index += 1;
+          break;
+        }
+        const joinedClose = readJoinedMarkdownFenceClose(lines, index, fence.marker);
+        if (joinedClose !== undefined) {
+          codeParts.push(joinedClose);
+          index += 1;
+          break;
+        }
+        codeParts.push(lines[index], lineBreaks[index] || '');
         index += 1;
       }
-      if (index < lines.length) index += 1;
-      blocks.push(`<pre class="${codeBlockClass}"><code>${escapeBasic(codeLines.join('\n'))}</code></pre>`);
+      const source = codeParts.join('');
+      blocks.push(renderCodeBlock({ source, language: markdownCodeLanguage(fence.language, fileName, source), fileName, filePath }));
       continue;
     }
 
@@ -1485,7 +1607,7 @@ export function renderMarkdown(text: string) {
     const heading = lines[index].match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (heading) {
       const level = heading[1].length;
-      blocks.push(`<h${level} class="${headingClass(level)}">${renderInlineMarkdown(heading[2])}</h${level}>`);
+      blocks.push(renderMarkdownHeading(level, heading[2]));
       index += 1;
       continue;
     }
@@ -1499,10 +1621,10 @@ export function renderMarkdown(text: string) {
     if (/^\s{0,3}>\s?/.test(lines[index])) {
       const quoteLines: string[] = [];
       while (index < lines.length && (/^\s{0,3}>\s?/.test(lines[index]) || isBlankLine(lines[index]))) {
-        quoteLines.push(lines[index].replace(/^\s{0,3}>\s?/, ''));
+        quoteLines.push(lines[index].replace(/^\s{0,3}>[ \t]?/, ''), lineBreaks[index] || '');
         index += 1;
       }
-      blocks.push(`<blockquote class="${blockquoteClass}">${renderMarkdown(quoteLines.join('\n'))}</blockquote>`);
+      blocks.push(`<blockquote class="${blockquoteClass}">${renderMarkdown(quoteLines.join(''), renderCodeBlock, false)}</blockquote>`);
       continue;
     }
 
@@ -1519,7 +1641,7 @@ export function renderMarkdown(text: string) {
       index += 1;
     }
     if (paragraphLines.length > 0) {
-      blocks.push(`<p class="${paragraphClass}">${paragraphLines.map(renderInlineMarkdown).join('<br />')}</p>`);
+      blocks.push(renderMarkdownParagraph(paragraphLines, repairJoinedHeadings));
       continue;
     }
 
@@ -1545,19 +1667,61 @@ export function renderInlineMarkdown(text: string) {
   html = html.replace(/!\[([^\]]*)\]\((blob:[^) \t]+|https?:\/\/[^) \t]+|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+)\)/g, (_match, alt, src) => (
     stash(`<img alt="${alt}" src="${src}" class="mt-2 max-h-64 rounded-lg border border-border object-contain" />`)
   ));
+  html = html.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (match, label, path) => (
+    isMarkdownWorkspacePath(path)
+      ? stash(`<span class="markdown-file-reference"><code>${label}</code><code>${path}</code></span>`)
+      : match
+  ));
   html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^) \t]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer" class="font-medium underline decoration-border underline-offset-2 hover:text-foreground">$1</a>');
   html = html.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '<strong>$2</strong>');
   html = html.replace(/(~~)(?=\S)([\s\S]*?\S)\1/g, '<del>$2</del>');
   html = html.replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/g, '$1<em>$2</em>');
   html = html.replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>');
 
-  return stashed.reduce((out, value, itemIndex) => out.replace(new RegExp(`\\u0000MD${itemIndex}\\u0000`, 'g'), value), html);
+  return stashed.reduce((out, value, itemIndex) => out.replace(new RegExp(`\\u0000MD${itemIndex}\\u0000`, 'g'), () => value), html);
 }
 
 function headingClass(level: number) {
   if (level <= 1) return 'my-3 text-base font-semibold leading-snug text-foreground';
   if (level === 2) return 'my-3 text-[15px] font-semibold leading-snug text-foreground';
   return 'my-2 text-sm font-semibold leading-snug text-foreground';
+}
+
+function renderMarkdownHeading(level: number, title: string) {
+  return `<h${level} class="${headingClass(level)}">${renderInlineMarkdown(title)}</h${level}>`;
+}
+
+function renderMarkdownParagraph(lines: string[], repairJoinedHeadings: boolean) {
+  const blocks: string[] = [];
+  let prose: string[] = [];
+  const appendProse = () => {
+    if (prose.length) blocks.push(`<p class="${paragraphClass}">${prose.map(renderInlineMarkdown).join('<br />')}</p>`);
+    prose = [];
+  };
+  for (const line of lines) {
+    const joined = repairJoinedHeadings && readJoinedMarkdownHeading(line);
+    if (!joined) {
+      prose.push(line);
+      continue;
+    }
+    prose.push(joined.before);
+    appendProse();
+    blocks.push(renderMarkdownHeading(joined.level, joined.title));
+    if (joined.after) prose.push(joined.after);
+  }
+  appendProse();
+  return blocks.join('');
+}
+
+function readJoinedMarkdownHeading(line: string) {
+  // Historical agent output can join a fixed section heading onto the preceding sentence.
+  const match = line.match(/^(.+?[。！？!?\.])[ \t]*(#{2,4})[ \t]+(最终测试结果|最终结论|最终代码|验证结果|Final (?:verification|conclusion|code)(?=[ \t:]|$))(.*)$/i);
+  if (!match) return;
+  const [, before, hashes, title, remaining] = match;
+  // Do not interpret hash signs inside inline code or within a referenced URL.
+  const remainingBackticks = before.replace(/(?<!\\)(`+)[^`]+\1(?!`)/g, '');
+  if (/(?<!\\)`/.test(remainingBackticks) || /\]\([^)]*$/.test(before) || /^(?:与|和|及|的|、|（)/.test(remaining)) return;
+  return { before, level: hashes.length, title, after: remaining.trimStart().replace(/^[：:][ \t]*/, '') };
 }
 
 function isBlankLine(line: string) {
@@ -1569,19 +1733,102 @@ function isHorizontalRule(line: string) {
 }
 
 function readMarkdownFenceOpen(line: string): MarkdownFenceOpen | null {
-  const fence = line.match(/^\s{0,3}```(.*)$/);
+  const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
   if (!fence) return null;
-  const rest = fence[1].trim();
-  if (!rest || /^[A-Za-z0-9_.+#-]+$/.test(rest)) return { inlineContent: '' };
-  return { inlineContent: markdownFenceInlineContent(rest) };
+  const [, marker, info] = fence;
+  const value = info.trimStart();
+  if (marker.startsWith('`') && value.includes('`')) return null;
+  if (!value.trim()) return { marker, language: '' };
+
+  // Older transcripts sometimes joined the Isabelle info string to its first command.
+  if (/^isabelletheory\s/i.test(value)) {
+    return { marker, language: 'isabelle', inlineContent: value.slice('isabelle'.length) };
+  }
+
+  const metadata = value.match(/^([A-Za-z0-9_.+#-]+)(?:[ \t]+(.*))?$/);
+  if (metadata) {
+    const fileAttribute = metadata[2]?.trim();
+    const fileMatch = fileAttribute?.match(/^(?:(title|filename)=)?(?:"([^"]+)"|'([^']+)'|([^\s]+))$/);
+    const fileName = fileMatch?.[2] || fileMatch?.[3] || fileMatch?.[4];
+    const infoName = !fileAttribute && metadata[1].includes('.') && markdownFileLanguage(metadata[1]) ? metadata[1] : undefined;
+    const specifiedFile = fileName && (fileMatch?.[1] || markdownFileLanguage(fileName) || fileName === 'ROOT');
+    return { marker, language: infoName ? '' : metadata[1], fileName: infoName || (specifiedFile ? fileName : undefined) };
+  }
+  const language = inlineFenceInfoPrefixes.find((prefix) => value.toLowerCase().startsWith(prefix)) || '';
+  return { marker, language, inlineContent: value.slice(language.length) };
 }
 
-function markdownFenceInlineContent(rest: string) {
-  const value = rest.trimStart();
-  const lower = value.toLowerCase();
-  const prefix = inlineFenceInfoPrefixes.find((info) => lower.startsWith(info));
-  if (!prefix) return value;
-  return value.slice(prefix.length).replace(/^[\s:,-]+/, '');
+function isMarkdownFenceClose(line: string, marker: string) {
+  const closing = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1];
+  return Boolean(closing && closing[0] === marker[0] && closing.length >= marker.length);
+}
+
+function readJoinedMarkdownFenceClose(lines: string[], index: number, marker: string) {
+  const line = lines[index].trimEnd();
+  if (!line.endsWith(marker) || !isBlankLine(lines[index + 1] ?? '')) return;
+  const code = line.slice(0, -marker.length);
+  if (!code.trim() || code.endsWith('\\') || code.endsWith(marker[0])) return;
+  let next = index + 2;
+  while (next < lines.length && isBlankLine(lines[next])) next += 1;
+  // A clear Markdown heading after a blank line is required for legacy records.
+  if (!/^ {0,3}#{1,6}[ \t]+\S/.test(lines[next] ?? '')) return;
+  for (let after = next + 1; after < lines.length; after += 1) {
+    if (isMarkdownFenceClose(lines[after], marker)) return;
+    const nextOpen = readMarkdownFenceOpen(lines[after]);
+    if (nextOpen?.language && nextOpen.marker[0] === marker[0]) break;
+  }
+  return code;
+}
+
+function isMarkdownWorkspacePath(path: string) {
+  return /^(?:\/(?!\/)|~\/|\.\.?\/|[A-Za-z]:[\\/])\S/.test(path);
+}
+
+function readPrecedingMarkdownFileName(lines: string[], index: number) {
+  let previous = index - 1;
+  while (previous >= 0 && isBlankLine(lines[previous])) previous -= 1;
+  return readMarkdownFileReference(lines[previous] ?? '')?.fileName;
+}
+
+function readMarkdownFileReference(line: string) {
+  const match = line.match(/^ {0,3}(?:#{1,6}\s+)?\[([^\]]+)\]\(([^)]+)\)[ \t]*$/);
+  if (!match || !isMarkdownWorkspacePath(match[2])) return;
+  const fileName = match[2].split(/[\\/]/).pop();
+  if (fileName) return { label: match[1].replace(/^`([^`]+)`$/, '$1'), path: match[2], fileName };
+}
+
+const extensionLanguages: Readonly<Record<string, string>> = {
+  thy: 'isabelle', lean: 'lean', py: 'python', pyi: 'python', ts: 'typescript', tsx: 'tsx', js: 'javascript',
+  jsx: 'jsx', mjs: 'javascript', cjs: 'javascript', go: 'go', rs: 'rust', sh: 'bash', bash: 'bash', zsh: 'bash',
+  json: 'json', yaml: 'yaml', yml: 'yaml', md: 'markdown', css: 'css', html: 'html', xml: 'xml', svg: 'svg',
+  sql: 'sql', rb: 'ruby', java: 'java', kt: 'kotlin', kts: 'kotlin', cs: 'csharp', c: 'c', cpp: 'cpp',
+  cc: 'cpp', cxx: 'cpp', hpp: 'cpp', lua: 'lua', diff: 'diff', patch: 'diff',
+};
+
+function markdownFileLanguage(path?: string) {
+  const fileName = path?.split(/[\\/]/).pop() || '';
+  if (fileName === 'Dockerfile') return 'dockerfile';
+  if (/^(?:GNUmakefile|[Mm]akefile)$/.test(fileName)) return 'makefile';
+  const extension = fileName.match(/\.([A-Za-z0-9]+)$/)?.[1].toLowerCase();
+  return extension && Object.prototype.hasOwnProperty.call(extensionLanguages, extension) ? extensionLanguages[extension] : '';
+}
+
+function markdownCodeLanguage(language: string, fileName: string | undefined, source: string) {
+  if (language && !/^(?:plain(?:text)?|text|txt)$/i.test(language)) return language;
+  const fileLanguage = markdownFileLanguage(fileName);
+  if (fileLanguage) return fileLanguage;
+
+  const start = source.trimStart();
+  if (/^session[ \t]+[\w'."-]+[ \t]*=[ \t]*[\w'."-]+[ \t]*\+[ \t]*(?:\r?\n|$)/.test(start)
+      && /^\s*(?:theories|options|directories|sessions)\b/m.test(start)) return 'isabelle';
+  if (/^theory[ \t]+[\w'."-]+\s+imports\s+[^\r\n]+\s+begin\b/.test(start)) return 'isabelle';
+  if (/^(?:private[ \t]+)?(?:theorem|lemma|example)\b[^\r\n]*:=[ \t]*by\b/.test(start)) return 'lean';
+  if (/^(?:(?:From[ \t]+[\w.]+[ \t]+)?Require[ \t]+(?:Import|Export)[ \t]+|(?:Theorem|Lemma|Example)[ \t]+\w+[ \t]*:)/.test(start)
+      && /^\s*(?:Proof|Qed|Defined)\.[ \t]*$/m.test(start)) return 'coq';
+  if (/^#![^\r\n]*\b(?:bash|zsh|sh)(?:[ \t]|\r?\n|$)/.test(start)) return 'bash';
+  if (/^#![^\r\n]*\bpython(?:3(?:\.\d+)?)?(?:[ \t]|\r?\n|$)/.test(start)) return 'python';
+  if (/^package[ \t]+\w+[ \t]*\r?\n/.test(start) && /^func[ \t]+(?:\w+|\()/m.test(start)) return 'go';
+  return '';
 }
 
 function startsMarkdownBlock(lines: string[], index: number) {

@@ -18,6 +18,11 @@ headings, paragraphs, unordered and ordered lists, blockquotes, horizontal
 rules, fenced code blocks, inline code, strong/emphasis, links, and safe image
 Markdown.
 
+Fence rendering preserves the source text for copying. Common explicit language
+tags load highlighting on demand, with a plain rendering for other tags.
+The orchestration conversation and activity rules are described in
+[Readable Orchestration Replies](orchestration-readable-replies.md).
+
 ## Non-Goals
 
 - Do not change HTTP endpoints, WebSocket frames, SQLite schema, runners, auth,

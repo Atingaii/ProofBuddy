@@ -1697,6 +1697,7 @@ func (s *Server) handleOrchestrationEvents(w http.ResponseWriter, r *http.Reques
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_QUERY", "afterSeq and beforeSeq cannot be used together")
 		return
 	}
+	completeReply := !hasAfterSeq && r.URL.Query().Get("completeReply") == "1"
 	// Read one extra record so the browser does not have to infer pagination
 	// from page size after reconnects or event de-duplication.
 	queryLimit := limit + 1
@@ -1714,17 +1715,37 @@ func (s *Server) handleOrchestrationEvents(w http.ResponseWriter, r *http.Reques
 	}
 	hasMoreBefore := false
 	hasMoreAfter := false
+	startsInsideReply := false
 	if hasAfterSeq && len(events) > limit {
 		hasMoreAfter = true
 		events = events[:limit]
 	}
 	if !hasAfterSeq && len(events) > limit {
 		hasMoreBefore = true
+		first := len(events) - limit
+		startsInsideReply = events[first].ContinuesReply(events[first-1])
 		// All store methods return ascending events. Retain the newest page so
 		// the next beforeSeq cursor is adjacent to the currently displayed page.
-		events = events[len(events)-limit:]
+		events = events[first:]
 	}
-	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"events": events, "hasMoreBefore": hasMoreBefore, "hasMoreAfter": hasMoreAfter})
+	if completeReply && startsInsideReply {
+		prefixCtx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+		prefix, prefixErr := s.store.OrchestrationReplyPrefix(prefixCtx, events[0])
+		cancel()
+		if prefixErr == nil {
+			events = append(prefix.Events, events...)
+			hasMoreBefore = prefix.HasMoreBefore
+			startsInsideReply = prefix.StartsInsideReply
+		}
+	}
+	response := map[string]any{"events": events, "hasMoreBefore": hasMoreBefore, "hasMoreAfter": hasMoreAfter}
+	if !hasAfterSeq {
+		response["startsInsideReply"] = startsInsideReply
+	}
+	if completeReply {
+		response["replyPrefixIncluded"] = true
+	}
+	serverutil.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleCancelOrchestration(w http.ResponseWriter, r *http.Request, uid string) {

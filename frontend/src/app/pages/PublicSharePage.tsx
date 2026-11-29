@@ -7,7 +7,6 @@ import type { UIText } from '../lib/i18n';
 import { MessageItem } from '../components/chat/MessageItem';
 import {
   OrchestrationTimelineGroupItem,
-  defaultCollapsedTimelineGroups,
   reconcileCollapsedTimelineGroups,
 } from '../components/OrchestrationComponents';
 import { Button } from '../components/ui';
@@ -62,7 +61,7 @@ export function PublicSharePage({ shareID, t }: { shareID: string; t: UIText }) 
           return {};
         }
         collapsedTimelineShareKeyRef.current = key;
-        return defaultCollapsedTimelineGroups(timelineGroups);
+        return {};
       }
       return reconcileCollapsedTimelineGroups(current, timelineGroups);
     });

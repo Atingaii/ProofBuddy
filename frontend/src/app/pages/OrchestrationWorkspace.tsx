@@ -20,6 +20,10 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Pencil,
   RefreshCw,
@@ -67,11 +71,12 @@ import { AgentSelector } from '../components/AgentSelector';
 import { OrchestrationFileRow } from '../components/OrchestrationFiles';
 import { OrchestrationProgressMap } from '../components/OrchestrationProgressMap';
 import { OrchestrationProofProgress } from '../components/OrchestrationProofProgress';
+import { OrchestrationSidebarDivider, useOrchestrationSidebarLayout } from '../components/OrchestrationSidebarLayout';
 import {
   CapabilityMatrix,
   RunConclusionCard,
+  orchestrationConclusionAnchor,
   OrchestrationTimelineGroupItem,
-  defaultCollapsedTimelineGroups,
   reconcileCollapsedTimelineGroups,
 } from '../components/OrchestrationComponents';
 import { OrchestrationLiveInput } from '../components/OrchestrationLiveInput';
@@ -88,10 +93,12 @@ import {
   applyOrchestrationEventToRun,
   approvalStatusFromDecision,
   canCancelOrchestrationStatus,
+  canMergeAdjacentOrchestrationDelta,
   compareOrchestrationEvents,
   cn,
   newUUID,
   copyText,
+  isBridgeRelayNotice,
   isNearBottom,
   isOrchestrationRun,
   mergeOrchestrationEvents,
@@ -125,6 +132,9 @@ const officialCodexModelsEdition = import.meta.env.VITE_OFFICIAL_CODEX_MODELS ==
 const defaultOrchestrationMaxTurns = leadingEdition ? 2 : 6;
 const orchestrationInitialEventPageSize = 100;
 const orchestrationEventPageSize = 300;
+const orchestrationReplyLookbackLimit = 1000;
+const orchestrationReplyLookbackPages = 3;
+const orchestrationReplyLookbackTimeoutMs = 3_000;
 const OFFICIAL_LOGIN_PRESET_ID = '__official__';
 
 type RunHistoryPage = { key: string; ids: string[]; nextCursor: string; loading: boolean; error: boolean };
@@ -151,7 +161,11 @@ type OrchestrationEventsPage = {
   events: OrchestrationEvent[];
   hasMoreBefore?: boolean;
   hasMoreAfter?: boolean;
+  startsInsideReply?: boolean;
+  replyPrefixIncluded?: boolean;
 };
+
+type OrchestrationHistoryBoundary = { hasMoreBefore: boolean; startsInsideReply: boolean };
 
 function selectedWorkerSlotValues(slots: Array<{ slot: string }>, values: Record<string, string>) {
   return Object.fromEntries(slots.flatMap(({ slot }) => {
@@ -203,11 +217,16 @@ export function OrchestrationWorkspace({
   path: string;
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
+  const { containerRef, desktop, panels, setCollapsed, changeWidth, saveWidths } = useOrchestrationSidebarLayout();
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [mobileConfigOpen, setMobileConfigOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [mobileConversationOpen, setMobileConversationOpen] = useState(false);
   const openMobilePanel = (panel: 'history' | 'configuration' | 'actions' | 'conversation') => {
+    if (desktop) {
+      if (panel === 'configuration') setCollapsed('configuration', false);
+      return;
+    }
     setMobileHistoryOpen(panel === 'history');
     setMobileConfigOpen(panel === 'configuration');
     setMobileActionsOpen(panel === 'actions');
@@ -281,7 +300,7 @@ export function OrchestrationWorkspace({
   const [collapsedTimelineGroups, setCollapsedTimelineGroups] = useState<Record<string, boolean>>({});
   const [refreshingOrchestration, setRefreshingOrchestration] = useState(false);
   const [loadingOlderEvents, setLoadingOlderEvents] = useState(false);
-  const [hasOlderEventsByRun, setHasOlderEventsByRun] = useState<Record<string, boolean>>({});
+  const [historyBoundaryByRun, setHistoryBoundaryByRun] = useState<Record<string, OrchestrationHistoryBoundary>>({});
   const [elapsedTick, setElapsedTick] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const receiptOnlySocketRef = useRef(false);
@@ -422,7 +441,8 @@ export function OrchestrationWorkspace({
   const orchestrationStreamStatus = activeRun && isRunning ? connectionStatus : t.idle;
   const continuingRun = Boolean(activeRun && !isRunning);
   const canCancelRun = canCancelOrchestrationStatus(activeRun?.status);
-  const hasOlderEvents = Boolean(activeRunId && hasOlderEventsByRun[activeRunId]);
+  const historyBoundary = historyBoundaryByRun[activeRunId];
+  const hasOlderEvents = Boolean(historyBoundary?.hasMoreBefore);
   const capabilityProblems = useMemo(() => orchestrationCapabilityProblems(selectedAgent, t, workerPair), [selectedAgent, t, workerPair]);
   const workingDirs = useMemo(() => {
     return Array.from(new Set((selectedAgent?.workingDirs || []).map((dir) => dir.trim()).filter(Boolean)));
@@ -534,6 +554,7 @@ export function OrchestrationWorkspace({
     const isCurrent = () => activeRunIdRef.current === runId && runReads.generation === generation;
     const pending = eventCatchupRef.current;
     if (mode === 'after' && pending?.runId === runId && pending.generation === generation) return pending.promise;
+    const eventPath = `/api/orchestrations/${encodeURIComponent(runId)}/events`;
     const readPages = async () => {
       let cursor = eventSyncedSeqByRunRef.current[runId] || 0;
       const received: OrchestrationEvent[] = [];
@@ -550,9 +571,23 @@ export function OrchestrationWorkspace({
         } else {
           params.set('limit', String(orchestrationInitialEventPageSize));
         }
-        const data = await runReads.read<OrchestrationEventsPage>(`/api/orchestrations/${encodeURIComponent(runId)}/events?${params}`);
+        if (mode !== 'after') params.set('completeReply', '1');
+        const data = await runReads.read<OrchestrationEventsPage>(`${eventPath}?${params}`);
         if (!isCurrent()) return [];
-        const incoming = data.events || [];
+        const hasServerReplyPrefix = data.replyPrefixIncluded === true;
+        const boundary = mode === 'after' ? undefined : {
+          hasMoreBefore: Boolean(data.hasMoreBefore),
+          startsInsideReply: hasServerReplyPrefix ? Boolean(data.startsInsideReply) : orchestrationPageStartsInsideReply(data),
+        };
+        const history = !hasServerReplyPrefix && boundary?.startsInsideReply ? await restoreOrchestrationReplyBoundary(
+          data,
+          (beforeSeq, timeoutMs) => runReads.read<OrchestrationEventsPage>(
+            `${eventPath}?beforeSeq=${beforeSeq}&limit=${orchestrationReplyLookbackLimit}`, timeoutMs,
+          ),
+          isCurrent,
+        ) : undefined;
+        if (!isCurrent()) return [];
+        const incoming = history?.events || data.events || [];
         const pageMaxSeq = maxOrchestrationEventSeq(incoming, 0);
         if (mode === 'after' && data.hasMoreAfter && pageMaxSeq <= cursor) throw new Error('History cursor did not advance');
         if (replace) timelineOrderRef.current = 0;
@@ -560,7 +595,7 @@ export function OrchestrationWorkspace({
         const currentMinSeq = replace ? 0 : eventMinSeqByRunRef.current[runId] || 0;
         const nextMinSeq = minOrchestrationEventSeq(incoming, currentMinSeq);
         eventMinSeqByRunRef.current[runId] = currentMinSeq > 0 && nextMinSeq > 0 ? Math.min(currentMinSeq, nextMinSeq) : nextMinSeq;
-        if (replace || mode === 'before') setHasOlderEventsByRun((current) => ({ ...current, [runId]: Boolean(data.hasMoreBefore) }));
+        if (boundary) setHistoryBoundaryByRun((current) => ({ ...current, [runId]: history?.boundary || boundary }));
         if (replace || mode === 'after') eventSyncedSeqByRunRef.current[runId] = replace ? pageMaxSeq : Math.max(cursor, pageMaxSeq);
         setEvents((current) => !isCurrent() ? current : replace ? incoming.slice().sort(compareOrchestrationEvents) : mergeOrchestrationEvents(current, incoming));
         received.push(...incoming);
@@ -581,7 +616,7 @@ export function OrchestrationWorkspace({
 
   const loadOlderEvents = useCallback(async () => {
     const runId = activeRunIdRef.current;
-    if (!runId || loadingOlderEvents || olderEventsLoadInFlightRef.current || !hasOlderEventsByRun[runId]) return;
+    if (!runId || loadingOlderEvents || olderEventsLoadInFlightRef.current || !historyBoundaryByRun[runId]?.hasMoreBefore) return;
     const epoch = selectionEpochRef.current;
     olderEventsLoadInFlightRef.current = true;
     const container = scrollRef.current;
@@ -606,7 +641,7 @@ export function OrchestrationWorkspace({
         setLoadingOlderEvents(false);
       }
     }
-  }, [hasOlderEventsByRun, loadRunEvents, loadingOlderEvents, t.failedLoadOrchestration]);
+  }, [historyBoundaryByRun, loadRunEvents, loadingOlderEvents, t.failedLoadOrchestration]);
 
   const scrollTimelineToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = scrollRef.current;
@@ -1337,7 +1372,7 @@ export function OrchestrationWorkspace({
           return {};
         }
         collapsedTimelineRunIdRef.current = activeRunId;
-        return defaultCollapsedTimelineGroups(timelineGroups);
+        return {};
       }
       return reconcileCollapsedTimelineGroups(current, timelineGroups);
     });
@@ -1655,7 +1690,7 @@ export function OrchestrationWorkspace({
     return (
       <div className="space-y-2">
         <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.workerModelProfiles}</label>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="orchestration-worker-profile-grid grid gap-2 sm:grid-cols-2">
           {workerProfileSlots.map(({ slot, cli, label }) => {
             const options = presets.filter((preset) => preset.cli === cli);
             const selectedPreset = options.find((preset) => preset.id === selectedWorkerProfiles[slot]);
@@ -1802,10 +1837,20 @@ export function OrchestrationWorkspace({
     });
   };
 
+  const historyToggleLabel = panels.history.collapsed
+    ? (language === 'zh' ? '展开运行历史' : 'Show run history')
+    : (language === 'zh' ? '收起运行历史' : 'Hide run history');
+  const configurationToggleLabel = panels.configuration.collapsed
+    ? (language === 'zh' ? '展开运行配置' : 'Show run configuration')
+    : (language === 'zh' ? '收起运行配置' : 'Hide run configuration');
+  const sidebarWidths = {
+    '--orchestration-history-width': `${panels.history.width}px`,
+    '--orchestration-configuration-width': `${panels.configuration.width}px`,
+  } as React.CSSProperties;
   return (
-    <div className="phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans">
+    <div ref={containerRef} data-desktop-layout={desktop} style={sidebarWidths} className="orchestration-workspace phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans">
       <MobileViewport />
-      <MobileSurface id="orchestration-history" open={mobileHistoryOpen} onClose={() => setMobileHistoryOpen(false)} title={t.runHistory} closeLabel={t.cancel} className="hidden md:flex w-[280px] flex-col border-r border-sidebar-border bg-sidebar" bodyClassName="flex min-h-0 flex-1 flex-col">
+      <MobileSurface id="orchestration-history" open={mobileHistoryOpen} onClose={() => setMobileHistoryOpen(false)} title={t.runHistory} closeLabel={t.cancel} className={cn('orchestration-history-sidebar hidden min-w-0 flex-col border-r border-sidebar-border bg-sidebar', panels.history.collapsed && 'orchestration-sidebar-collapsed')} bodyClassName="flex min-h-0 flex-1 flex-col">
         <div className="h-14 flex items-center px-4 border-b border-sidebar-border shrink-0">
           <div className="flex items-center gap-2 font-medium">
             <div className="h-6 w-6 rounded-md bg-primary text-primary-foreground flex items-center justify-center">
@@ -1925,32 +1970,54 @@ export function OrchestrationWorkspace({
           </button>
         </div>
       </MobileSurface>
+      {desktop && !panels.history.collapsed && (
+        <OrchestrationSidebarDivider side="history" panel={panels.history} controls="orchestration-history" label={language === 'zh' ? '调整运行历史宽度' : 'Resize run history'} changeWidth={changeWidth} saveWidths={saveWidths} />
+      )}
 
       <main className="relative flex-1 flex flex-col min-w-0 h-full">
         <header className="h-14 shrink-0 border-b border-border flex items-center justify-between px-3 md:px-4 bg-background z-10">
           <div className="flex items-center gap-2 min-w-0">
             <Button variant="ghost" size="icon" className="phone-only text-muted-foreground" aria-label={t.runHistory} aria-controls="orchestration-history" onClick={() => openMobilePanel('history')}><Menu className="h-5 w-5" /></Button>
+            {desktop && (
+              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label={historyToggleLabel} title={historyToggleLabel}
+                aria-controls="orchestration-history" aria-expanded={!panels.history.collapsed} onClick={() => setCollapsed('history', !panels.history.collapsed)}>
+                {panels.history.collapsed ? <PanelLeftOpen className="size-4" aria-hidden="true" /> : <PanelLeftClose className="size-4" aria-hidden="true" />}
+              </Button>
+            )}
             {canOpenMain && (
               <Button variant="ghost" size="icon" className="hidden text-muted-foreground" onClick={() => navigate('/')}>
                 <ArrowLeft className="h-5 w-5" />
               </Button>
             )}
-            <GitBranch className="h-4 w-4 text-muted-foreground" />
+            <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
             <span className="text-sm font-medium truncate">{activeRun?.title || t.cliOrchestration}</span>
+            {finalConclusion && !isRunning && (
+              <Button type="button" variant="ghost" size="sm" className="h-9 shrink-0 gap-1.5 px-2 text-muted-foreground" onClick={() => {
+                const target = document.getElementById(orchestrationConclusionAnchor);
+                const container = scrollRef.current;
+                if (!target || !container) return;
+                stickToBottomRef.current = false;
+                target.focus({ preventScroll: true });
+                container.scrollTo({ top: container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12 });
+              }} aria-label={t.jumpToRunConclusion} title={t.jumpToRunConclusion}>
+                <ArrowDownToLine className="size-3.5" aria-hidden="true" />
+                <span className="orchestration-header-action-text">{t.runConclusion}</span>
+              </Button>
+            )}
           </div>
           <Button variant="ghost" size="icon" className="phone-only shrink-0" aria-label={language === 'zh' ? '更多操作' : 'More actions'} onClick={() => openMobilePanel('actions')}><MoreHorizontal className="h-5 w-5" /></Button>
-          <MobileSurface open={mobileActionsOpen} onClose={() => setMobileActionsOpen(false)} title={language === 'zh' ? '更多操作' : 'More actions'} closeLabel={t.cancel} className="flex items-center gap-2 phone-action-surface" bodyClassName="flex flex-col gap-3 p-4">
+          <MobileSurface open={mobileActionsOpen} onClose={() => setMobileActionsOpen(false)} title={language === 'zh' ? '更多操作' : 'More actions'} closeLabel={t.cancel} className="orchestration-header-actions flex shrink-0 items-center gap-2 phone-action-surface" bodyClassName="flex flex-col gap-3 p-4">
             <AgentSelector
               agents={agents}
               selectedAgentId={selectedAgentId}
               onSelect={selectAgent}
               t={t}
-              className="hidden sm:inline-flex"
+              className="orchestration-header-agent hidden sm:inline-flex"
               activeAgentIds={activeAgentIds}
             />
-            <Button variant="secondary" size="sm" className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg" onClick={() => openSettings('cli')}>
+            <Button variant="secondary" size="sm" className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg" onClick={() => openSettings('cli')} aria-label={t.addCliEndpoint} title={t.addCliEndpoint}>
               <Plus className="h-3.5 w-3.5" />
-              {t.addCliEndpoint}
+              <span className="orchestration-header-action-text">{t.addCliEndpoint}</span>
             </Button>
             <Button
               variant="secondary"
@@ -1965,7 +2032,7 @@ export function OrchestrationWorkspace({
               title={shareCopiedRunId === activeRun?.id ? t.copied : t.shareRun}
             >
               {sharingRunId === activeRun?.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : shareCopiedRunId === activeRun?.id ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
-              <span>{shareCopiedRunId === activeRun?.id ? t.copied : t.shareRun}</span>
+              <span className="orchestration-header-action-text">{shareCopiedRunId === activeRun?.id ? t.copied : t.shareRun}</span>
             </Button>
             <Button variant="secondary" size="icon" className="h-8 w-8 rounded-lg" onClick={() => navigate(activeRun ? `/orchestrate/stats?run=${encodeURIComponent(activeRun.id)}` : '/orchestrate/stats')} aria-label={t.runStatistics} title={t.runStatistics}>
               <BarChart3 className="h-3.5 w-3.5" />
@@ -1985,6 +2052,12 @@ export function OrchestrationWorkspace({
             >
               <RefreshCw className={cn("h-4 w-4", refreshingOrchestration && "animate-spin")} />
             </Button>
+            {desktop && (
+              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label={configurationToggleLabel} title={configurationToggleLabel}
+                aria-controls="orchestration-configuration" aria-expanded={!panels.configuration.collapsed} onClick={() => setCollapsed('configuration', !panels.configuration.collapsed)}>
+                {panels.configuration.collapsed ? <PanelRightOpen className="size-4" aria-hidden="true" /> : <PanelRightClose className="size-4" aria-hidden="true" />}
+              </Button>
+            )}
           </MobileSurface>
         </header>
 
@@ -2138,8 +2211,8 @@ export function OrchestrationWorkspace({
           </section>
         )}
 
-        <div className="phone-orchestration-layout grid flex-1 min-h-0 auto-rows-max grid-cols-1 overflow-y-auto lg:auto-rows-auto lg:grid-cols-[minmax(0,1fr)_360px] lg:overflow-hidden">
-          <div className="phone-transcript-column relative flex min-h-[22rem] flex-col lg:min-h-0">
+        <div className="phone-orchestration-layout grid min-h-0 min-w-0 flex-1">
+          <div className="phone-transcript-column relative flex min-h-0 min-w-0 flex-col">
             {nativeInputReadEnabled && (inputStorageNotice || inputRecoveryNotice || userInputs.pendingSubmissions.length > 0 || terminalUserInputs.some((status) => !userInputs.receipts[status.requestId])) &&
               <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 text-xs md:px-6" role="status">
                 <span>{inputStorageNotice || inputRecoveryNotice || (language === 'zh' ? '有答案等待确认送达；重新查询不会重发答案。' : 'Answer delivery is unconfirmed. Querying never resends answers.')}</span>
@@ -2202,7 +2275,7 @@ export function OrchestrationWorkspace({
             <div
               ref={scrollRef}
               onScroll={updateTimelineScrollState}
-              className="phone-transcript min-h-32 max-h-64 flex-1 overflow-y-auto p-4 md:p-6 space-y-3 elegant-scrollbar lg:min-h-0 lg:max-h-none"
+              className="phone-transcript min-h-0 flex-1 overflow-y-auto p-4 md:p-6 space-y-3 elegant-scrollbar"
             >
               {nativeInputReadEnabled && terminalUserInputs.map((status) => {
                 const outcome = userInputs.receipts[status.requestId]?.outcome || status.receipt?.outcome;
@@ -2214,7 +2287,7 @@ export function OrchestrationWorkspace({
                 <div role="status" aria-label={language === 'zh' ? '正在加载对话…' : 'Loading conversation…'} className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" />{language === 'zh' ? '正在加载对话…' : 'Loading conversation…'}</div>
               ) : runLoad.error ? (
                 <div role="alert" className="flex items-center justify-center gap-3 p-6 text-sm text-destructive"><span>{runLoad.error}</span><Button variant="secondary" size="sm" onClick={() => void selectRun(runLoad.runId)}>{t.retry}</Button></div>
-              ) : !timelineItems.length && !visibleUserInputs.length && !terminalUserInputs.length && !hasOlderEvents ? (
+              ) : !timelineItems.length && !visibleUserInputs.length && !terminalUserInputs.length && !hasOlderEvents && !finalConclusion ? (
                 <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
                   <div className="h-12 w-12 rounded-2xl bg-primary/5 border border-border flex items-center justify-center">
                     <GitBranch className="h-6 w-6 text-primary" />
@@ -2231,7 +2304,9 @@ export function OrchestrationWorkspace({
                 <>
                   {hasOlderEvents && (
                     <div className="flex flex-col items-center gap-2 pb-1">
-                      <p className="text-xs text-muted-foreground">{language === 'zh' ? '当前显示最近历史；较早内容和运行中的轮次开头可按需加载。' : 'Showing recent history. Load earlier content and the start of ongoing turns on demand.'}</p>
+                      <p className="text-xs text-muted-foreground">{historyBoundary?.startsInsideReply
+                        ? (language === 'zh' ? '首条回复的开头尚未加载。加载更早记录可补齐正文。' : 'The first reply starts on an earlier page. Load earlier messages to see its beginning.')
+                        : (language === 'zh' ? '当前显示最近历史。' : 'Showing recent history.')}</p>
                       <Button
                         variant="secondary"
                         size="sm"
@@ -2284,7 +2359,10 @@ export function OrchestrationWorkspace({
             )}
           </div>
 
-          <MobileSurface id="orchestration-configuration" open={mobileConfigOpen} onClose={() => setMobileConfigOpen(false)} title={language === 'zh' ? (activeRun ? '运行配置' : '初始化任务') : (activeRun ? 'Run configuration' : 'Initialize task')} closeLabel={t.cancel} className="phone-config-surface min-h-0 border-t border-border bg-background/95 p-4 overflow-y-auto elegant-scrollbar lg:border-l lg:border-t-0" bodyClassName="min-h-0 flex-1 overflow-y-auto p-4 elegant-scrollbar">
+          {desktop && !panels.configuration.collapsed && (
+            <OrchestrationSidebarDivider side="configuration" panel={panels.configuration} controls="orchestration-configuration" label={language === 'zh' ? '调整运行配置宽度' : 'Resize run configuration'} changeWidth={changeWidth} saveWidths={saveWidths} />
+          )}
+          <MobileSurface id="orchestration-configuration" open={mobileConfigOpen} onClose={() => setMobileConfigOpen(false)} title={language === 'zh' ? (activeRun ? '运行配置' : '初始化任务') : (activeRun ? 'Run configuration' : 'Initialize task')} closeLabel={t.cancel} className={cn('orchestration-configuration-sidebar phone-config-surface min-h-0 min-w-0 border-t border-border bg-background/95 p-4 overflow-y-auto elegant-scrollbar', panels.configuration.collapsed && 'orchestration-sidebar-collapsed')} bodyClassName="min-h-0 flex-1 overflow-y-auto p-4 elegant-scrollbar">
             {selectionBlocked ? <p className="p-3 text-sm text-muted-foreground">{language === 'zh'
               ? (runLoad.error ? '请先重试加载对话，再继续操作。' : '对话加载完成后可继续操作。')
               : (runLoad.error ? 'Retry loading this conversation before continuing.' : 'Conversation controls will be available after loading.')}</p> : <div className="flex min-h-full flex-col gap-3">
@@ -2655,4 +2733,42 @@ function minOrchestrationEventSeq(events: OrchestrationEvent[], initial = 0) {
     if (min <= 0) return event.seq;
     return Math.min(min, event.seq);
   }, initial);
+}
+
+function orchestrationPageStartsInsideReply(page: OrchestrationEventsPage) {
+  const first = page.events?.[0];
+  return Boolean(page.hasMoreBefore && page.startsInsideReply !== false && first?.kind === 'turn.delta'
+    && first.turnId && !isBridgeRelayNotice(first));
+}
+
+async function restoreOrchestrationReplyBoundary(
+  page: OrchestrationEventsPage,
+  readEarlier: (beforeSeq: number, timeoutMs: number) => Promise<OrchestrationEventsPage>,
+  isCurrent: () => boolean,
+): Promise<{ events: OrchestrationEvent[]; boundary: OrchestrationHistoryBoundary }> {
+  let events = page.events || [];
+  let hasMoreBefore = Boolean(page.hasMoreBefore);
+  let startsInsideReply = orchestrationPageStartsInsideReply(page);
+  const deadline = performance.now() + orchestrationReplyLookbackTimeoutMs;
+  for (let count = 0; count < orchestrationReplyLookbackPages && startsInsideReply && isCurrent(); count += 1) {
+    const beforeSeq = minOrchestrationEventSeq(events);
+    const timeoutMs = deadline - performance.now();
+    if (beforeSeq <= 1 || timeoutMs <= 0) break;
+    const earlier = await readEarlier(beforeSeq, timeoutMs).catch(() => undefined);
+    if (!earlier || !isCurrent()) break;
+    const olderEvents = (earlier.events || []).filter((event) => event.seq && event.seq < beforeSeq);
+    if (!olderEvents.length) break;
+
+    // Prepend only the suffix that belongs to the clipped reply. The remaining
+    // records are still reachable through the explicit earlier-history cursor.
+    const first = events[0];
+    let replyStart = olderEvents.length;
+    while (replyStart > 0 && canMergeAdjacentOrchestrationDelta(olderEvents[replyStart - 1], first)) {
+      replyStart -= 1;
+    }
+    events = [...olderEvents.slice(replyStart), ...events];
+    hasMoreBefore = replyStart > 0 || Boolean(earlier.hasMoreBefore);
+    startsInsideReply = replyStart === 0 && orchestrationPageStartsInsideReply(earlier);
+  }
+  return { events, boundary: { hasMoreBefore, startsInsideReply } };
 }

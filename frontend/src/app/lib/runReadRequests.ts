@@ -13,11 +13,11 @@ export function createRunReadRequests() {
       for (const request of pending.values()) request.cancel();
       pending.clear();
     },
-    read<T>(path: string): Promise<T> {
+    read<T>(path: string, timeoutMs?: number): Promise<T> {
       const existing = pending.get(path);
       if (existing) return existing.promise as Promise<T>;
       const version = generation;
-      const request = beginStatsRequest(signal => api<T>(path, { signal }));
+      const request = beginStatsRequest(signal => api<T>(path, { signal }), timeoutMs);
       const promise: Promise<T> = request.promise.then(data => {
         if (version !== generation) throw new DOMException('Selection changed', 'AbortError');
         return data;

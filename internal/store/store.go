@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -2820,18 +2821,7 @@ func (s *Store) ListOrchestrationEventsBefore(ctx context.Context, runID string,
 	} else if limit > 10000 {
 		limit = 10000
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, run_id, seq, kind, COALESCE(source,''), COALESCE(severity,''), COALESCE(role,''), COALESCE(cli,''), COALESCE(turn_id,''),
-			COALESCE(content,''), COALESCE(status,''), COALESCE(error,''), COALESCE(data_json,''), created_at
-		FROM (
-			SELECT id, run_id, seq, kind, source, severity, role, cli, turn_id, content, status, error, data_json, created_at
-			FROM orchestration_events
-			WHERE run_id = ? AND seq < ?
-			ORDER BY seq DESC
-			LIMIT ?
-		)
-		ORDER BY seq ASC
-	`, runID, beforeSeq, limit)
+	rows, err := s.queryOrchestrationEventsBefore(ctx, runID, beforeSeq, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2844,7 +2834,64 @@ func (s *Store) ListOrchestrationEventsBefore(ctx context.Context, runID string,
 		}
 		out = append(out, event)
 	}
+	slices.Reverse(out)
 	return out, rows.Err()
+}
+
+func (s *Store) queryOrchestrationEventsBefore(ctx context.Context, runID string, beforeSeq int64, limit int) (*sql.Rows, error) {
+	return s.db.QueryContext(ctx, `
+		SELECT id, run_id, seq, kind, COALESCE(source,''), COALESCE(severity,''), COALESCE(role,''), COALESCE(cli,''), COALESCE(turn_id,''),
+			COALESCE(content,''), COALESCE(status,''), COALESCE(error,''), COALESCE(data_json,''), created_at
+		FROM orchestration_events
+		WHERE run_id = ? AND seq < ?
+		ORDER BY seq DESC
+		LIMIT ?
+	`, runID, beforeSeq, limit)
+}
+
+// ContinuesReply identifies adjacent fragments of the same visible reply.
+func (event OrchestrationEvent) ContinuesReply(previous OrchestrationEvent) bool {
+	return previous.Kind == "turn.delta" && event.Kind == "turn.delta" &&
+		previous.Source != "bridge" && event.Source != "bridge" &&
+		event.TurnID != "" && previous.TurnID == event.TurnID &&
+		previous.Role == event.Role && previous.CLI == event.CLI
+}
+
+type OrchestrationReplyPrefix struct {
+	Events            []OrchestrationEvent
+	HasMoreBefore     bool
+	StartsInsideReply bool
+}
+
+// OrchestrationReplyPrefix reads only the contiguous continuation behind first.
+// A single excluded predecessor determines whether older history remains.
+func (s *Store) OrchestrationReplyPrefix(ctx context.Context, first OrchestrationEvent) (OrchestrationReplyPrefix, error) {
+	const maxRows = 3000
+	const maxTextBytes = 512 << 10
+	rows, err := s.queryOrchestrationEventsBefore(ctx, first.RunID, first.Seq, maxRows+1)
+	if err != nil {
+		return OrchestrationReplyPrefix{}, err
+	}
+	defer rows.Close()
+
+	var prefix OrchestrationReplyPrefix
+	textBytes := 0
+	for rows.Next() {
+		previous, err := scanOrchestrationEvent(rows)
+		if err != nil {
+			return OrchestrationReplyPrefix{}, err
+		}
+		continues := first.ContinuesReply(previous)
+		textBytes += len(previous.Content) + len(previous.Error)
+		if !continues || len(prefix.Events) == maxRows || textBytes > maxTextBytes {
+			prefix.HasMoreBefore = true
+			prefix.StartsInsideReply = continues
+			break
+		}
+		prefix.Events = append(prefix.Events, previous)
+	}
+	slices.Reverse(prefix.Events)
+	return prefix, rows.Err()
 }
 
 func scanOrchestrationRun(row interface{ Scan(dest ...any) error }) (OrchestrationRun, error) {

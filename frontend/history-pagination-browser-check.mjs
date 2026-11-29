@@ -12,8 +12,13 @@ try {
   const sockets = new Map();
   let cancelCatchup = false, catchupHeld = false, failAdminPage = true;
   page.on('pageerror', error => errors.push(error.message));
-  const run = id => ({ id, agentId: 'agent', title: `Fixture ${id}`, prompt: `Initial ${id}`, mode: 'collaboration', workerPair: 'codex-codex', maxTurns: 0, status: id === 'a' ? 'running' : 'completed', createdAt: 1, updatedAt: 1 });
+  const run = id => ({ id, agentId: 'agent', title: `Fixture ${id}`, prompt: `Initial ${id}`, mode: 'collaboration', workerPair: 'codex-codex', maxTurns: 0, status: id === 'a' || id === 'clipped' ? 'running' : 'completed', createdAt: 1, updatedAt: 1 });
   const event = (seq, content, id = 'a') => ({ id: `${id}-${seq}`, runId: id, seq, kind: 'user.message', content, createdAt: seq });
+  const reply = (id, seq, content, kind = 'turn.delta') => ({
+    ...event(seq, content, id), kind, turnId: `${id}-01`, source: 'cli', cli: 'codex', role: 'reviewer',
+  });
+  const proof = 'theory Synthetic imports Main begin\nlemma demo: True by simp\nend\n';
+  const earlierProof = 'theory Earlier imports Main begin\nend\n';
   const metric = { totalTokens: 10, inputTokens: 8, outputTokens: 2, cacheTokens: 0, callCount: 1, costKnown: true, estimatedCostUsd: .1 };
   await page.addInitScript(() => { localStorage.setItem('codexBridge.language', 'zh'); window.__aborts = []; const realFetch = window.fetch.bind(window); window.fetch = (url, init) => { init?.signal?.addEventListener('abort', () => window.__aborts.push(String(url))); return realFetch(url, { ...init, signal: undefined }); }; });
   await page.route('**/api/**', async route => {
@@ -23,16 +28,64 @@ try {
     let json = {};
     if (path === '/api/me') json = { user: { id: 'fixture', username: 'fixture', isAdmin: true, features: ['orchestration-plan-workspace'] } };
     else if (path === '/api/agents') json = { agents: [{ id: 'agent', name: 'Machine', online: true, lastSeenAt: 1, capabilities: { orchestration: { codex: { available: true }, claude: { available: true } } } }] };
-    else if (path === '/api/orchestrations') json = { runs: [run('a'), run('b')] };
+    else if (path === '/api/orchestrations') json = { runs: ['a', 'b', 'clipped', 'capped', 'bounded', 'clean'].map(run) };
     else if (/\/orchestrations\/[^/]+$/.test(path)) { if (path.endsWith('/a')) await detail.promise; json = { run: run(path.split('/')[3]) }; }
     else if (path.endsWith('/events')) {
       const id = path.split('/')[3];
       if (q.has('afterSeq')) {
+        assert.equal(q.has('completeReply'), false, 'live catchup must not request an earlier reply prefix');
         const after = Number(q.get('afterSeq'));
         if (id === 'a' && after === 100) { await firstCatchup.promise; json = { events: [event(101, 'Catchup first page')], hasMoreAfter: true }; }
         else if (id === 'a' && after === 101) json = { events: [event(102, 'Catchup second page')], hasMoreAfter: false };
         else if (id === 'a' && cancelCatchup) { catchupHeld = true; await cancelledCatchup.promise; json = { events: [event(103, 'Cancelled history')], hasMoreAfter: true }; }
         else json = { events: [], hasMoreAfter: false };
+      } else if (id === 'clipped') {
+        assert.equal(q.get('completeReply'), '1');
+        if (!q.has('beforeSeq')) {
+          json = {
+            events: [
+              reply(id, 41, '### [Synthetic.thy](/tmp/Synthetic.thy)\n\n```isabelle\n'),
+              reply(id, 100, proof + '```\n'),
+              reply(id, 101, 'Compact terminal summary.', 'turn.end'),
+            ],
+            hasMoreBefore: true, startsInsideReply: false, replyPrefixIncluded: true,
+          };
+        } else {
+          assert.equal(q.get('beforeSeq'), '41');
+          assert.equal(q.get('limit'), '300');
+          await pause(160);
+          json = {
+            events: [
+              event(1, 'A separate older message', id),
+              { ...reply(id, 20, '### [Earlier.thy](/tmp/Earlier.thy)\n\n```isabelle\n'), turnId: 'clipped-00' },
+              { ...reply(id, 40, earlierProof + '```\n'), turnId: 'clipped-00' },
+            ],
+            hasMoreBefore: false, startsInsideReply: false, replyPrefixIncluded: true,
+          };
+        }
+      } else if (id === 'capped') {
+        assert.equal(q.get('completeReply'), '1');
+        const before = Number(q.get('beforeSeq'));
+        if (!before) json = { events: [reply(id, 4000, 'Previously visible tail.')], hasMoreBefore: true, startsInsideReply: true, replyPrefixIncluded: true };
+        else if (before === 4000) json = { events: [reply(id, 3500, 'Capped additional text. ')], hasMoreBefore: true, startsInsideReply: true, replyPrefixIncluded: true };
+        else {
+          assert.equal(before, 3500);
+          json = { events: [reply(id, 30, 'Complete earlier context. ')], hasMoreBefore: false, startsInsideReply: false, replyPrefixIncluded: true };
+        }
+      } else if (id === 'bounded') {
+        const before = Number(q.get('beforeSeq'));
+        if (!before) {
+          json = { events: [reply(id, 4000, 'Visible tail.')], hasMoreBefore: true };
+        } else if (q.get('limit') === '1000') {
+          json = { events: [reply(id, before - 1000, 'Earlier fragment. ')], hasMoreBefore: true, startsInsideReply: true };
+        } else {
+          assert.equal(before, 1000);
+          assert.equal(q.get('limit'), '300');
+          json = { events: [reply(id, 998, '', 'turn.start'), reply(id, 999, 'Recovered reply beginning. ')], hasMoreBefore: false, startsInsideReply: false };
+        }
+      } else if (id === 'clean') {
+        assert.ok(!q.has('beforeSeq'), 'server-confirmed complete reply never triggers speculative fetch');
+        json = { events: [reply(id, 100, 'Complete recent reply.')], hasMoreBefore: true, startsInsideReply: false, replyPrefixIncluded: true };
       } else if (q.has('beforeSeq')) json = { events: Array.from({ length: 20 }, (_, i) => event(i + 1, `Older message ${i + 1}\n${'Historical detail '.repeat(25)}`, id)), hasMoreBefore: false };
       else json = { events: [id === 'b' ? { runId: id, seq: 100, kind: 'turn.usage', data: { totalTokens: 1 } } : event(100, 'Latest visible message', id)], hasMoreBefore: true };
     } else if (path.endsWith('/progress')) json = { graph: null, graphs: [], tasks: [], planItems: [], plan: null };
@@ -51,9 +104,10 @@ try {
   });
   await page.routeWebSocket('**/ws/**', ws => { const id = new URL(ws.url()).pathname.split('/').at(-1); sockets.set(id, ws); ws.onMessage(() => {}); });
   const count = path => requests.filter(request => request === path).length;
+  const earlierRequests = id => requests.filter(path => path.includes(`/${id}/events?beforeSeq=`));
   const navigate = path => page.evaluate(next => { history.pushState({}, '', next); window.dispatchEvent(new PopStateEvent('popstate')); }, path);
   await page.goto(`${baseURL}/orchestrate/runs/a`, { waitUntil: 'domcontentloaded' });
-  await until(() => count('/api/orchestrations/a/events?limit=100') === 1, 'history did not start in parallel');
+  await until(() => count('/api/orchestrations/a/events?limit=100&completeReply=1') === 1, 'history did not start in parallel');
   assert.equal(count('/api/orchestrations/a'), 1, 'deep-link detail must only start once');
   assert.equal(count('/api/orchestrations/a/progress'), 0);
   detail.release();
@@ -70,7 +124,7 @@ try {
   await pause(300);
   assert.equal(requests.filter(path => path.includes('beforeSeq=')).length, 0, 'scrolling alone must not fetch history');
   await page.getByRole('button', { name: '加载更早记录', exact: true }).click();
-  await until(() => count('/api/orchestrations/a/events?beforeSeq=100&limit=300') === 1, 'manual history missing');
+  await until(() => count('/api/orchestrations/a/events?beforeSeq=100&limit=300&completeReply=1') === 1, 'manual history missing');
   await page.getByText('Older message 1', { exact: false }).first().waitFor();
   await page.getByText('Latest visible message', { exact: true }).waitFor();
   await until(() => scroller.evaluate(node => node.scrollTop > 0), 'prepend did not preserve scroll anchor');
@@ -83,7 +137,51 @@ try {
   assert.equal(count('/api/orchestrations/a/events?afterSeq=103&limit=1000'), 0, 'canceled chain fetched another page');
   await page.getByRole('button', { name: '加载更早记录', exact: true }).click();
   await page.getByText('Older message 1', { exact: false }).first().waitFor();
-  assert.equal(count('/api/orchestrations/b/events?beforeSeq=100&limit=300'), 1, 'hidden-only latest page must keep earlier history accessible');
+  assert.equal(count('/api/orchestrations/b/events?beforeSeq=100&limit=300&completeReply=1'), 1, 'hidden-only latest page must keep earlier history accessible');
+
+  await navigate('/orchestrate/runs/clipped');
+  const proofBlock = page.locator('.markdown-code-block').filter({ hasText: 'Synthetic.thy' }).filter({ hasText: 'Isabelle' });
+  await proofBlock.waitFor();
+  assert.equal(await proofBlock.locator('pre[data-code-full] code').textContent(), proof);
+  assert.equal(count('/api/orchestrations/clipped/events?limit=100&completeReply=1'), 1);
+  assert.deepEqual(earlierRequests('clipped'), [], 'completed initial reply must arrive without a second request');
+  await until(() => count('/api/orchestrations/clipped/events?afterSeq=101&limit=1000') === 1, 'repair must not rewind the live catchup watermark');
+  assert.equal(await page.getByText('A separate older message', { exact: true }).count(), 0, 'only the clipped reply may be prepended automatically');
+  await page.getByRole('button', { name: '加载更早记录', exact: true }).click();
+  const earlierProofBlock = page.locator('.markdown-code-block').filter({ hasText: 'Earlier.thy' }).filter({ hasText: 'Isabelle' });
+  await earlierProofBlock.waitFor();
+  assert.equal(await earlierProofBlock.locator('pre[data-code-full] code').textContent(), earlierProof);
+  await page.getByText('A separate older message', { exact: true }).waitFor();
+  assert.equal(await proofBlock.locator('pre[data-code-full] code').textContent(), proof);
+  assert.deepEqual(earlierRequests('clipped'), ['/api/orchestrations/clipped/events?beforeSeq=41&limit=300&completeReply=1'], 'one delayed request must complete a manual boundary');
+
+  const partialNotice = page.getByText('首条回复的开头尚未加载。', { exact: false });
+  await navigate('/orchestrate/runs/capped');
+  await partialNotice.waitFor();
+  assert.deepEqual(earlierRequests('capped'), [], 'a server-handled cap must stay partial without speculative reads');
+  await page.getByRole('button', { name: '加载更早记录', exact: true }).click();
+  await page.getByText('Capped additional text.', { exact: false }).waitFor();
+  assert.equal(await partialNotice.isVisible(), true);
+  assert.deepEqual(earlierRequests('capped'), ['/api/orchestrations/capped/events?beforeSeq=4000&limit=300&completeReply=1']);
+  await page.getByRole('button', { name: '加载更早记录', exact: true }).click();
+  await page.getByText('Complete earlier context.', { exact: false }).waitFor();
+  await partialNotice.waitFor({ state: 'hidden' });
+  assert.deepEqual(earlierRequests('capped'), [
+    '/api/orchestrations/capped/events?beforeSeq=4000&limit=300&completeReply=1',
+    '/api/orchestrations/capped/events?beforeSeq=3500&limit=300&completeReply=1',
+  ]);
+
+  await navigate('/orchestrate/runs/bounded');
+  await partialNotice.waitFor();
+  assert.deepEqual(earlierRequests('bounded'), [4000, 3000, 2000].map(seq => `/api/orchestrations/bounded/events?beforeSeq=${seq}&limit=1000`), 'an older Hub still uses the bounded client fallback');
+  await page.getByRole('button', { name: '加载更早记录', exact: true }).click();
+  await page.getByText('Recovered reply beginning.', { exact: false }).waitFor();
+  await partialNotice.waitFor({ state: 'hidden' });
+
+  await navigate('/orchestrate/runs/clean');
+  await page.getByText('Complete recent reply.', { exact: true }).waitFor();
+  assert.ok(!requests.some(path => path.includes('/clean/events?beforeSeq=')));
+
   await navigate('/admin/usage/users/fixture');
   await page.getByText('Content chat', { exact: true }).first().click();
   await page.getByText('Newest chat page', { exact: true }).waitFor();
@@ -103,5 +201,5 @@ try {
   await page.getByText('Oldest orchestration fragment', { exact: true }).waitFor();
   await page.getByText('Newest orchestration fragment', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('History pagination: parallel deep link, explicit older pages, scroll anchor, WS-racing serial catchup, cancellation, timestamp-zero chat cursor, empty admin source page and retry passed.');
+  console.log('History pagination: one-request reply recovery, server cap, old-Hub fallback, scroll anchor, WS-racing catchup, cancellation and admin cursor handling passed.');
 } finally { await browser.close(); }

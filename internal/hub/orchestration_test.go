@@ -1831,8 +1831,10 @@ func TestOrchestrationEventsSeqWindowHTTP(t *testing.T) {
 	s, st, userID, agentID := newOrchestrationTestServer(t)
 	ctx := context.Background()
 	run := createOrchestrationRun(t, st, userID, agentID)
-	for i := 0; i < 5; i++ {
-		if _, err := st.AddOrchestrationEvent(ctx, store.OrchestrationEvent{RunID: run.ID, Kind: "turn.delta", Content: "event"}); err != nil {
+	for _, turnID := range []string{"earlier", "reply", "reply", "reply", "next"} {
+		if _, err := st.AddOrchestrationEvent(ctx, store.OrchestrationEvent{
+			RunID: run.ID, Kind: "turn.delta", Source: "cli", TurnID: turnID, Role: "worker", CLI: "codex", Content: "event",
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1845,6 +1847,9 @@ func TestOrchestrationEventsSeqWindowHTTP(t *testing.T) {
 	if rawEvents[0].(map[string]any)["seq"] != float64(4) || rawEvents[1].(map[string]any)["seq"] != float64(5) {
 		t.Fatalf("unexpected event seqs = %#v", rawEvents)
 	}
+	if _, present := body["startsInsideReply"]; present {
+		t.Fatal("incremental page includes a reverse-boundary hint")
+	}
 
 	body = getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events?beforeSeq=4&limit=2", http.StatusOK)
 	rawEvents, ok = body["events"].([]any)
@@ -1856,6 +1861,38 @@ func TestOrchestrationEventsSeqWindowHTTP(t *testing.T) {
 	}
 	if body["hasMoreBefore"] != true {
 		t.Fatalf("before-page hasMoreBefore = %#v, want true", body["hasMoreBefore"])
+	}
+	if body["startsInsideReply"] != false {
+		t.Fatalf("clean before-page startsInsideReply = %#v, want false", body["startsInsideReply"])
+	}
+	clipped := getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events?beforeSeq=4&limit=1", http.StatusOK)
+	if clipped["startsInsideReply"] != true || clipped["hasMoreBefore"] != true {
+		t.Fatalf("clipped prior-page body = %#v", clipped)
+	}
+	latest := getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events?limit=2", http.StatusOK)
+	if latest["startsInsideReply"] != true || len(latest["events"].([]any)) != 2 {
+		t.Fatalf("clipped latest-page body = %#v", latest)
+	}
+	for _, query := range []string{"?limit=2&completeReply=1", "?beforeSeq=5&limit=1&completeReply=1"} {
+		recovered := getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events"+query, http.StatusOK)
+		wantCount := 3
+		if strings.HasPrefix(query, "?limit") {
+			wantCount = 4
+		}
+		events := recovered["events"].([]any)
+		if recovered["replyPrefixIncluded"] != true || recovered["startsInsideReply"] != false ||
+			recovered["hasMoreBefore"] != true || len(events) != wantCount {
+			t.Fatalf("recovered page %s = %#v", query, recovered)
+		}
+		for index, event := range events {
+			if event.(map[string]any)["seq"] != float64(index+2) {
+				t.Fatalf("recovered page %s seq %d = %#v", query, index, event)
+			}
+		}
+	}
+	after := getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events?afterSeq=2&limit=1&completeReply=1", http.StatusOK)
+	if _, present := after["replyPrefixIncluded"]; present || len(after["events"].([]any)) != 1 || after["hasMoreAfter"] != true {
+		t.Fatalf("incremental page consumed the reverse opt-in: %#v", after)
 	}
 
 	body = getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events?beforeSeq=2&limit=2", http.StatusOK)
@@ -1874,6 +1911,38 @@ func TestOrchestrationEventsSeqWindowHTTP(t *testing.T) {
 	errorBody = getJSON(t, s, userID, "/api/orchestrations/"+run.ID+"/events?afterSeq=3&beforeSeq=4", http.StatusBadRequest)
 	if errorBody["code"] != "BAD_QUERY" {
 		t.Fatalf("mixed query body = %#v", errorBody)
+	}
+}
+
+func TestOrchestrationEventsReplyPrefixTextBudgetHTTP(t *testing.T) {
+	t.Parallel()
+
+	s, st, userID, agentID := newOrchestrationTestServer(t)
+	run := createOrchestrationRun(t, st, userID, agentID)
+	for range 3 {
+		_, err := st.AddOrchestrationEvent(context.Background(), store.OrchestrationEvent{
+			RunID: run.ID, Kind: "turn.delta", Source: "cli", TurnID: "large", Role: "worker", CLI: "codex",
+			Content: strings.Repeat("x", 300<<10),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	path := "/api/orchestrations/" + run.ID + "/events?completeReply=1&limit=1"
+	page := getJSON(t, s, userID, path, http.StatusOK)
+	if page["replyPrefixIncluded"] != true || page["startsInsideReply"] != true || page["hasMoreBefore"] != true {
+		t.Fatalf("bounded page metadata = %v/%v/%v", page["replyPrefixIncluded"], page["startsInsideReply"], page["hasMoreBefore"])
+	}
+	events := page["events"].([]any)
+	if len(events) != 2 || events[0].(map[string]any)["seq"] != float64(2) || events[1].(map[string]any)["seq"] != float64(3) {
+		t.Fatalf("expected sequences 2 and 3, got %d rows", len(events))
+	}
+	earliest := getJSON(t, s, userID, path+"&beforeSeq=2", http.StatusOK)
+	events = earliest["events"].([]any)
+	if earliest["hasMoreBefore"] != false || earliest["startsInsideReply"] != false ||
+		len(events) != 1 || events[0].(map[string]any)["seq"] != float64(1) {
+		t.Fatal("last page did not preserve the excluded event")
 	}
 }
 
