@@ -2658,6 +2658,23 @@ try {
   await page.getByTestId('work-schedule-occurrence-occ_cap_10').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('work-schedule-occurrence-occ_cap_11').count(), 0);
 
+  // Leaving only the occurrence address allows a later visit to resume from the kept cursor.
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/work/projects/prj_cap?task=ptk_cap_1&schedule=psc_cap_1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await page.getByTestId('work-highlighted-occurrence-missing').waitFor({ state: 'hidden' });
+  assert.equal(backend.capStats.occTargetCursors.length, 10);
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/work/projects/prj_cap?task=ptk_cap_1&schedule=psc_cap_1&occurrence=occ_cap_13');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitUntil(
+    async () => (await page.getByTestId('work-schedule-occurrence-occ_cap_13').getAttribute('data-highlighted-occurrence')) === 'true',
+    'returning from the same schedule without an occurrence must start a fresh occurrence scan budget',
+  );
+  assert.deepEqual(backend.capStats.occTargetCursors.slice(10), ['occ_cap_10', 'occ_cap_11', 'occ_cap_12']);
+
   // F2e: Project-switch-and-return resets task scan budget, and Dismiss-and-return resets schedule/occurrence scan budgets
   backend.resetCapStats();
   await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_11&schedule=psc_cap_1&occurrence=occ_cap_1`, {

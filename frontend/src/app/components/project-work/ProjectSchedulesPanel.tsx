@@ -2265,23 +2265,24 @@ export function ProjectSchedulesPanel({
     ],
   );
 
-  // Reset schedule list filters whenever a schedule deep link becomes active or changes
-  // so the exact target schedule is never hidden behind a filter. Clear settled deep-link
-  // scan budgets strictly when leaving a deep-link route (e.g., Dismiss).
+  // Clear the occurrence budget when its address is removed, even if the
+  // schedule remains focused. A refresh of the same address keeps the budget.
   useEffect(() => {
+    if (!hasDeepLink || !cleanDeepLinkScheduleId || !cleanDeepLinkOccurrenceId) {
+      occurrenceScanBudgetRef.current = createDeepLinkScanBudget();
+      setSettledOccurrenceBudgetKey('');
+    }
     if (!hasDeepLink) {
       autoExpandedScopeKeyRef.current = '';
       autoScrolledScopeKeyRef.current = '';
       scheduleScanBudgetRef.current = createDeepLinkScanBudget();
       setSettledScheduleBudgetKey('');
-      occurrenceScanBudgetRef.current = createDeepLinkScanBudget();
-      setSettledOccurrenceBudgetKey('');
       return;
     }
     setStatusFilter('all');
     setOnlySelectedRequirement(false);
     setOnlySelectedTask(false);
-  }, [deepLinkScopeKey, hasDeepLink]);
+  }, [cleanDeepLinkOccurrenceId, cleanDeepLinkScheduleId, deepLinkScopeKey, hasDeepLink]);
 
   const taskBlocksScheduleScan = Boolean(
     selectedTaskId &&
