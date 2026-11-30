@@ -1579,29 +1579,29 @@ function createFixtureBackend() {
       capStats.occTargetCursors.length = 0;
       capStats.occUnrelatedGets = 0;
     },
-    prependFullPageItems() {
+    prependFullPageItems(suffix = '0') {
       requirementsByProject.get('prj_fullpage').unshift({
-        id: 'req_fp_0',
+        id: `req_fp_${suffix}`,
         projectId: 'prj_fullpage',
-        title: 'Fullpage Spec 0 (Prepended)',
+        title: `Fullpage Spec ${suffix} (Prepended)`,
         currentVersion: 1,
         createdAt: now - 5000,
       });
       tasksByProject.get('prj_fullpage').unshift({
-        id: 'ptk_fp_0',
+        id: `ptk_fp_${suffix}`,
         projectId: 'prj_fullpage',
-        title: 'Fullpage Task 0 (Prepended)',
+        title: `Fullpage Task ${suffix} (Prepended)`,
         goal: 'Prepended item that shifts ptk_fp_2 past full page 1',
         status: 'ready',
         createdAt: now - 5000,
         updatedAt: now - 5000,
       });
       schedulesByProject.get('prj_fullpage').unshift({
-        id: 'psc_fp_0',
+        id: `psc_fp_${suffix}`,
         projectId: 'prj_fullpage',
-        taskId: 'ptk_fp_0',
+        taskId: `ptk_fp_${suffix}`,
         requirementVersion: 0,
-        prompt: 'Fullpage Schedule 0 (Prepended)',
+        prompt: `Fullpage Schedule ${suffix} (Prepended)`,
         maxTurns: 2,
         intervalSeconds: 3600,
         revision: 1,
@@ -1610,15 +1610,15 @@ function createFixtureBackend() {
         createdAt: now - 4000,
       });
       occurrencesBySchedule.get('psc_fp_1').unshift({
-        id: 'occ_fp_0',
+        id: `occ_fp_${suffix}`,
         scheduleId: 'psc_fp_1',
         scheduleRevision: 1,
         scheduledAt: now - 10,
         requirementVersion: 0,
-        prompt: 'Fullpage Occurrence 0 (Prepended)',
+        prompt: `Fullpage Occurrence ${suffix} (Prepended)`,
         maxTurns: 2,
         state: 'accepted',
-        runId: 'run_fp_0',
+        runId: `run_fp_${suffix}`,
         createdAt: now - 5,
         attempts: 1,
       });
@@ -2380,6 +2380,45 @@ try {
   assert.equal(await page.getByTestId('work-task-item-ptk_fp_3').count(), 1);
   assert.equal(await page.getByTestId('work-schedule-item-psc_fp_3').count(), 1);
   assert.equal(await page.getByTestId('work-schedule-occurrence-occ_fp_3').count(), 1);
+
+  // F3b: A wholly new first page leaves a gap before the retained rows.
+  backend.prependFullPageItems('middle');
+  backend.prependFullPageItems('alpha');
+  backend.prependFullPageItems('zeta');
+  await page.getByTestId('work-refresh-btn').click();
+  await page.getByTestId('work-schedule-occurrences-refresh-psc_fp_1').click();
+  for (const [rowPrefix, loadMore, cursors, middleCursor] of [
+    [
+      'work-requirement-item-req_fp_', 'work-load-more-requirements-btn',
+      backend.fullPageStats.reqCursors, 'req_fp_alpha',
+    ],
+    [
+      'work-task-item-ptk_fp_', 'work-load-more-tasks-btn',
+      backend.fullPageStats.taskCursors, 'ptk_fp_alpha',
+    ],
+    [
+      'work-schedule-item-psc_fp_', 'work-load-more-schedules-btn',
+      backend.fullPageStats.scheduleCursors, 'psc_fp_alpha',
+    ],
+    [
+      'work-schedule-occurrence-occ_fp_', 'work-schedule-occurrences-load-more-psc_fp_1',
+      backend.fullPageStats.occCursors, 'occ_fp_alpha',
+    ],
+  ]) {
+    await page.getByTestId(`${rowPrefix}zeta`).waitFor({ state: 'visible' });
+    await page.getByTestId(`${rowPrefix}3`).waitFor({ state: 'visible' });
+    await page.getByTestId(loadMore).click();
+    await page.getByTestId(`${rowPrefix}middle`).waitFor({ state: 'visible' });
+    assert.equal(cursors.at(-1), middleCursor);
+    const ids = await page.getByTestId(new RegExp(`^${rowPrefix}`)).evaluateAll(
+      (rows) => rows.map((row) => row.getAttribute('data-testid')),
+    );
+    assert.deepEqual(
+      ids,
+      ['zeta', 'alpha', 'middle', '0', '1', '2', '3'].map((suffix) => rowPrefix + suffix),
+      `${rowPrefix} should keep server order when a later page fills the gap`,
+    );
+  }
 
   // F2a: Exact 10-page OCCURRENCE auto-scan cap through unrelated occurrence reads & first-page refreshes
   backend.resetCapStats();

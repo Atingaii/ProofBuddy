@@ -7,6 +7,7 @@ import {
   formatWorkTimestamp,
   mergeById,
   mergeFirstPageRefresh,
+  mergePageAfterCursor,
   prependOrReplaceById,
   utf8ByteLength,
 } from './projectWork';
@@ -23,6 +24,7 @@ export {
   formatWorkTimestamp,
   mergeById,
   mergeFirstPageRefresh,
+  mergePageAfterCursor,
   orchestrationRunPath,
   prependOrReplaceById,
   type PaginatedFirstPageMergeResult,

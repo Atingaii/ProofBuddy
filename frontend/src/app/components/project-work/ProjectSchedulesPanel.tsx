@@ -56,6 +56,7 @@ import {
   loadPendingScheduleRunNowMapForProject,
   mergeById,
   mergeFirstPageRefresh,
+  mergePageAfterCursor,
   orchestrationRunPath,
   prepareScheduleCreateReplay,
   prepareScheduleCreateSubmission,
@@ -1439,7 +1440,7 @@ export function ProjectSchedulesPanel({
           return prev;
         }
         return {
-          items: mergeById(prev.items, page.schedules),
+          items: mergePageAfterCursor(prev.items, requestedCursor, page.schedules),
           nextBeforeId: page.nextBeforeId,
         };
       });
@@ -2064,7 +2065,7 @@ export function ProjectSchedulesPanel({
           ...prev,
           [scheduleId]: {
             ...current,
-            items: mergeById(current.items, page.occurrences),
+            items: mergePageAfterCursor(current.items, requestedCursor, page.occurrences),
             nextBeforeId: page.nextBeforeId,
             loadingMore: false,
             loaded: true,
@@ -2407,7 +2408,7 @@ export function ProjectSchedulesPanel({
           setSchedulesListState((prev) => {
             const cursorMatches = prev.nextBeforeId === requestedCursor;
             return {
-              items: page.schedules.length > 0 ? mergeById(prev.items, page.schedules) : prev.items,
+              items: mergePageAfterCursor(prev.items, requestedCursor, page.schedules),
               nextBeforeId: cursorMatches ? page.nextBeforeId : prev.nextBeforeId,
             };
           });
@@ -2708,7 +2709,7 @@ export function ProjectSchedulesPanel({
               ...prev,
               [targetScheduleId]: {
                 ...existing,
-                items: mergeById(existing.items, page.occurrences),
+                items: mergePageAfterCursor(existing.items, requestedCursor, page.occurrences),
                 nextBeforeId: cursorMatches ? page.nextBeforeId : existing.nextBeforeId,
                 loaded: true,
                 error: null,

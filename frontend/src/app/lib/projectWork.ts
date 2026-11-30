@@ -529,6 +529,23 @@ export function mergeById<T extends { id: string }>(existing: T[], incoming: T[]
   return result;
 }
 
+export function mergePageAfterCursor<T extends { id: string }>(
+  existing: T[],
+  cursor: string,
+  page: T[],
+): T[] {
+  if (page.length === 0) return existing;
+  const cursorIndex = existing.findIndex((item) => item.id === cursor);
+  if (cursorIndex < 0 || cursorIndex === existing.length - 1) {
+    return mergeById(existing, page);
+  }
+
+  // A first-page refresh can leave cached rows beyond the next server cursor.
+  const merged = mergeById(existing.slice(0, cursorIndex + 1), page);
+  const mergedIds = new Set(merged.map((item) => item.id));
+  return merged.concat(existing.slice(cursorIndex + 1).filter((item) => !mergedIds.has(item.id)));
+}
+
 export function prependOrReplaceById<T extends { id: string }>(existing: T[], item: T): T[] {
   const idx = existing.findIndex((entry) => entry.id === item.id);
   if (idx >= 0) {

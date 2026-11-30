@@ -38,6 +38,7 @@ import {
   listProjects,
   mergeById,
   mergeFirstPageRefresh,
+  mergePageAfterCursor,
   mergeRevisionsByVersion,
   parseProjectWorkPath,
   prependOrReplaceById,
@@ -606,7 +607,7 @@ export function ProjectWorkWorkspace({
         return {
           ...prev,
           project: next.project,
-          requirements: mergeById(prev.requirements, next.requirements),
+          requirements: mergePageAfterCursor(prev.requirements, requestedCursor, next.requirements),
           nextRequirementBeforeId: next.nextRequirementBeforeId,
         };
       });
@@ -689,7 +690,7 @@ export function ProjectWorkWorkspace({
         return {
           ...prev,
           project: next.project,
-          tasks: mergeById(prev.tasks, next.tasks),
+          tasks: mergePageAfterCursor(prev.tasks, requestedCursor, next.tasks),
           nextTaskBeforeId: next.nextTaskBeforeId,
         };
       });
@@ -1295,7 +1296,7 @@ export function ProjectWorkWorkspace({
             return {
               ...prev,
               project: cursorMatches ? next.project : prev.project,
-              tasks: mergeById(prev.tasks, next.tasks),
+              tasks: mergePageAfterCursor(prev.tasks, requestedCursor, next.tasks),
               nextTaskBeforeId: cursorMatches ? next.nextTaskBeforeId : prev.nextTaskBeforeId,
             };
           });

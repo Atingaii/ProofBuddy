@@ -940,6 +940,18 @@ assert.equal(
     },
     '1-item exhausted page + prepend must preserve visited item and expose fresh cursor for gap safety',
   );
+
+  const { items, nextBeforeId } = merge(
+    [{ id: 'old', v: 1 }, { id: 'older', v: 1 }],
+    'older',
+    [{ id: 'new', v: 1 }],
+    'new',
+  );
+  assert.deepEqual(
+    projectWork.mergePageAfterCursor(items, nextBeforeId, [{ id: 'gap', v: 1 }, { id: 'old', v: 2 }]),
+    [{ id: 'new', v: 1 }, { id: 'gap', v: 1 }, { id: 'old', v: 2 }, { id: 'older', v: 1 }],
+    'a gap page must appear before cached older rows and update overlapping rows in server order',
+  );
 }
 
 console.log('PB-10 Inbox schedule issues & deep-link logic checks passed: all 14 resolution statuses, strict no-hop/cross-project/cross-schedule invariants, 10-page scan budget, first-page refresh preservation, scope isolation, end-to-end URL pipeline, and EN/ZH terminology hygiene.');
