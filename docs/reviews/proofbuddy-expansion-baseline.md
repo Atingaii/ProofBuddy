@@ -38,6 +38,7 @@
 | 项目定时批次重启补偿 | 编译 ARM64 Hub，使用隔离 SQLite 和受控反向 WebSocket Bridge。启用计划后关闭 Hub，跨过多个时间槽再启动并重连同一机器 | 实际定时循环只派发最近遗漏时间槽。批次回执与任务上的 `runId`、`lastPromptSeq` 一致。原创建请求重放返回同一计划 |
 | 项目计划的授权与原运行 | `TestProjectScheduleAuthorizationAndDispatchRecovery` 和 `TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot` | 验证异账号隔离、创建和立即运行去重、原生槽位续接、空运行轮数上限、已接受回执恢复、暂停与旧需求阻塞。SQLite 故障注入确认写批次失败会回滚计划时钟 |
 | 项目计划桌面与嵌入包 | `USE_EMBEDDED_STATIC=1 npm run test:project-schedules-real-hub`。编译后的 Hub 直接提供生产静态资源，使用隔离 SQLite 和受控反向 WebSocket Bridge | 全部 7 项通过，涵盖跨账号隔离、创建和立即运行重放、编辑冲突恢复、真实调度派发、延后批次取消、归档只读，以及显式采用需求 v2 后在原 `runId` 追加指令 |
+| 项目计划到点派发与原生续接 | 隔离 ARM64 Hub、SQLite、实际 Bridge 和真实 Antigravity 1.5.20。Codex 与 Claude 使用协议夹具。首轮验收临时 Git 提交后显式授权需求 v2，等计划到期，再暂停计划 | 两轮编排均完成。按到期时间生成的批次指向原 `runId`，两轮 SQLite 审查回执记录同一 Antigravity 原生会话 ID。审查收到当前需求和完整的已批准知识快照，新版正文生效，旧版正文与草案未派发 |
 
 两条命令测试使用隔离数据库、目录、临时凭据和运行进程。均已结束。日志和
 原生事件明细只保留在测试机，不入 Git。没有更改线上 Hub 或已有 Bridge。
@@ -80,7 +81,7 @@ GPT‑Terra 复核发现无效聊天链接可能回落到另一条会话，Assis
 GPT‑Terra 复核了定时调度后端，触发旧空运行的授权轮数上限回归测试。agy 原生 Swarm
 独立复核了桌面操作，修复迟到的待执行响应覆盖已接受状态，以及后台刷新需求后未重置授权选择。
 浏览器覆盖 1440×900 和 1024×768。最终构建保留了 318 个已跟踪静态文件，80 个新增资源
-均由当前清单引用。定时派发验收使用受控 Bridge，定时入口与真实 CLI 的组合验收仍待完成。
+均由当前清单引用。浏览器使用受控 Bridge，定时入口的真实 Antigravity 续接由独立实机测试覆盖。
 
 本轮对照了 T3 Code 的本机提供方与跨端线程、Multica 的机器与任务分层、Orca 的会话恢复，
 以及 Eta 将需求、复核与续接放在项目上下文中的工作流。ProofBuddy 已验证从全局待办回到原运行，以及
