@@ -1,6 +1,6 @@
 # Deployment Guide
 
-ProofBridge is a single Go binary with two modes:
+ProofBuddy is a single Go binary with two modes:
 
 - **Hub** — the public server. Serves HTTPS/WSS (behind a reverse proxy),
   embeds the web UI, and stores history in SQLite.
@@ -125,8 +125,8 @@ CLI authentication, toolchain availability or VPN reachability.
 ## Option A — From source (development / single host)
 
 ```bash
-git clone https://github.com/Atingaii/ProofBridge.git
-cd ProofBridge
+git clone https://github.com/Atingaii/ProofBuddy.git
+cd ProofBuddy
 
 # 1. Config
 cp configs/dev.yaml.example configs/dev.yaml
@@ -183,7 +183,7 @@ Version tags publish the same archive, its checksum, and the standalone
 standalone download URL is:
 
 ```text
-https://github.com/Atingaii/ProofBridge/releases/latest/download/codex-bridge-linux-amd64
+https://github.com/Atingaii/ProofBuddy/releases/latest/download/codex-bridge-linux-amd64
 ```
 
 Copy the archive to the target server and run:
@@ -336,7 +336,7 @@ credentials, and proxy variables, and only reports success after the Bridge logs
 ### Isolated Cloudflare Variant
 
 Use this layout when trialing a major orchestration change without sharing the
-current Hub service or SQLite database. The isolated ProofBridge deployment is
+current Hub service or SQLite database. The isolated ProofBuddy deployment is
 served at `https://proofbridge.sparkon.cn`; it must not reuse the live
 `sparkon.cn` binary, configuration directory, database, JWT secret, systemd
 units, or Bridge enrollment token.

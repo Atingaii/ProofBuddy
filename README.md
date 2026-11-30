@@ -1,14 +1,10 @@
-# ProofBridge
-
-<p align="center">
-  <img src="docs/assets/codex-bridge-hero.webp" alt="ProofBridge — a browser workspace for your local coding agents" width="100%" />
-</p>
+# ProofBuddy
 
 <p align="center"><strong>Use Codex and Claude Code on your own machines, from a browser.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Atingaii/ProofBridge/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/Atingaii/ProofBridge/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI on main" /></a>
-  <a href="https://github.com/Atingaii/ProofBridge/releases/latest"><img src="https://img.shields.io/github/v/release/Atingaii/ProofBridge" alt="Latest GitHub release" /></a>
+  <a href="https://github.com/Atingaii/ProofBuddy/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/Atingaii/ProofBuddy/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI on main" /></a>
+  <a href="https://github.com/Atingaii/ProofBuddy/releases/latest"><img src="https://img.shields.io/github/v/release/Atingaii/ProofBuddy" alt="Latest GitHub release" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.25.7%2B-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.25.7 or newer" /></a>
 </p>
 
@@ -16,10 +12,10 @@
   English · <a href="README.zh-CN.md">简体中文</a> ·
   <a href="https://test.sparkon.cn/help">User guide</a> ·
   <a href="docs/deployment.md">Self-hosting</a> ·
-  <a href="https://github.com/Atingaii/ProofBridge/releases">Releases</a>
+  <a href="https://github.com/Atingaii/ProofBuddy/releases">Releases</a>
 </p>
 
-ProofBridge connects a browser to coding CLIs running in your existing workspaces.
+ProofBuddy connects a browser to coding CLIs running in your existing workspaces.
 Chat with one agent, coordinate Codex and Claude Code, and return to the same task
 with its history and native context intact. A self-hosted **Hub** serves the interface on your LAN, VPN, or public network;
 a **Bridge** on each private machine connects outward and runs the tools locally.
@@ -45,7 +41,7 @@ a **Bridge** on each private machine connects outward and runs the tools locally
   execution permission profile, and opt into formal-proof workflows with agent
   verification.
 - **Use natural language from a terminal.** Copy your personal MCP configuration,
-  install the ProofBridge Skill, and submit work from Codex or Claude Code. Choose
+  install the ProofBuddy Skill, and submit work from Codex or Claude Code. Choose
   interactive results or event-triggered email from Hub.
 
 Availability depends on the frontend edition, Hub rollout, and Bridge/CLI
@@ -119,7 +115,7 @@ Then open **Settings → Terminal & email**:
    enable both completion and attention email and select **Submit and email me**.
    The Hub administrator must configure SMTP first. Interactive monitoring works
    without SMTP.
-4. Use the name ProofBridge, Codex Bridge or CodexBridge. Ask, for example: “Use ProofBridge on my default endpoint. Read the README and
+4. Use the name ProofBuddy. ProofBridge, Codex Bridge and CodexBridge are recognized aliases. Ask, for example: “Use ProofBuddy on my default endpoint. Read the README and
    complete the project verification with my saved model combination. Email me
    when it finishes.” The Skill discovers available endpoints, configurations and
    defaults. Ask it explicitly to save a combination or default for future tasks.
@@ -163,8 +159,8 @@ requires your own SMTP provider configuration. See [mail setup](docs/dev-workflo
 initial `echo` runner verifies the connection without calling a model.
 
 ```bash
-git clone https://github.com/Atingaii/ProofBridge.git
-cd ProofBridge
+git clone https://github.com/Atingaii/ProofBuddy.git
+cd ProofBuddy
 make build-all
 
 cp configs/dev.yaml.example configs/dev.yaml
@@ -210,8 +206,8 @@ SMTP notifications, native CLI questions, and dynamic orchestration. Build capab
 still depend on the connected Bridge/CLI and account rollout settings.
 
 ```bash
-git clone --branch main https://github.com/Atingaii/ProofBridge.git
-cd ProofBridge
+git clone --branch main https://github.com/Atingaii/ProofBuddy.git
+cd ProofBuddy
 npm --prefix frontend ci
 make frontend-8088      # dynamic orchestration and official Codex model selectors
 make build             # embeds the UI in bin/codex-bridge
@@ -280,7 +276,7 @@ See the [architecture](docs/architecture.md),
 
 This README describes the current repository. **Source code, deployed websites,
 GitHub release assets, and running Bridges can have different versions.** Check
-[release notes and available assets](https://github.com/Atingaii/ProofBridge/releases)
+[release notes and available assets](https://github.com/Atingaii/ProofBuddy/releases)
 when installing a published package; it may predate capabilities documented here.
 
 | Surface | Current scope |
@@ -326,7 +322,7 @@ and [Agent verification](docs/adr/030-agent-only-verification.md).
 
 ## Development and contributing
 
-Use [GitHub Issues](https://github.com/Atingaii/ProofBridge/issues) for reproducible
+Use [GitHub Issues](https://github.com/Atingaii/ProofBuddy/issues) for reproducible
 bugs and focused proposals. Include the affected UI/Hub/Bridge versions, OS,
 steps, and sanitized logs; omit tokens, keys, and private task content.
 

@@ -34,7 +34,7 @@ def verify():
 
 
 if "--version" in sys.argv:
-    print("codex-cli 0.162.1 (deterministic ProofBridge test fixture)")
+    print("codex-cli 0.162.1 (deterministic ProofBuddy test fixture)")
     sys.exit(0)
 
 if "exec" in sys.argv:

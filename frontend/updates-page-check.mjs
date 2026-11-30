@@ -37,7 +37,7 @@ assert(updates.includes('系统与命令沙箱正常工作'), 'missing strict ru
 assert(updates.includes('兼容外部 Codex 配置文件'), 'missing strict workspace switcher compatibility fix');
 assert(updates.includes('修复严格模式启动参数'), 'missing strict workspace link fix');
 assert(updates.includes('统一功能发布策略'), 'missing feature rollout update');
-assert(updates.includes('正式更名为 ProofBridge'), 'missing brand rename update');
+assert(updates.includes('正式更名为 ProofBridge'), 'missing historical brand rename update');
 assert(updates.includes('支持修改供应商预设'), 'missing provider preset editing update');
 assert(updates.includes('Android 包装器归档'), 'missing Android archive update');
 assertAtLeastCount(updates, "date: '2026", 16);

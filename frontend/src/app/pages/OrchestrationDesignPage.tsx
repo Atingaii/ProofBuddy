@@ -19,7 +19,7 @@ const comparisons = [
   ['成本与延迟', '一个完整周期包含更多阶段，规划、上下文交接和复查都有开销。', '单次调度通常更轻，较早得到一个阶段结果；返工可能抵消节省。'],
   ['上下文管理', '按角色交付目标、变更与证据，便于定位责任；摘要可能遗漏细节。', '交替对话直观；若不断重传全文，上下文和缓存读取仍可能增长。'],
   ['共享目录', '当前实现让写入按依赖顺序发生，避免 A、B 同时改同一份文件。', '顺序交替也能避免写入重叠；这不是完整周期独有的能力。'],
-  ['状态与恢复', 'ProofBridge 用持久化任务、依赖和执行尝试记录进度。', '交替模式也能采用相同机制；可靠性取决于状态设计，不取决于轮次名称。'],
+  ['状态与恢复', 'ProofBuddy 用持久化任务、依赖和执行尝试记录进度。', '交替模式也能采用相同机制；可靠性取决于状态设计，不取决于轮次名称。'],
   ['控制粒度', '以完整协作周期限制轮数，适合观察一次实现到审查的推进。', '以单次参与者任务限制轮数，便于细粒度人工介入，但轮数不能直接横向比较。'],
 ];
 function Illustration({ file, alt, caption, eager = false }: { file: string; alt: string; caption: string; eager?: boolean }) {
@@ -87,24 +87,24 @@ export function OrchestrationDesignPage() {
   const activeSection = useActiveSection();
   useEffect(() => {
     const oldTitle = document.title;
-    document.title = '一轮协作，如何走到可验证的结果 · ProofBridge';
+    document.title = '一轮协作，如何走到可验证的结果 · ProofBuddy';
     return () => { document.title = oldTitle; };
   }, []);
   return <div className="od-page">
     <a className="od-skip" href="#article">跳到正文</a>
-    <header className="od-header"><a href="/" className="od-brand"><img src="/icon.svg" width="30" height="30" alt="ProofBridge" /><span>ProofBridge <em>工程手记</em></span></a><nav aria-label="文章导航"><a href="/help">使用指南 <ArrowUpRight size={14} /></a><button type="button" onClick={() => window.print()}><Printer size={15} />打印</button><a className="od-back" href="/"><ArrowLeft size={14} />返回应用</a></nav></header>
+    <header className="od-header"><a href="/" className="od-brand"><img src="/icon.svg" width="30" height="30" alt="ProofBuddy" /><span>ProofBuddy <em>工程手记</em></span></a><nav aria-label="文章导航"><a href="/help">使用指南 <ArrowUpRight size={14} /></a><button type="button" onClick={() => window.print()}><Printer size={15} />打印</button><a className="od-back" href="/"><ArrowLeft size={14} />返回应用</a></nav></header>
     <main id="article" className="od-main">
       <div className="od-hero">
         <div className="od-publication"><time dateTime="2026-09-11">2026 年 9 月 11 日</time><span>工程设计</span></div>
         <h1>一轮协作，如何走到<br /><span>可验证的结果</span></h1>
         <p className="od-deck">为什么让 A 与 B 在同一轮里分阶段工作？让执行、补缺、整合与审查围绕同一个目标，交付一份有依据的结论。</p>
-        <div className="od-meta"><span>ProofBridge 工程手记</span><span>约 15 分钟</span></div>
+        <div className="od-meta"><span>ProofBuddy 工程手记</span><span>约 15 分钟</span></div>
         <Illustration file="01-collaboration" alt="两只小黑共同处理一本折叠任务册，一只缝合交接处，另一只用放大镜复核接缝。" caption="协作的价值，来自前后相接的工作与可以复查的证据。" eager />
       </div>
       <div className="od-layout">
         <aside className="od-toc"><details open><summary>本文目录</summary><nav aria-label="本文目录">{sections.map(([id, title], i) => <a key={id} href={`#${id}`} aria-current={activeSection === id ? 'location' : undefined}><span>{String(i + 1).padStart(2, '0')}</span>{title}</a>)}</nav></details><p>先比较实际工作，<br />再比较轮次与费用。</p></aside>
         <article className="od-body">
-          <div className="od-lead"><p>为什么要把 A 和 B 的多次工作放在同一轮？直接让 A 做第 1 轮、B 做第 2 轮，再这样交替下去，看起来更简单。这个问题的关键是：系统究竟只安排了“下一位谁来做”，还是同时安排了“这一轮怎样走到可检查的结果”。</p><p>ProofBridge 选择后者：围绕同一项任务，预先安排执行、补充执行、整合与审查，并要求各阶段交付证据。它让用户交出的一个目标，在默认流程里就有人推进、有人补缺、有人整合、有人复查，减少用户逐棒追问和安排下一步的负担。</p></div>
+          <div className="od-lead"><p>为什么要把 A 和 B 的多次工作放在同一轮？直接让 A 做第 1 轮、B 做第 2 轮，再这样交替下去，看起来更简单。这个问题的关键是：系统究竟只安排了“下一位谁来做”，还是同时安排了“这一轮怎样走到可检查的结果”。</p><p>ProofBuddy 选择后者：围绕同一项任务，预先安排执行、补充执行、整合与审查，并要求各阶段交付证据。它让用户交出的一个目标，在默认流程里就有人推进、有人补缺、有人整合、有人复查，减少用户逐棒追问和安排下一步的负担。</p></div>
           <section id="premise"><SectionTitle index="01">为什么把 A、B 的多个阶段放进同一轮</SectionTitle>
             <p>简单交替回答“下一次由 A 还是 B 执行”。完整协作周期还回答“当前缺少哪一种工作，做完后应交给谁检查”。A 与 B 仍按顺序工作，但每次接手的职责会改变：A 先实现，B 补缺，A 整合，B 再审查整合后的成果。</p>
             <h3>把检查纳入默认流程，减少漏掉收尾工作</h3><p>A 完成一次实现，只说明有了候选成果；B 接着修改，也只说明成果又向前推进了一步。把它们分别称为两轮，并不会自动安排最终整合和复查。分阶段设计预先给这些工作留出位置，让“代码写好了”之后还有明确的检查责任。</p>
@@ -132,7 +132,7 @@ export function OrchestrationDesignPage() {
             <p>完整周期适合职责较多、修改耦合较强、验收成本较高的工作。简单交替适合范围较小、反馈频繁或需要人逐步控制方向的工作。这是工程上的选型判断，不是经过本项目对照实验验证的性能排名。</p>
           </section>
           <section id="workspace"><SectionTitle index="04">交接与恢复，比“同时说话”更重要</SectionTitle>
-            <p>ProofBridge 的参与者在用户选择的同一项目目录中工作。当前依赖顺序要求 B 等待 A，整合等待候选工作结束，审查再等待整合结束。这样，后一个阶段看到的是已经落地的文件与命令结果。</p>
+            <p>ProofBuddy 的参与者在用户选择的同一项目目录中工作。当前依赖顺序要求 B 等待 A，整合等待候选工作结束，审查再等待整合结束。这样，后一个阶段看到的是已经落地的文件与命令结果。</p>
             <Illustration file="02-shared-workspace" alt="两只小黑围绕同一张工作台交接一把巨大的钥匙，表达同一时刻只有一个阶段获得写入机会。" caption="共享一份可写工作区时，顺序交接让文件状态更容易解释。" />
             <p>这种设计放弃了候选阶段并行执行可能带来的时间收益，换取直接操作同一工作区的可理解性。隔离目录并行执行是另一种可行设计，但还需要处理修改合并、环境一致性与额外资源占用，不能只打开并发开关。</p>
             <h3>交接传递证据，状态记录负责恢复</h3><p>交接内容应保留目标、关键修改、检查结果、阻塞原因和下一个动作。压缩上下文可以减少重复输入，但压缩过度会丢失细节，因此需要保留可回查的文件与命令线索。</p>
@@ -149,16 +149,16 @@ export function OrchestrationDesignPage() {
           <section id="origins"><SectionTitle index="06">设计依据：反馈闭环与明确的阶段职责</SectionTitle>
             <p>下面五个一手来源分别解释：为什么要把反馈接回执行，为什么后一步应消费前一步的成果，以及为什么交接需要明确的输出。它们共同支持本文的闭环设计思路；没有哪个来源要求所有系统都把 A、B 命名为同一 Round。</p>
             <h3>Anthropic：生成之后，还需要评价与反馈</h3>
-            <p><a href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener noreferrer">Building Effective Agents 的 Evaluator–Optimizer 小节</a>描述一个调用生成结果，另一个调用评价并提供反馈，再循环改进。它特别指出适用前提：评价标准清楚，迭代改进有实际价值。对应到 ProofBridge，执行阶段产出候选成果，审查反馈为是否继续、下一步改什么提供依据。这支持把工作和检查一起组织；额外调用是否划算，仍取决于任务。</p>
+            <p><a href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener noreferrer">Building Effective Agents 的 Evaluator–Optimizer 小节</a>描述一个调用生成结果，另一个调用评价并提供反馈，再循环改进。它特别指出适用前提：评价标准清楚，迭代改进有实际价值。对应到 ProofBuddy，执行阶段产出候选成果，审查反馈为是否继续、下一步改什么提供依据。这支持把工作和检查一起组织；额外调用是否划算，仍取决于任务。</p>
             <h3>Google ADK：后一个阶段消费前一个阶段的结果</h3>
             <p><a href="https://adk.dev/agents/workflow-agents/sequential-agents/" target="_blank" rel="noopener noreferrer">Sequential agents 的 Code Development Pipeline 示例</a>依次安排 Code Writer、Code Reviewer、Code Refactorer。子 Agent 共享同一个 InvocationContext，前一阶段通过会话状态提供结果，后一阶段据此工作。它支持的是依赖顺序与信息交接；单独的顺序流水线并不自动构成反复迭代，也不保证验收通过。</p>
-            <p>ProofBridge 同样要求后续阶段承接已有成果，但采用的是 A 执行、B 补充执行、A 整合、B 最终审查。保留最后一次审查，是为了检查整合后的实际工作区。这个四阶段顺序来自本项目的职责安排，并非照搬 ADK 示例。</p>
+            <p>ProofBuddy 同样要求后续阶段承接已有成果，但采用的是 A 执行、B 补充执行、A 整合、B 最终审查。保留最后一次审查，是为了检查整合后的实际工作区。这个四阶段顺序来自本项目的职责安排，并非照搬 ADK 示例。</p>
             <h3>Microsoft AutoGen：把审查结果接入下一步决策</h3>
-            <p><a href="https://microsoft.github.io/autogen/dev/user-guide/core-user-guide/design-patterns/reflection.html" target="_blank" rel="noopener noreferrer">Reflection 设计模式</a>给出 Coder 与 Reviewer 的消息交互，审查结果包含 review 和 approved。未批准时，Coder 利用反馈继续修改；批准或达到停止条件时结束。这直接支持“执行—审查—决定后续”的闭环。ProofBridge 进一步要求审查回到文件与检查记录：模型的批准意见不能替代可执行的验收证据。</p>
+            <p><a href="https://microsoft.github.io/autogen/dev/user-guide/core-user-guide/design-patterns/reflection.html" target="_blank" rel="noopener noreferrer">Reflection 设计模式</a>给出 Coder 与 Reviewer 的消息交互，审查结果包含 review 和 approved。未批准时，Coder 利用反馈继续修改；批准或达到停止条件时结束。这直接支持“执行—审查—决定后续”的闭环。ProofBuddy 进一步要求审查回到文件与检查记录：模型的批准意见不能替代可执行的验收证据。</p>
             <h3>Self-Refine：角色可以变化，模型不必变化</h3>
             <p>Madaan 等人的 <a href="https://proceedings.neurips.cc/paper_files/paper/2023/file/91edff07232fb1b55a505a9e9f6c0ff3-Paper-Conference.pdf#page=3" target="_blank" rel="noopener noreferrer">Self-Refine（NeurIPS 2023，第 2 节与算法 1）</a>先生成初始结果，再反复获取反馈并改进；同一个模型使用不同提示承担这些职责。其循环具体是“反馈—改进”，并非规定“A 生成、B 审查”的轮次命名。我们从中采用的工程理解是：迭代边界可以围绕反馈如何推动成果变化来定义，无需绑定到发言者身份。</p>
             <h3>MetaGPT：让角色分工落到标准化交付物</h3>
-            <p>Hong 等人的 <a href="https://arxiv.org/html/2308.00352v7#S3" target="_blank" rel="noopener noreferrer">MetaGPT（ICLR 2024；作者稿第 3.1–3.3 节）</a>用 SOP 组织角色，以需求文档、设计与接口等结构化成果交接，并用执行反馈推动代码改进。这为明确责任、检查中间产物提供了设计参照。对应到 ProofBridge，阶段交接要说明文件改动、命令结果与剩余缺口；整合者还要检查整体一致性。MetaGPT 的团队角色与流程不同，不能把它的实验结果直接当成本项目的收益。</p>
+            <p>Hong 等人的 <a href="https://arxiv.org/html/2308.00352v7#S3" target="_blank" rel="noopener noreferrer">MetaGPT（ICLR 2024；作者稿第 3.1–3.3 节）</a>用 SOP 组织角色，以需求文档、设计与接口等结构化成果交接，并用执行反馈推动代码改进。这为明确责任、检查中间产物提供了设计参照。对应到 ProofBuddy，阶段交接要说明文件改动、命令结果与剩余缺口；整合者还要检查整体一致性。MetaGPT 的团队角色与流程不同，不能把它的实验结果直接当成本项目的收益。</p>
             <div className="od-note"><strong>从来源到本项目的结论</strong><p>这些工作为反馈循环、顺序依赖、明确交付物提供了依据。把它们落实为一轮内的职责与检查，能让用户围绕一个目标追踪进度、证据和下一步。本文把这个工作单元称为 Round；它的价值来自所包含的工作约束，命名本身不产生质量提升。</p></div>
             <h3>设计依据与项目沿革</h3>
             <p>项目早期策略文档记录的参考是 AutoGen、LangChain / LangGraph、CrewAI 和 OpenAI Swarm。上面补充的论文与官方文档，是用于解释和审视当前设计的依据，不能倒推成项目最初采用它们的历史证据。固定任务顺序、共享目录、持久化恢复与 Hub/Bridge 分工，仍是围绕私有机器上的 CLI 协作所做的具体选择。</p>
@@ -172,7 +172,7 @@ export function OrchestrationDesignPage() {
           </section>
           <section id="references"><SectionTitle index="08">参考与说明</SectionTitle>
             <p>本文依据 2026 年 9 月 11 日的项目实现与设计记录撰写。流程说明描述实现机制；优缺点与选型建议属于工程分析。未使用私人对话内容，也未把单次运行的消耗当作模型性能评测。</p>
-            <p>以下链接分别指向官方文档、会议论文或作者稿；核验日期为 2026 年 9 月 11 日。本文引用其流程机制，不引用跨任务的性能数字作为 ProofBridge 的效果证明。</p>
+            <p>以下链接分别指向官方文档、会议论文或作者稿；核验日期为 2026 年 9 月 11 日。本文引用其流程机制，不引用跨任务的性能数字作为 ProofBuddy 的效果证明。</p>
             <ol className="od-sources">
               <li><a href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener noreferrer">Anthropic · Building Effective Agents</a>（2024），Evaluator–Optimizer 小节：生成、评价与反馈循环。</li>
               <li><a href="https://adk.dev/agents/workflow-agents/sequential-agents/" target="_blank" rel="noopener noreferrer">Google ADK · Sequential agents</a>，Code Development Pipeline 示例：顺序执行与共享上下文。</li>
@@ -185,7 +185,7 @@ export function OrchestrationDesignPage() {
           </section>
         </article>
       </div>
-      <footer className="od-footer"><a href="/" className="od-brand"><img src="/icon.svg" width="26" height="26" alt="" /><span>ProofBridge</span></a><span>让协作可理解，让结果可复查。</span><a href="#article">回到开头 ↑</a></footer>
+      <footer className="od-footer"><a href="/" className="od-brand"><img src="/icon.svg" width="26" height="26" alt="" /><span>ProofBuddy</span></a><span>让协作可理解，让结果可复查。</span><a href="#article">回到开头 ↑</a></footer>
     </main>
   </div>;
 }

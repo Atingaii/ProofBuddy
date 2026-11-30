@@ -30,7 +30,7 @@ func TestExplicitEnvironmentFileLoadAndProcessPrecedence(t *testing.T) {
 	t.Setenv("CODEX_BRIDGE_CONFIG_DIR", root)
 	t.Setenv("CODEX_BRIDGE_ENV_FILE", file)
 	t.Setenv("SMTP_USERNAME", "process-user")
-	raw := "AUTOMATION_MCP_URL=http://127.0.0.1:8088\nAPP_ENV=trial\nSMTP_HOST=smtp.resend.com\nSMTP_DELIVERY_MODE=preview\nSMTP_PORT=465\nSMTP_TLS=true\nSMTP_STARTTLS=false\nSMTP_USERNAME=file-user\nSMTP_PASSWORD='secret # $literal'\nSMTP_FROM=\"ProofBridge <mail@example.test>\"\n"
+	raw := "AUTOMATION_MCP_URL=http://127.0.0.1:8088\nAPP_ENV=trial\nSMTP_HOST=smtp.resend.com\nSMTP_DELIVERY_MODE=preview\nSMTP_PORT=465\nSMTP_TLS=true\nSMTP_STARTTLS=false\nSMTP_USERNAME=file-user\nSMTP_PASSWORD='secret # $literal'\nSMTP_FROM=\"ProofBuddy <mail@example.test>\"\n"
 	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestExplicitEnvironmentFileLoadAndProcessPrecedence(t *testing.T) {
 }
 func TestEnvironmentFileSyntaxIsLiteralAndErrorsDoNotExposeSecrets(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "must-not-exist")
-	raw := []byte("\xef\xbb\xbf# comment\r\n export SMTP_HOST=smtp.example.test # comment\r\nSMTP_PASSWORD='p # $HOME'\nSMTP_FROM=\"ProofBridge <mail@example.test>\" # comment\nLITERAL=$(touch " + marker + ")\nQUOTED=\"value\\\\slash\\\"quote\"\n")
+	raw := []byte("\xef\xbb\xbf# comment\r\n export SMTP_HOST=smtp.example.test # comment\r\nSMTP_PASSWORD='p # $HOME'\nSMTP_FROM=\"ProofBuddy <mail@example.test>\" # comment\nLITERAL=$(touch " + marker + ")\nQUOTED=\"value\\\\slash\\\"quote\"\n")
 	parsed, err := parseEnvironmentFile(raw)
 	if err != nil {
 		t.Fatal(err)

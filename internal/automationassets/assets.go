@@ -1,4 +1,4 @@
-// Package automationassets serves the credential-free ProofBridge end-user skill.
+// Package automationassets serves the credential-free ProofBuddy end-user skill.
 package automationassets
 
 import (

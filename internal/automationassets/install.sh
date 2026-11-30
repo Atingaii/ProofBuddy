@@ -1,13 +1,13 @@
 #!/bin/sh
-# Install only the credential-free ProofBridge skill; leave CLI configuration intact.
+# Install only the credential-free ProofBuddy skill; leave CLI configuration intact.
 set -eu
 umask 077
-fail() { printf '%s\n' "ProofBridge: $*" >&2; exit 1; }
+fail() { printf '%s\n' "ProofBuddy: $*" >&2; exit 1; }
 usage() { printf '%s\n' 'Usage: sh install.sh --client codex|claude [--scope user|project] [--hub https://lab.example] [--asset-base https://mirror.example/skill]' 'Downloads the credential-free Skill from a fixed official GitHub version by default. --hub is accepted for compatibility and is never a download source.'; }
 hub=''
 client=''
 scope='user'
-asset_base='https://raw.githubusercontent.com/Atingaii/ProofBridge/proofbridge-skill-v1.1.0/internal/automationassets/skill'
+asset_base='https://raw.githubusercontent.com/Atingaii/ProofBuddy/proofbuddy-skill-v1.2.0/internal/automationassets/skill'
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --hub|--client|--scope|--asset-base)
@@ -92,6 +92,6 @@ mv -f "$staging/references/tools.md" "$target/references/tools.md"
 mv -f "$staging/SKILL.md" "$target/SKILL.md"
 printf '%s\n' 'proofbridge-skill-v1' > "$staging/marker"
 mv -f "$staging/marker" "$target/.proofbridge-managed"
-printf '%s\n' "Installed ProofBridge skill for $client ($scope): $target" \
+printf '%s\n' "Installed ProofBuddy skill for $client ($scope): $target" \
   'Your existing CLI authentication, models and MCP configuration were not changed.' \
   'Copy the MCP configuration from your personal center. If the skill is not listed, restart the CLI.'

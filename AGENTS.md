@@ -1,4 +1,4 @@
-# AGENTS.md - ProofBridge Session Brief
+# AGENTS.md - ProofBuddy Session Brief
 
 This is the entry brief for AI coding sessions. Read this file first, then load
 the detailed docs linked below only when the task needs them.

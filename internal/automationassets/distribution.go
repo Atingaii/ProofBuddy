@@ -4,9 +4,9 @@ import "strings"
 
 // DistributionRef is a dedicated release tag, published together with the code
 // that embeds it. Never move a published tag; release a new tag for changed assets.
-const DistributionRef = "proofbridge-skill-v1.1.0"
+const DistributionRef = "proofbuddy-skill-v1.2.0"
 
-const GitHubAssetRoot = "https://raw.githubusercontent.com/Atingaii/ProofBridge/" + DistributionRef + "/internal/automationassets"
+const GitHubAssetRoot = "https://raw.githubusercontent.com/Atingaii/ProofBuddy/" + DistributionRef + "/internal/automationassets"
 
 // InstallCommand downloads and runs the public installer without sending Hub
 // credentials or relying on the Hub's certificate. A failed download never runs

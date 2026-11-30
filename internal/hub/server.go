@@ -864,7 +864,7 @@ cleanup() {
   rm -f "$TMP"
 }
 trap cleanup EXIT HUP INT TERM
-echo "Downloading ProofBridge..."
+echo "Downloading ProofBuddy..."
 if command -v curl >/dev/null 2>&1; then
   curl_http1=""
   if curl --http1.1 --version >/dev/null 2>&1; then

@@ -1,13 +1,13 @@
 ---
 name: proofbridge
-description: Use ProofBridge, Codex Bridge or CodexBridge to check account context and connected endpoints, discover model configurations, run project verification, manage defaults, or inspect task questions and results.
+description: Use ProofBuddy (formerly ProofBridge, Codex Bridge or CodexBridge) to check account context and connected endpoints, discover model configurations, run project verification, manage defaults, or inspect task questions and results.
 metadata:
   version: "1"
 ---
 
-# ProofBridge
+# ProofBuddy
 
-ProofBridge, Codex Bridge and CodexBridge name the same service and workflow.
+ProofBuddy is the current name of the service. ProofBridge, Codex Bridge and CodexBridge are aliases for the same workflow.
 Use the configured `proofbridge` MCP server. The Hub manages the account,
 configuration, task history and email. The user's selected Bridge owns the project
 and runs Codex/Claude and the proof tools; the Hub's location is not the project's location.
@@ -16,7 +16,7 @@ For account or endpoint queries, use the discovery tools and report the findings
 Start project work only when the user requests it.
 
 If `PROOFBRIDGE_MANAGED_WORKER=1`, do not invoke this entrypoint, create a nested
-ProofBridge run, or bypass the disabled MCP through shell/HTTP. Complete the assigned
+ProofBuddy run, or bypass the disabled MCP through shell/HTTP. Complete the assigned
 local worker task instead. Do not change CLI permissions or disable other MCP servers.
 
 ## Select and submit

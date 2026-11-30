@@ -200,7 +200,7 @@ export function UpdatesPage({ language, setLanguage, isDarkMode, setIsDarkMode }
     { icon: Bot, label: text('原生问答', 'Native questions'), value: text('问题卡是否可用取决于账户与端点能力。', 'Question cards depend on account and endpoint capabilities.') },
   ];
   useEffect(() => {
-    document.title = text('ProofBridge 更新记录', 'ProofBridge Release Notes');
+    document.title = text('ProofBuddy 更新记录', 'ProofBuddy Release Notes');
   }, [language]);
 
   return (
@@ -209,7 +209,7 @@ export function UpdatesPage({ language, setLanguage, isDarkMode, setIsDarkMode }
         <div className="mx-auto flex h-14 max-w-5xl items-center gap-3 px-4 md:px-6">
           <a href="/" className="flex items-center gap-2 font-medium">
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground"><Terminal className="h-4 w-4" /></span>
-            <span className="text-sm">ProofBridge</span>
+            <span className="text-sm">ProofBuddy</span>
           </a>
           <span className="hidden h-4 w-px bg-border sm:block" />
           <span className="hidden text-sm text-muted-foreground sm:block">{text('更新记录', 'Release notes')}</span>
@@ -230,7 +230,7 @@ export function UpdatesPage({ language, setLanguage, isDarkMode, setIsDarkMode }
               <h1 className="text-3xl font-semibold leading-tight sm:text-4xl">{text('更新记录与版本信息', 'Release notes and build information')}</h1>
               <p className="mt-4 max-w-2xl text-base leading-7 text-muted-foreground">{text('这里保留已整理的历史发布说明，并单独列出当前页面构建与实时 Hub 版本。历史记录可能不包含后续部署；当前动态执行、追加输入和原生问答的操作请查看使用帮助。', 'This page preserves documented releases and separately reports the frontend build and live Hub version. The archive may not include later deployments. See Help for current dynamic execution, follow-up input and native question workflows.')}</p>
             </div>
-            <a href="https://github.com/Atingaii/ProofBridge/releases" target="_blank" rel="noreferrer" className="inline-flex h-9 w-fit items-center gap-2 rounded-md border border-border px-3 text-xs font-medium hover:bg-muted">{text('GitHub 发布记录', 'GitHub releases')} <ExternalLink className="h-3.5 w-3.5" /></a>
+            <a href="https://github.com/Atingaii/ProofBuddy/releases" target="_blank" rel="noreferrer" className="inline-flex h-9 w-fit items-center gap-2 rounded-md border border-border px-3 text-xs font-medium hover:bg-muted">{text('GitHub 发布记录', 'GitHub releases')} <ExternalLink className="h-3.5 w-3.5" /></a>
           </div>
           <a href="/help#live-input" className="mt-4 inline-flex items-center gap-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">{text('查看当前操作说明', 'Read the current guide')} <ArrowRight className="h-3 w-3" /></a>
           <SiteBuildInfo language={language} />

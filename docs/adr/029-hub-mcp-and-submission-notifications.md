@@ -108,7 +108,7 @@ attention 去重还包含原生请求/执行实例身份，不能把一个 run �
 审批新增受能力门禁控制的 Bridge 权威快照/回执，包含运行和执行实例身份；
 只在 Hub 缓存重发审批不满足可靠查询要求。旧端点明确限制，不自动提升权限。
 
-外层 ProofBridge MCP/Skill 不应在受管 worker 内再次发起同类编排。
+外层 ProofBuddy MCP/Skill 不应在受管 worker 内再次发起同类编排。
 实现时按 CLI 配置机制精确禁用外层入口，覆盖官方登录和项目级 Skill 情况，
 保留 Claude 审批 helper、其他用户 MCP 和原生上下文。Skill 条件只作补充，不是唯一防线。
 

@@ -133,7 +133,7 @@ func testManagedWorkerCodexMetadata(t *testing.T, binary string, official bool) 
 	}
 	project := filepath.Join(home, "project")
 	skill := filepath.Join(project, ".agents", "skills", "proofbridge", "SKILL.md")
-	writeAutomationFixture(t, skill, "---\nname: proofbridge\ndescription: ProofBridge metadata test skill\n---\nUse ProofBridge.\n")
+	writeAutomationFixture(t, skill, "---\nname: proofbridge\ndescription: ProofBuddy metadata test skill\n---\nUse ProofBuddy.\n")
 	// An unavailable endpoint is safe because the managed override disables it.
 	writeAutomationFixture(t, filepath.Join(profile, "config.toml"), "[mcp_servers.proofbridge]\nurl=\"http://127.0.0.1:9/mcp\"\n[mcp_servers.unrelated]\ncommand=\"unrelated-helper\"\n[[skills.config]]\nname=\"unrelated-skill\"\nenabled=false\n")
 	otherSkill := filepath.Join(project, ".agents", "skills", "unrelated-skill", "SKILL.md")

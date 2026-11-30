@@ -36,7 +36,7 @@ func TestAutomationNativeSkillReadOnly(t *testing.T) {
 		t.Skip("set PROOFBRIDGE_TEST_REAL_SKILL=1 to allow one bounded model request per installed client")
 	}
 	if os.Getenv("PROOFBRIDGE_MANAGED_WORKER") == "1" {
-		t.Skip("run the outer-client acceptance outside a managed ProofBridge worker")
+		t.Skip("run the outer-client acceptance outside a managed ProofBuddy worker")
 	}
 	mode := os.Getenv("PROOFBRIDGE_TEST_NATIVE_SKILL_MODE")
 	if mode == "" {
@@ -47,10 +47,10 @@ func TestAutomationNativeSkillReadOnly(t *testing.T) {
 	}
 	alias := os.Getenv("PROOFBRIDGE_TEST_SKILL_ALIAS")
 	if alias == "" {
-		alias = "ProofBridge"
+		alias = "ProofBuddy"
 	}
-	if alias != "ProofBridge" && alias != "Codex Bridge" && alias != "CodexBridge" {
-		t.Fatal("PROOFBRIDGE_TEST_SKILL_ALIAS must name ProofBridge, Codex Bridge or CodexBridge")
+	if alias != "ProofBuddy" && alias != "ProofBridge" && alias != "Codex Bridge" && alias != "CodexBridge" {
+		t.Fatal("PROOFBRIDGE_TEST_SKILL_ALIAS must name ProofBuddy, ProofBridge, Codex Bridge or CodexBridge")
 	}
 	for _, client := range []string{"codex", "claude"} {
 		t.Run(client+"_"+mode, func(t *testing.T) {

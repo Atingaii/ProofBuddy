@@ -1,4 +1,4 @@
-# ProofBridge MCP、验证 Skill 与任务邮件通知
+# ProofBuddy MCP、验证 Skill 与任务邮件通知
 
 > 状态：已在功能分支实现，正在完成本地验收；未部署。日期：2026-11-06。
 >
@@ -10,7 +10,7 @@
 ## Goal
 
 用户在网站注册并连接自己的执行机器后，从个人中心复制已填好的 MCP 配置，
-安装一次验证 Skill，即可在 Codex 或 Claude Code 中用自然语言调用 ProofBridge。
+安装一次验证 Skill，即可在 Codex 或 Claude Code 中用自然语言调用 ProofBuddy。
 系统发现用户已有端点和模型配置，应用个人偏好，在选中的用户机器上运行证明，
 保存可追溯的结果，并由 Hub 在任务结束后主动发邮件。提交端不需要一直等待。
 
@@ -42,7 +42,7 @@ Hub 的实际配置、状态、验证证据才是实验记录。
 | 编排 | create/continue/cancel、bounded/dynamic、事件、统计、结论 | 顶层提交幂等、提交身份、有界查询工具、统一结果结构 |
 | 交互 | WebSocket 审批；原生问答 v3 快照和回执 | MCP 共享路由；审批仍缺权威快照/回执，需要增量 Bridge 能力 |
 | 通知 | Hub 已保存任务终态和结论 | 邮件设置、可靠终态通知 outbox、重试和投递可观察性 |
-| Skill | 现有项目开发 Skill | 面向最终用户的 ProofBridge 操作 Skill 及安装入口 |
+| Skill | 现有项目开发 Skill | 面向最终用户的 ProofBuddy 操作 Skill 及安装入口 |
 
 `internal/hub/orchestration.go:resolveAgentID` 的现有默认选择不理解用户当前目录。
 `internal/hub/orchestration.go:resolveWorkerProfiles` 仍允许无绑定兼容路径；
@@ -302,7 +302,7 @@ MCP 不重新投票、不把编译成功扩大成语义证明、不新增“无�
 具体目录按实现时两客户端版本实测，不把本项目开发用 Trellis Skill 当最终用户 Skill。
 
 执行顺序：
-1. 仅在用户明确希望使用 ProofBridge 或请求受支持的自动证明服务时匹配；保留显式调用方式。
+1. 仅在用户明确希望使用 ProofBuddy 或请求受支持的自动证明服务时匹配；保留显式调用方式。
 2. get_context → 发现目标/模型/方案与偏好；可缓存 metadata，不能缓存授权结果。
 3. 根据用户要求解析配置，只有影响目标的歧义才追问。读取 README 是目标 Bridge 的工作；
    同机发起端可辅助理解，但不能默认发起端和执行端文件相同。
@@ -358,7 +358,7 @@ Bridge 协议仅为可靠审批的缺失快照/回执增加受能力门禁的增
 | AC07 | 同请求重复/并发/响应丢失/重启不重复启动；同键不同内容冲突；unknown 不盲重派发 |
 | AC08 | follow_up 沿用 runId；live 指令保留 messageId/投递回执；问答不变成新 prompt |
 | AC09 | 人工审批/多题问答在终端完成；旧能力明确拒绝；失效/乱序/unknown/双提交不重复决策；R快照不改变receipt，W对账才可封禁旧ID |
-| AC10 | 托管 worker 不再递归启动 ProofBridge；既有 Claude 审批 helper 和原生 resume 仍可用 |
+| AC10 | 托管 worker 不再递归启动 ProofBuddy；既有 Claude 审批 helper 和原生 resume 仍可用 |
 | AC11 | background-mail 下退出CLI后仍执行并发信；之后出现审批/待答会主动提醒，可恢复原请求；执行机器失联按原恢复语义结算 |
 | AC12 | 普通/早结束/停滞/取消/失败/离线/Hub 恢复都生成正确整次提交报告，节点结束不误发 |
 | AC13 | 同 run 第二次顶层提交有独立邮件；后续运行不改写旧邮件；SMTP 故障可重试且可见 |

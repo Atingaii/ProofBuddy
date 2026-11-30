@@ -1,4 +1,4 @@
-# ProofBridge Portable Package
+# ProofBuddy Portable Package
 
 This directory is self-contained for a simple single-server bootstrap.
 

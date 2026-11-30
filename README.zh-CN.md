@@ -1,14 +1,10 @@
-# ProofBridge
-
-<p align="center">
-  <img src="docs/assets/codex-bridge-hero.webp" alt="ProofBridge：在浏览器中使用本机的编程智能体" width="100%" />
-</p>
+# ProofBuddy
 
 <p align="center"><strong>从浏览器使用自己机器上的 Codex 与 Claude Code。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Atingaii/ProofBridge/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/Atingaii/ProofBridge/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="main 分支 CI 状态" /></a>
-  <a href="https://github.com/Atingaii/ProofBridge/releases/latest"><img src="https://img.shields.io/github/v/release/Atingaii/ProofBridge" alt="GitHub 最新发行版" /></a>
+  <a href="https://github.com/Atingaii/ProofBuddy/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/Atingaii/ProofBuddy/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="main 分支 CI 状态" /></a>
+  <a href="https://github.com/Atingaii/ProofBuddy/releases/latest"><img src="https://img.shields.io/github/v/release/Atingaii/ProofBuddy" alt="GitHub 最新发行版" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.25.7%2B-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.25.7 及以上" /></a>
 </p>
 
@@ -16,10 +12,10 @@
   <a href="README.md">English</a> · 简体中文 ·
   <a href="https://test.sparkon.cn/help">使用教程</a> ·
   <a href="docs/deployment.md">自建部署</a> ·
-  <a href="https://github.com/Atingaii/ProofBridge/releases">发行版本</a>
+  <a href="https://github.com/Atingaii/ProofBuddy/releases">发行版本</a>
 </p>
 
-ProofBridge 将浏览器连接到已有工作区中的编程 CLI。你可以与单个智能体对话、组织
+ProofBuddy 将浏览器连接到已有工作区中的编程 CLI。你可以与单个智能体对话、组织
 Codex 和 Claude Code 协作，并带着历史记录与原生上下文继续同一个任务。
 公网 **Hub** 提供操作界面；私有机器上的 **Bridge** 主动向外连接，在本机执行工具。
 
@@ -42,7 +38,7 @@ Codex 和 Claude Code 协作，并带着历史记录与原生上下文继续同�
   正在运行的任务追加指令。
 - **选择适合的配置。** 使用 CLI 本地登录或已保存的服务商配置，选择执行权限策略，
   并按需启用由独立 Agent 验证的形式化证明流程。
-- **在终端用自然语言调用。** 复制个人 MCP 配置、安装 ProofBridge Skill 后，即可从
+- **在终端用自然语言调用。** 复制个人 MCP 配置、安装 ProofBuddy Skill 后，即可从
   Codex 或 Claude Code 提交任务，选择终端等待或由 Hub 在事件发生时发送邮件。
 
 功能可用性取决于前端版本、Hub 开放策略以及 Bridge/CLI 能力。启用可选执行模式前，
@@ -104,7 +100,7 @@ Codex 的工具执行通过浏览器审批：
    客户端未发现 Skill 时，重启客户端。
 3. 保存收件邮箱和通知偏好。需要离开终端时，同时启用任务结束报告和待处理提醒，
    选择**提交后邮件通知**。管理员需先配置 SMTP；未配置时可以使用终端交互等待。
-4. 可以使用 ProofBridge、Codex Bridge 或 CodexBridge 名称。例如输入：“请通过 ProofBridge，在我的默认端点阅读 README，使用已保存的默认
+4. 可以使用 ProofBuddy 名称。ProofBridge、Codex Bridge 和 CodexBridge 仍可识别。例如输入：“请通过 ProofBuddy，在我的默认端点阅读 README，使用已保存的默认
    模型组合完成项目验证，后台执行，结束后发邮件给我。”Skill 会查询实际可用的端点、
    配置和默认值。需要下次沿用时，明确要求保存组合或默认设置。
 
@@ -139,8 +135,8 @@ Hub 部署在实验室内网时，位于外部的客户端或 Bridge 需要 VPN�
 首次使用 `echo` runner 验证连接，无需调用模型。
 
 ```bash
-git clone https://github.com/Atingaii/ProofBridge.git
-cd ProofBridge
+git clone https://github.com/Atingaii/ProofBuddy.git
+cd ProofBuddy
 make build-all
 
 cp configs/dev.yaml.example configs/dev.yaml
@@ -184,8 +180,8 @@ chmod 600 configs/dev.yaml
 原生问答与动态编排。具体能力仍取决于 Bridge、CLI 版本和账户功能开关。
 
 ```bash
-git clone --branch main https://github.com/Atingaii/ProofBridge.git
-cd ProofBridge
+git clone --branch main https://github.com/Atingaii/ProofBuddy.git
+cd ProofBuddy
 npm --prefix frontend ci
 make frontend-8088      # 动态编排与官方 Codex 模型选择
 make build             # 页面嵌入 bin/codex-bridge
@@ -249,7 +245,7 @@ flowchart LR
 ## 版本与平台
 
 本 README 对应当前仓库内容。**源码、已部署网站、GitHub 发行包和运行中的 Bridge
-可能处于不同版本。** 安装发布包前请检查[发行说明与实际附件](https://github.com/Atingaii/ProofBridge/releases)；
+可能处于不同版本。** 安装发布包前请检查[发行说明与实际附件](https://github.com/Atingaii/ProofBuddy/releases)；
 它们可能早于本文描述的部分能力。
 
 | 入口或平台 | 当前范围 |
@@ -292,7 +288,7 @@ Hub、前端、Bridge、CLI 和功能开放策略。具体门禁见
 
 ## 开发与贡献
 
-通过 [GitHub Issues](https://github.com/Atingaii/ProofBridge/issues) 提交可复现的问题或
+通过 [GitHub Issues](https://github.com/Atingaii/ProofBuddy/issues) 提交可复现的问题或
 范围明确的建议。附上相关前端/Hub/Bridge 版本、操作系统、复现步骤及脱敏日志，
 不要包含 token、密钥或私有任务内容。
 

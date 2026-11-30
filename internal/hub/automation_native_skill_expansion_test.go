@@ -378,13 +378,13 @@ func TestAutomationNativeSkillExpansionRejectsUntrustedContent(t *testing.T) {
 		{"altered-body", func(e map[string]any) {
 			blocks := e["message"].(map[string]any)["content"].([]any)
 			block := blocks[0].(map[string]any)
-			block["text"] = strings.Replace(block["text"].(string), "# ProofBridge", "# Impostor", 1)
+			block["text"] = strings.Replace(block["text"].(string), "# ProofBuddy", "# Impostor", 1)
 		}},
 		{"prefix-only", func(e map[string]any) {
 			blocks := e["message"].(map[string]any)["content"].([]any)
 			block := blocks[0].(map[string]any)
 			text := block["text"].(string)
-			block["text"] = text[:strings.Index(text, "# ProofBridge")+len("# ProofBridge")]
+			block["text"] = text[:strings.Index(text, "# ProofBuddy")+len("# ProofBuddy")]
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

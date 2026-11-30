@@ -120,7 +120,7 @@ const sources = [
 
 const toc = [
   ['thesis', '核心判断'],
-  ['workflow', 'ProofBridge 的一轮'],
+  ['workflow', 'ProofBuddy 的一轮'],
   ['benefits', '为什么这样更好'],
   ['comparison', '和 A/B 轮流有什么不同'],
   ['evidence', '权威依据'],
@@ -161,11 +161,11 @@ export function BlogOrchestrationDesignPage() {
 
   useEffect(() => {
     const previousTitle = document.title;
-    document.title = '一轮，不只是一次发言：ProofBridge 为什么把执行与审查编进同一个闭环';
+    document.title = '一轮，不只是一次发言：ProofBuddy 为什么把执行与审查编进同一个闭环';
     const description = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     const previousDescription = description?.content;
     if (description) {
-      description.content = 'ProofBridge 编排设计：为什么把执行、补缺、整合与审查放在同一协作轮次，并用权威 Agent workflow 研究解释这一选择。';
+      description.content = 'ProofBuddy 编排设计：为什么把执行、补缺、整合与审查放在同一协作轮次，并用权威 Agent workflow 研究解释这一选择。';
     }
 
     const onScroll = () => {
@@ -205,7 +205,7 @@ export function BlogOrchestrationDesignPage() {
   const share = async () => {
     const data = {
       title: document.title,
-      text: 'ProofBridge 编排设计：为什么把执行与审查组织成一个可验证的协作闭环。',
+      text: 'ProofBuddy 编排设计：为什么把执行与审查组织成一个可验证的协作闭环。',
       url: window.location.href,
     };
     try {
@@ -226,11 +226,11 @@ export function BlogOrchestrationDesignPage() {
       <div className="pb-reading-progress" style={{ transform: `scaleX(${progress})` }} />
 
       <header className="pb-topbar">
-        <a className="pb-brand" href="/" aria-label="返回 ProofBridge">
-          ProofBridge
+        <a className="pb-brand" href="/" aria-label="返回 ProofBuddy">
+          ProofBuddy
         </a>
         <div className="pb-topbar-actions">
-          <a href="https://github.com/Atingaii/ProofBridge" target="_blank" rel="noreferrer">
+          <a href="https://github.com/Atingaii/ProofBuddy" target="_blank" rel="noreferrer">
             <Github size={17} />
             <span>GitHub</span>
           </a>
@@ -250,7 +250,7 @@ export function BlogOrchestrationDesignPage() {
           </div>
           <h1>一轮，<br />不只是一次发言</h1>
           <p className="pb-deck">
-            ProofBridge 为什么把 <strong>执行 → 补缺 → 整合 → 审查</strong> 放进同一个 Round：
+            ProofBuddy 为什么把 <strong>执行 → 补缺 → 整合 → 审查</strong> 放进同一个 Round：
             不是为了少算几个轮次，而是为了让每一轮都从“候选成果”走到“可检查状态”。
           </p>
           <EvidenceStrip />
@@ -287,7 +287,7 @@ export function BlogOrchestrationDesignPage() {
               </p>
 
               <div className="pb-thesis-card">
-                <span className="pb-thesis-label">ProofBridge 的定义</span>
+                <span className="pb-thesis-label">ProofBuddy 的定义</span>
                 <div className="pb-formula" aria-label="Round t 等于 E t V t D t">
                   R<sub>t</sub> = ⟨ E<sub>t</sub>, V<sub>t</sub>, D<sub>t</sub> ⟩
                 </div>
@@ -297,7 +297,7 @@ export function BlogOrchestrationDesignPage() {
                   <div><strong>D · Decide</strong><span>决定结束、修订或受阻</span></div>
                 </div>
                 <p>
-                  这是 ProofBridge 的工程抽象，不是某篇论文规定的公式。它把“一轮”定义为：
+                  这是 ProofBuddy 的工程抽象，不是某篇论文规定的公式。它把“一轮”定义为：
                   从一个稳定状态出发，经过推进与检查，最终得到下一个稳定状态。
                 </p>
               </div>
@@ -319,7 +319,7 @@ export function BlogOrchestrationDesignPage() {
               </p>
 
               <div className="pb-phase-explorer">
-                <div className="pb-phase-tabs" role="tablist" aria-label="ProofBridge 四个阶段">
+                <div className="pb-phase-tabs" role="tablist" aria-label="ProofBuddy 四个阶段">
                   {phases.map((phase) => (
                     <button
                       type="button"
@@ -444,7 +444,7 @@ export function BlogOrchestrationDesignPage() {
               <h2>A/B 同轮与 A/B 轮流，差别到底在哪里</h2>
               <p>
                 如果“单次 A/B 交替”也被补上完全相同的职责、依赖、交付证据和验收条件，
-                两种写法可以实现几乎同一条执行链。因此 ProofBridge 的优势不能表述成
+                两种写法可以实现几乎同一条执行链。因此 ProofBuddy 的优势不能表述成
                 “同轮天然比分轮质量更高”；更准确的说法是：
                 <strong>它把完整闭环作为默认语义，减少每次任务都重新拼装质量流程的机会。</strong>
               </p>
@@ -515,7 +515,7 @@ export function BlogOrchestrationDesignPage() {
               <p className="pb-lead">
                 下列来源并没有规定“两个 Agent 必须叫同一个 Round”。它们真正支持的是更重要的机制：
                 <strong>生成/执行之后接评价，后一步消费前一步的成果，反馈进入下一次决策，并让角色与交付物显式化。</strong>
-                ProofBridge 只是把这组机制映射为自己的 Round / Phase 状态机。
+                ProofBuddy 只是把这组机制映射为自己的 Round / Phase 状态机。
               </p>
 
               <div className="pb-source-list">
@@ -548,8 +548,8 @@ export function BlogOrchestrationDesignPage() {
                 <strong>一个需要特别避免的过度表述</strong>
                 <p>
                   不能写成“已有论文证明 A 与 B 放在同一轮一定更优”。目前这些工作支持反馈闭环、
-                  顺序依赖、角色分工与结构化交接；ProofBridge 尚未完成针对“完整周期 vs. 简单交替”的
-                  控制变量对照实验，因此本文不把任何外部论文的性能数字转移成 ProofBridge 自身收益。
+                  顺序依赖、角色分工与结构化交接；ProofBuddy 尚未完成针对“完整周期 vs. 简单交替”的
+                  控制变量对照实验，因此本文不把任何外部论文的性能数字转移成 ProofBuddy 自身收益。
                 </p>
               </div>
             </section>
@@ -560,7 +560,7 @@ export function BlogOrchestrationDesignPage() {
               <p>
                 每个额外 Phase 都会增加 token、wall-clock latency、模型调用和上下文交接。
                 Reviewer 也不是天然独立：它可能被 A 的方案锚定，也可能与 A 共享相同错误假设。
-                因此 ProofBridge 的目标不是“阶段越多越好”，而是让每一次额外调用都有明确职责。
+                因此 ProofBuddy 的目标不是“阶段越多越好”，而是让每一次额外调用都有明确职责。
               </p>
 
               <div className="pb-boundary-grid">
@@ -627,7 +627,7 @@ export function BlogOrchestrationDesignPage() {
               </h2>
               <div className="pb-closing-actions">
                 <a href="/orchestrate">
-                  打开 ProofBridge <ArrowUpRight size={17} />
+                  打开 ProofBuddy <ArrowUpRight size={17} />
                 </a>
                 <button type="button" onClick={share}>
                   {copied ? <Copy size={17} /> : <Share2 size={17} />}
@@ -640,8 +640,8 @@ export function BlogOrchestrationDesignPage() {
               <div>
                 <strong>参考与说明</strong>
                 <p>
-                  本文依据 2026 年 9 月 12 日的 ProofBridge 实现与工程设计整理。外部来源用于解释
-                  workflow 机制，不把其跨任务性能数字作为 ProofBridge 的效果证明。
+                  本文依据 2026 年 9 月 12 日的 ProofBuddy 实现与工程设计整理。外部来源用于解释
+                  workflow 机制，不把其跨任务性能数字作为 ProofBuddy 的效果证明。
                 </p>
               </div>
               <div>

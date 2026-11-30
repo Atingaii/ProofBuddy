@@ -1,8 +1,8 @@
-# ProofBridge tool map
+# ProofBuddy tool map
 
 The connected server's schemas are authoritative. This map describes intent,
 not substitute argument schemas. Resources must belong to the authenticated user.
-ProofBridge, Codex Bridge and CodexBridge all use the same `proofbridge_` tools.
+ProofBuddy and its aliases ProofBridge, Codex Bridge and CodexBridge use the same `proofbridge_` tools.
 
 | Tool | Purpose |
 | --- | --- |

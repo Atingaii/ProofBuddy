@@ -6,7 +6,7 @@
 
 - 点击历史卡片正文、标题或状态均打开同一运行；操作按钮保留独立行为。
 - 详情页通过现有 GET 结果的 executionConfiguration/submissionId 安全投影显示该次实际执行配置；不得用新建表单的默认值冒充历史配置。
-- ProofBridge、Codex Bridge、CodexBridge 的自然语言请求使用同一个用户 Skill；静态别名支持与真实加载分别验收。
+- ProofBuddy、Codex Bridge、CodexBridge 的自然语言请求使用同一个用户 Skill；静态别名支持与真实加载分别验收。
 - 部署方通过标准 SMTP 环境变量或显式环境文件接入 Resend/Brevo 等服务；个人用户只填收件邮箱。
 - 个人中心可向本人已保存邮箱发送固定测试邮件；成功提示 SMTP 接受，用户仍需检查收件箱。本地试验使用独立收件箱，保持与外部邮箱验收的区别。
 

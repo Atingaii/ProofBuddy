@@ -1,5 +1,5 @@
 [Unit]
-Description=ProofBridge reproducible 8088 Hub
+Description=ProofBuddy reproducible 8088 Hub
 After=network-online.target
 Wants=network-online.target
 

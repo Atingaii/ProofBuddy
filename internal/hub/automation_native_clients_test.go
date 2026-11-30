@@ -112,7 +112,7 @@ func TestAutomationNativeMCPClients(t *testing.T) {
 			}
 		}
 		request("initialize", map[string]any{
-			"clientInfo":   map[string]string{"name": "proofbridge-native-test", "title": "ProofBridge native MCP test", "version": "1"},
+			"clientInfo":   map[string]string{"name": "proofbridge-native-test", "title": "ProofBuddy native MCP test", "version": "1"},
 			"capabilities": map[string]any{"experimentalApi": true},
 		})
 		if err := encoder.Encode(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
@@ -140,7 +140,7 @@ func TestAutomationNativeMCPClients(t *testing.T) {
 			if len(names) != 20 || !strings.Contains(strings.Join(names, ","), "proofbridge_get_context") {
 				t.Fatalf("native Codex discovered %d tools, expected the 20 public tools", len(names))
 			}
-			t.Logf("native Codex initialized ProofBridge and discovered all %d tools", len(names))
+			t.Logf("native Codex initialized ProofBuddy and discovered all %d tools", len(names))
 			return
 		}
 		t.Fatal("native Codex did not report the configured proofbridge server")
@@ -201,9 +201,9 @@ func TestAutomationNativeMCPClients(t *testing.T) {
 			t.Fatalf("native Claude MCP list: %v (output suppressed)", err)
 		}
 		if !strings.Contains(string(output), "proofbridge") || !strings.Contains(string(output), "Connected") {
-			t.Fatal("native Claude did not report ProofBridge Connected (output suppressed)")
+			t.Fatal("native Claude did not report ProofBuddy Connected (output suppressed)")
 		}
-		t.Log("native Claude MCP list reports ProofBridge Connected")
+		t.Log("native Claude MCP list reports ProofBuddy Connected")
 	})
 }
 

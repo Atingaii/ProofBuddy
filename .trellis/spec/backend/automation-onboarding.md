@@ -31,7 +31,7 @@
 
 ## 3. Contracts
 
-- **Skill 分发**：两层默认均来自 `Atingaii/ProofBridge` 官方 GitHub 的同一专用版本标签。
+- **Skill 分发**：两层默认均来自 `Atingaii/ProofBuddy` 官方 GitHub 的同一专用版本标签。
   `DistributionRef` 与安装器默认源必须一致；标签发布后不移动，资源变更发布新标签。
   manifest 为仓库静态文件，测试必须逐字节核对嵌入正文 SHA-256。旧 `--hub` 不控制下载源，
   不向 GitHub 发送 MCP Token。生成命令先完整下载再执行，失败返回非零并清理临时脚本。
@@ -70,7 +70,7 @@
   普通 `.log/.json/.md`、README、源/规格/配置及 `.proofbridge-validation/` 下的文件在验证期间只读，仍参与
   `internal/bridge/orchestration_completion.go:completionSourceDigest`。正常编译产物沿用已有规则，禁止扩大摘要排除项、权限或 quorum。
   这是提示词输出边界，不能代替源完整性检查；具体设计见[架构](../../../docs/architecture.md)和[接入设计](../../../docs/features/mcp-onboarding-and-mail-setup.md)。
-- **原生验收**：ProofBridge、Codex Bridge、CodexBridge 使用同一个外层 Skill；保留受管 worker 防递归隔离。
+- **原生验收**：ProofBuddy、Codex Bridge、CodexBridge 使用同一个外层 Skill；保留受管 worker 防递归隔离。
   安装、发现、Skill 加载、MCP 成功调用、终端回显分别留证。自然语言和显式模式分别验收，
   MCP 两项只读工具成功不能代替 Skill 加载 trace。默认测试跳过 opt-in 模型调用；
   超时或推理不可用产生的 skip 不计为通过，缺少加载证据的严格失败不能放宽。

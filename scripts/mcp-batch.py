@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit reproducible ProofBridge experiment manifests through Streamable HTTP.
+"""Submit reproducible ProofBuddy experiment manifests through Streamable HTTP.
 
 No third-party Python packages. The manifest must supply stable clientRequestId
 values. Retrying the same manifest reuses its accepted submissions.

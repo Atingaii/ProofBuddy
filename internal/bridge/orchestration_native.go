@@ -657,7 +657,7 @@ func claudeHistoryDisplay(runID string, transcript []byte) string {
 	if runID = strings.TrimSpace(runID); runID != "" {
 		return nativeSessionDisplayName(runID, "claude")
 	}
-	return "ProofBridge Claude session"
+	return "ProofBuddy Claude session"
 }
 
 func claudeTranscriptTitle(transcript []byte) string {

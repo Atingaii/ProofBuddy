@@ -258,7 +258,7 @@ func validateAutomationToolArguments(name string, raw json.RawMessage) error {
 		}
 	}
 	if definition == nil {
-		return &operationError{400, "UNKNOWN_TOOL", "未知的 ProofBridge 工具。"}
+		return &operationError{400, "UNKNOWN_TOOL", "未知的 ProofBuddy 工具。"}
 	}
 	schema := automationInputSchema(*definition)
 	properties := schema["properties"].(map[string]any)

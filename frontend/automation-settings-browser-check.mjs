@@ -22,7 +22,7 @@ let version = 1;
 let preferences = { email: 'owner@example.test', completionEnabled: true, attentionEnabled: true, defaultEndpointId: '', monitoringMode: 'interactive' };
 const writes = [];
 const quoteShell = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
-const githubInstaller = (client) => 'sh -c ' + quoteShell(`set -eu; umask 077; installer=$(mktemp "\${TMPDIR:-/tmp}/proofbridge-install.XXXXXXXX"); trap 'rm -f "$installer"' EXIT HUP INT TERM; curl --fail --silent --show-error --location --connect-timeout 15 --max-time 90 --retry 2 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/Atingaii/ProofBridge/proofbridge-skill-v1.1.0/internal/automationassets/install.sh' --output "$installer"; sh "$installer" --client ${client} --scope user`);
+const githubInstaller = (client) => 'sh -c ' + quoteShell(`set -eu; umask 077; installer=$(mktemp "\${TMPDIR:-/tmp}/proofbridge-install.XXXXXXXX"); trap 'rm -f "$installer"' EXIT HUP INT TERM; curl --fail --silent --show-error --location --connect-timeout 15 --max-time 90 --retry 2 --proto '=https' --proto-redir '=https' 'https://raw.githubusercontent.com/Atingaii/ProofBuddy/proofbuddy-skill-v1.2.0/internal/automationassets/install.sh' --output "$installer"; sh "$installer" --client ${client} --scope user`);
 const access = () => ({
   token, mcpUrl: mcpURL,
   codexConfig: token ? '[mcp_servers.proofbridge]\nurl = "' + mcpURL + '"\nhttp_headers = { Authorization = "Bearer ' + token + '" }\n' : '',

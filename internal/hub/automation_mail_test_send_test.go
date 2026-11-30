@@ -31,7 +31,7 @@ func TestAutomationMailTestUsesOnlyOwnedSavedAddressAndLimitsPerUser(t *testing.
 			t.Fatal(err)
 		}
 		subject, err := (&mime.WordDecoder{}).DecodeHeader(parsed.Header.Get("Subject"))
-		if err != nil || subject != "ProofBridge 测试邮件" {
+		if err != nil || subject != "ProofBuddy 测试邮件" {
 			t.Fatal("not a fixed test subject")
 		}
 		recipient, err := mail.ParseAddress(parsed.Header.Get("To"))

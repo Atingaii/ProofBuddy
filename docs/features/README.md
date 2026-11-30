@@ -42,6 +42,8 @@ Mail status: [outbound SMTP and local preview](mail-delivery-status.md).
 
 Skill installation without Hub downloads: [fixed GitHub release and TLS boundaries](github-skill-distribution.md).
 
+Project branding and identifier compatibility: [ProofBuddy rename](proofbuddy-brand-rename.md).
+
 - [可复现的 8088 部署](reproducible-8088-deployment.md)
 
 - [主线集成与实验室部署](main-lab-deployment.md)

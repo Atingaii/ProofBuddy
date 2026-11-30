@@ -298,7 +298,7 @@ func TestSkillHasAllPublicToolsAndWorkerGuard(t *testing.T) {
 	entry := SkillFiles["SKILL.md"]
 	reference := SkillFiles["references/tools.md"]
 	frontmatter := strings.SplitN(entry, "---", 3)[1]
-	for _, alias := range []string{"ProofBridge", "Codex Bridge", "CodexBridge"} {
+	for _, alias := range []string{"ProofBuddy", "ProofBridge", "Codex Bridge", "CodexBridge"} {
 		if !strings.Contains(frontmatter, alias) {
 			t.Fatalf("discovery metadata omits requested name: %s", alias)
 		}

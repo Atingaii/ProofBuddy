@@ -32,7 +32,7 @@ reuse the plan in current code. Older recorded runs can include repeated plans.
 
 Audience: developers choosing and operating a two-participant CLI workflow.
 Chinese long-form engineering prose, explicit evidence boundaries, five core primary
-source references. Existing ProofBridge icon and native frontend delivery.
+source references. Existing ProofBuddy icon and native frontend delivery.
 Reading-layout reference supplied by the user:
 https://openai.com/zh-Hans-CN/index/introducing-chatgpt-images-2-5/.
 White background, near-black sans-serif headings and prose, centered publication
@@ -71,7 +71,7 @@ medium weight and an inset indicator without shifting the rail layout.
 Use five primary sources, checked on 2026-09-11, with claims tied to the
 actual method sections. Keep later explanatory comparisons distinct from the
 project's documented historical inspirations (AutoGen, LangChain/LangGraph,
-CrewAI and Swarm). Do not transfer published benchmark gains to ProofBridge.
+CrewAI and Swarm). Do not transfer published benchmark gains to ProofBuddy.
 
 | Source and location | Supported claim | Mapping and limit |
 | --- | --- | --- |

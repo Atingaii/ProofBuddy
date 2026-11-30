@@ -59,8 +59,8 @@ func (s *Server) handleAutomationMailTest(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	message := notify.Message{
-		ID: store.NewID("mailtest"), To: settings.Email, Subject: "ProofBridge 测试邮件",
-		Text: "这是一封由 ProofBridge Hub 发送的测试邮件。\n\n这封邮件用于检查你已保存的收件邮箱与部署的 SMTP 发送配置。\n它不是证明任务的完成报告，也不会启动或修改证明任务。\n\n如果你没有主动发送测试，请检查个人中心的登录和邮箱设置。\n",
+		ID: store.NewID("mailtest"), To: settings.Email, Subject: "ProofBuddy 测试邮件",
+		Text: "这是一封由 ProofBuddy Hub 发送的测试邮件。\n\n这封邮件用于检查你已保存的收件邮箱与部署的 SMTP 发送配置。\n它不是证明任务的完成报告，也不会启动或修改证明任务。\n\n如果你没有主动发送测试，请检查个人中心的登录和邮箱设置。\n",
 	}
 	if err = notify.NewSMTP(s.cfg.Automation.SMTP).Send(ctx, message); err != nil {
 		serverutil.WriteError(w, 502, "MAIL_TEST_FAILED", "SMTP 服务未接受测试邮件。请联系管理员检查网络、发件身份、服务额度和凭据后重试。")

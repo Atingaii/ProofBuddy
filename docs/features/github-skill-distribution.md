@@ -1,4 +1,7 @@
-# GitHub 分发 ProofBridge Skill
+# GitHub 分发 ProofBuddy Skill
+
+当前仓库和固定标签见 [ProofBuddy 更名设计](proofbuddy-brand-rename.md)；
+下文保留初次发布及验证记录。
 
 ## Goals
 

@@ -22,7 +22,7 @@ type automationToolDefinition struct {
 }
 
 var automationTools = []automationToolDefinition{
-	{"get_context", "Read your account, feature gates, defaults and mail delivery mode before using ProofBridge. Preview mail stays local and never reaches an external mailbox.", "", "", false},
+	{"get_context", "Read your account, feature gates, defaults and mail delivery mode before using ProofBuddy. Preview mail stays local and never reaches an external mailbox.", "", "", false},
 	{"list_endpoints", "Find your connected machines, workspaces and actual execution capabilities.", "online cli", "", false},
 	{"list_model_options", "List your saved model presets, native-login options and supported worker pairs for an owned endpoint.", "endpointId cli", "endpointId", false},
 	{"list_execution_presets", "List your named orchestration configurations; no credentials are returned.", "", "", false},
@@ -129,8 +129,8 @@ func automationInputSchema(d automationToolDefinition) map[string]any {
 	return schema
 }
 func (s *Server) newAutomationMCPHandler() http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "proofbridge", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: "Use get_context, owned endpoints, current model options and preferences before starting. User work executes on the selected Bridge, not Hub. Preserve runId and use a stable clientRequestId for retries. background-mail requires completion and attention notifications; interactive uses bounded wait. mailDeliveryMode=preview only stores mail in a local preview inbox and never delivers to an external mailbox. Sent means SMTP acceptance, not confirmed inbox receipt. Read independent verification separately from execution status. Never recursively invoke ProofBridge from a managed worker.",
+	server := mcp.NewServer(&mcp.Implementation{Name: "proofbridge", Title: "ProofBuddy", Version: "1.0.0"}, &mcp.ServerOptions{
+		Instructions: "Use get_context, owned endpoints, current model options and preferences before starting. User work executes on the selected Bridge, not Hub. Preserve runId and use a stable clientRequestId for retries. background-mail requires completion and attention notifications; interactive uses bounded wait. mailDeliveryMode=preview only stores mail in a local preview inbox and never delivers to an external mailbox. Sent means SMTP acceptance, not confirmed inbox receipt. Read independent verification separately from execution status. Never recursively invoke ProofBuddy from a managed worker.",
 	})
 	for _, def := range automationTools {
 		d := def
@@ -351,7 +351,7 @@ func (s *Server) callAutomationTool(ctx context.Context, uid, name string, raw j
 		rows, err := s.store.ListAutomationNotifications(ctx, uid, a.RunID, a.SubmissionID, a.Limit)
 		return s.automationNotificationStatus(rows), err
 	default:
-		return nil, &operationError{400, "UNKNOWN_TOOL", "未知的 ProofBridge 工具。"}
+		return nil, &operationError{400, "UNKNOWN_TOOL", "未知的 ProofBuddy 工具。"}
 	}
 }
 

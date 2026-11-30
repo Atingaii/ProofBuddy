@@ -14,7 +14,7 @@ func TestStaticUIContracts(t *testing.T) {
 	index := string(indexBytes)
 
 	requiredIndex := []string{
-		"ProofBridge",
+		"ProofBuddy",
 		`<div id="root"></div>`,
 		`/app-recovery.js`,
 		`type="module"`,

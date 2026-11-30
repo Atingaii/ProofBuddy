@@ -3,7 +3,7 @@
 ## Goals
 
 - Reduce the JavaScript downloaded and parsed before a user can open the
-  ProofBridge login or workspace shell.
+  ProofBuddy login or workspace shell.
 - Serve content-addressed frontend bundles with a long immutable cache lifetime.
 
 ## Non-goals

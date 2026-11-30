@@ -52,7 +52,7 @@ func mailNumber(n int64) string {
 func completionSummary(result store.AutomationResult, n store.AutomationNotification, base string) completionView {
 	v := completionView{Title: shortMailText(result.Title, 100), Status: "验证未通过", Description: "运行已结束，但验证尚未通过。请查看详情中的检查结果与未完成项。", Accent: "#b45309", Background: "#fff7ed", Total: "未记录", Input: "未记录", Output: "未记录", Cache: "未记录", Cost: "未记录", CostNote: "暂无可信费用记录", UsageNote: "用量未记录", Link: notificationDetailURL(base, n.RunID), SubmissionID: shortMailText(n.SubmissionID, 100)}
 	if v.Title == "" {
-		v.Title = "ProofBridge 任务"
+		v.Title = "ProofBuddy 任务"
 	}
 	switch result.Execution.Status {
 	case store.OrchestrationFailed:
@@ -89,19 +89,19 @@ func FromNotification(n store.AutomationNotification, publicURL string) Message 
 	_ = json.Unmarshal(n.Snapshot, &result)
 	v := completionSummary(result, n, publicURL)
 	if n.Kind == "attention" {
-		return Message{ID: n.ID, To: n.Recipient, Subject: "[ProofBridge] 任务需要处理：" + v.Title, Text: fmt.Sprintf("任务需要你的审批或回答。\n任务：%s\n任务编号：%s\n提交编号：%s\n\n请连接实验室 VPN 并登录本人账号查看和处理：\n%s\n\n这不是任务完成报告。邮件不包含审批命令或原生问题正文。", v.Title, n.RunID, n.SubmissionID, v.Link)}
+		return Message{ID: n.ID, To: n.Recipient, Subject: "[ProofBuddy] 任务需要处理：" + v.Title, Text: fmt.Sprintf("任务需要你的审批或回答。\n任务：%s\n任务编号：%s\n提交编号：%s\n\n请连接实验室 VPN 并登录本人账号查看和处理：\n%s\n\n这不是任务完成报告。邮件不包含审批命令或原生问题正文。", v.Title, n.RunID, n.SubmissionID, v.Link)}
 	}
 	text := fmt.Sprintf("%s\n%s\n%s\n\n总 Token：%s\n输入（含缓存）：%s，其中缓存：%s\n输出：%s\n费用：%s\n%s；%s\n\n查看详情：\n%s\n\n统计范围：截至本次提交结束的运行累计快照。缓存已包含在输入中，不重复计数。\n费用为估算，非账单。详情需要登录，实验室内网部署可能需要 VPN。\n提交编号：%s\n", v.Status, v.Title, v.Description, v.Total, v.Input, v.Cache, v.Output, v.Cost, v.CostNote, v.UsageNote, v.Link, v.SubmissionID)
 	var html strings.Builder
 	_ = completionTemplate.Execute(&html, v)
-	return Message{ID: n.ID, To: n.Recipient, Subject: "[ProofBridge] " + v.Status + "：" + v.Title, Text: text, HTML: html.String()}
+	return Message{ID: n.ID, To: n.Recipient, Subject: "[ProofBuddy] " + v.Status + "：" + v.Title, Text: text, HTML: html.String()}
 }
 
 var completionTemplate = template.Must(template.New("completion").Parse(`<!doctype html>
-<html lang="zh-CN" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ProofBridge 任务结果</title></head>
+<html lang="zh-CN" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ProofBuddy 任务结果</title></head>
 <body style="margin:0;padding:0;background:#f6f7f9;color:#18181b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;">
 <table lang="zh-CN" dir="ltr" role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f6f7f9;"><tr><td align="center" style="padding:32px 16px;">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;"><tr><td style="padding:0 0 18px;font-size:14px;font-weight:700;letter-spacing:.3px;">ProofBridge</td></tr>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;"><tr><td style="padding:0 0 18px;font-size:14px;font-weight:700;letter-spacing:.3px;">ProofBuddy</td></tr>
 <tr><td style="background:#ffffff;border:1px solid #e4e4e7;border-radius:16px;padding:28px 24px;">
 <p style="margin:0 0 18px;"><span style="display:inline-block;padding:6px 12px;border-radius:6px;font-size:14px;line-height:20px;font-weight:700;color:{{.Accent}};background:{{.Background}};">{{.Status}}</span></p>
 <h1 style="margin:0 0 12px;font-size:24px;line-height:34px;font-weight:700;overflow-wrap:anywhere;word-break:break-word;">{{.Title}}</h1>

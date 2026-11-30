@@ -1,7 +1,7 @@
 {
-  "name": "ProofBridge",
-  "short_name": "ProofBridge",
-  "description": "Secure mobile and desktop access to your ProofBridge workspace.",
+  "name": "ProofBuddy",
+  "short_name": "ProofBuddy",
+  "description": "Secure mobile and desktop access to your ProofBuddy workspace.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

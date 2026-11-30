@@ -1,3 +1,7 @@
+> **DEPRECATED - ProofBuddy is the current brand.**
+>
+> Current design: [ProofBuddy brand rename](proofbuddy-brand-rename.md). Historical only; do not implement from this doc.
+
 # ProofBridge Brand Rename
 
 ## Goal

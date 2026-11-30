@@ -277,7 +277,7 @@ export function AutomationSettings({ userId, language, agents }: { userId: strin
       </>}
       <div className="flex gap-3 text-xs">
         <a href="/help" className="text-primary underline underline-offset-2">{t.help}</a>
-        <a href="https://github.com/Atingaii/ProofBridge/issues" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">{t.feedback}</a>
+        <a href="https://github.com/Atingaii/ProofBuddy/issues" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">{t.feedback}</a>
       </div>
     </div>}
   </section>;

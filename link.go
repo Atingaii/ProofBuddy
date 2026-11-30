@@ -403,7 +403,7 @@ func startLinkedBridge(ctx context.Context, opts linkOptions) error {
 	if systemdUserAvailable(ctx) {
 		started, err := startSystemdBridge(ctx, opts)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "codex-bridge user service failed; falling back to nohup: %v\n", err)
+			fmt.Fprintf(os.Stderr, "ProofBuddy Bridge user service failed; falling back to nohup: %v\n", err)
 		} else if started {
 			return nil
 		}
@@ -454,9 +454,9 @@ func startSystemdBridge(ctx context.Context, opts linkOptions) (bool, error) {
 	}
 	confirmed := waitForBridgeConnected(opts.LogPath, 10*time.Second)
 	if confirmed {
-		fmt.Printf("codex-bridge connected: %s log=%s\n", opts.Service, opts.LogPath)
+		fmt.Printf("ProofBuddy Bridge connected: %s log=%s\n", opts.Service, opts.LogPath)
 	} else {
-		fmt.Fprintf(os.Stderr, "codex-bridge service started but Hub connection is not confirmed. log=%s\n", opts.LogPath)
+		fmt.Fprintf(os.Stderr, "ProofBuddy Bridge service started but Hub connection is not confirmed. log=%s\n", opts.LogPath)
 		printTail(opts.LogPath, 40)
 	}
 	return true, nil
@@ -496,7 +496,7 @@ func stopManagedNohupBridge(opts linkOptions) {
 
 func linkSystemdUnit(opts linkOptions) string {
 	return fmt.Sprintf(`[Unit]
-Description=ProofBridge endpoint for %s
+Description=ProofBuddy endpoint for %s
 After=network-online.target
 Wants=network-online.target
 
@@ -549,9 +549,9 @@ func startNohupBridge(ctx context.Context, opts linkOptions) error {
 	}
 	confirmed := waitForBridgeConnected(opts.LogPath, 10*time.Second)
 	if confirmed {
-		fmt.Printf("codex-bridge connected in background: pid=%d log=%s\n", pid, opts.LogPath)
+		fmt.Printf("ProofBuddy Bridge connected in background: pid=%d log=%s\n", pid, opts.LogPath)
 	} else {
-		fmt.Fprintf(os.Stderr, "codex-bridge started in background but Hub connection is not confirmed: pid=%d log=%s\n", pid, opts.LogPath)
+		fmt.Fprintf(os.Stderr, "ProofBuddy Bridge started in background but Hub connection is not confirmed: pid=%d log=%s\n", pid, opts.LogPath)
 		printTail(opts.LogPath, 40)
 	}
 	return nil

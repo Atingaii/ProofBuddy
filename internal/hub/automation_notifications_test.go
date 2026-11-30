@@ -90,7 +90,7 @@ func automationSMTPSink(t *testing.T, rejectFirst int32) (config.SMTPConfig, <-c
 			}()
 		}
 	}()
-	return config.SMTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "ProofBridge <sender@example.test>", AllowInsecure: true, Timeout: config.Duration{Duration: time.Second}}, receipts
+	return config.SMTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "ProofBuddy <sender@example.test>", AllowInsecure: true, Timeout: config.Duration{Duration: time.Second}}, receipts
 }
 
 func TestAutomationNotificationWorkerDeliversAfterClientExitAndRetries(t *testing.T) {

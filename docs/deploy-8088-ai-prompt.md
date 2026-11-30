@@ -3,10 +3,10 @@
 复制下面整段到目标服务器的 AI；本提示词部署网页 IP:8088 + MCP 127.0.0.1:8088。
 
 ```text
-请部署 https://github.com/Atingaii/ProofBridge 的 main 分支，
+请部署 https://github.com/Atingaii/ProofBuddy 的 main 分支，
 记录完整 commit，不使用未固定的 latest 产物。先读 AGENTS.md 与 docs/deployment-8088.md。
 目标是复现当前内网方式：网页 http://目标服务器内网IP:8088，
-MCP http://127.0.0.1:8088/mcp，Skill 固定 GitHub proofbridge-skill-v1.1.0。
+MCP http://127.0.0.1:8088/mcp，Skill 固定 GitHub proofbuddy-skill-v1.2.0。
 检查服务器实际内网/VPN IP；不默认要求域名、HTTPS 或证书。
 若 8088 已有服务，先识别并保留，不覆盖或重启既有服务；用独立目录和候选端口验证。
 按文档安装 Go、Node、Caddy，npm ci 后 make frontend-8088，构建 Hub 与需要的平台下载包。

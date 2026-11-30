@@ -147,7 +147,7 @@ func (c *Catalog) Refresh(ctx context.Context, client *http.Client, url, cachePa
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "ProofBridge-model-catalog/1")
+	req.Header.Set("User-Agent", "ProofBuddy-model-catalog/1")
 	res, err := client.Do(req)
 	if err != nil {
 		return err

@@ -1,7 +1,7 @@
 # 实验室服务器命令行部署
 
 默认实验室方式：网页 http://服务器内网IP:8088，Codex/Claude MCP http://127.0.0.1:8088/mcp，
-Skill 来自 GitHub proofbridge-skill-v1.1.0。该内网方案无需域名或证书；VPN/防火墙限制访问范围。
+Skill 来自 GitHub proofbuddy-skill-v1.2.0。该内网方案无需域名或证书；VPN/防火墙限制访问范围。
 文中的 10.0.0.10 是示例，请替换为目标服务器的实际内网/VPN IP。
 [设计与边界](features/reproducible-8088-deployment.md)说明配置与兼容关系。
 
@@ -22,8 +22,8 @@ SSH 转发参考 [OpenSSH -L](https://man.openbsd.org/ssh#L)。
 准备 Linux、与 go.mod 匹配的 Go、Node 22+、npm、Caddy 和 systemd。
 
 ```sh
-git clone --branch main https://github.com/Atingaii/ProofBridge.git
-cd ProofBridge
+git clone --branch main https://github.com/Atingaii/ProofBuddy.git
+cd ProofBuddy
 git rev-parse HEAD
 # 记录完整 commit，其他机器复现时 git checkout <该 commit>。
 cd frontend

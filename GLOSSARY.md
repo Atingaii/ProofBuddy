@@ -1,4 +1,4 @@
-# ProofBridge 领域术语
+# ProofBuddy 领域术语
 
 本术语表描述远程 CLI 工作器与编排中的产品概念。
 

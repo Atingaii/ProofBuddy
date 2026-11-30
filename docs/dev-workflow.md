@@ -204,7 +204,7 @@ After registration or account creation, the user follows this path:
 4. Save email, completion/attention notifications, a default endpoint and monitoring
    mode. `interactive` is the default. `background-mail` requires an email address,
    configured mail service, and both completion and attention notifications.
-5. Ask the client to use ProofBridge, read the target project's README, and perform
+5. Ask the client to use ProofBuddy, read the target project's README, and perform
    the verification. It discovers owned endpoints, current model options, saved
    execution presets and preferences. Explicit task choices override workspace
    defaults, which override account defaults. Ask explicitly to save a persistent
@@ -312,7 +312,7 @@ Implementation anchors: `internal/hub/automation_access.go:handleAutomationAcces
 `internal/config/automation.go:applyAutomationEnv`. Tool semantics and acceptance
 criteria live in [the feature contract](features/mcp-skill-task-notifications.md).
 Bridge sets `PROOFBRIDGE_MANAGED_WORKER=1` only on its managed child processes to
-prevent recursive ProofBridge invocation; do not set it as a user connection option.
+prevent recursive ProofBuddy invocation; do not set it as a user connection option.
 
 ## CLI Install Flow
 
@@ -336,7 +336,7 @@ when user systemd is not available, writes logs under
 `~/.codex-bridge/machines/`. The setup command clears the per-directory log
 before starting, stops any existing same-directory user service, refuses to
 continue unless `codex` and `claude` are resolvable in the shell that runs the
-command, and only prints `codex-bridge connected` after the Bridge logs
+command, and only prints `ProofBuddy Bridge connected` after the Bridge logs
 `[bridge] connected`; otherwise it prints recent log lines for diagnosis. It
 downloads the Bridge binary into a temporary file using bounded, backed-off
 resume attempts over HTTP/1.1, so transient TLS/edge interruptions do not

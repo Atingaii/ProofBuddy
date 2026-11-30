@@ -77,7 +77,7 @@ func smtpFixture(t *testing.T) (config.SMTPConfig, <-chan string) {
 		}
 	}()
 	addr := ln.Addr().(*net.TCPAddr)
-	return config.SMTPConfig{Host: "127.0.0.1", Port: addr.Port, From: "ProofBridge <sender@example.test>", AllowInsecure: true, Timeout: config.Duration{Duration: 2 * time.Second}}, messages
+	return config.SMTPConfig{Host: "127.0.0.1", Port: addr.Port, From: "ProofBuddy <sender@example.test>", AllowInsecure: true, Timeout: config.Duration{Duration: 2 * time.Second}}, messages
 }
 
 func TestSMTPActualLocalDeliveryStableIdentityAndUTF8(t *testing.T) {

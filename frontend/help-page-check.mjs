@@ -59,7 +59,7 @@ async function checkDocumentationInBrowser(baseURL) {
     });
 
     await page.goto(new URL('/help', baseURL).href, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('heading', { name: 'ProofBridge 详细使用教程' }).waitFor();
+    await page.getByRole('heading', { name: 'ProofBuddy 详细使用教程' }).waitFor();
     await page.getByTestId('hub-version').getByText(hubVersion, { exact: true }).waitFor();
     nodeAssert.equal(await page.locator('main figure img').count(), 17);
     nodeAssert.equal(await page.locator('main pre').count(), 4);
@@ -69,8 +69,8 @@ async function checkDocumentationInBrowser(baseURL) {
     nodeAssert.notEqual(buildTime, hubVersion);
 
     await page.getByRole('button', { name: '切换语言', exact: true }).click();
-    await page.getByRole('heading', { name: 'ProofBridge user guide' }).waitFor();
-    nodeAssert.equal(await page.title(), 'ProofBridge Help');
+    await page.getByRole('heading', { name: 'ProofBuddy user guide' }).waitFor();
+    nodeAssert.equal(await page.title(), 'ProofBuddy Help');
     nodeAssert.doesNotMatch(await page.locator('main').innerText(), /[\u3400-\u9fff]/, 'English help must translate the body, not only navigation');
     await page.getByRole('heading', { name: 'Follow-up input and native question cards' }).waitFor();
     await page.getByRole('heading', { name: 'Dynamic / Bounded rounds' }).waitFor();
@@ -92,7 +92,7 @@ async function checkDocumentationInBrowser(baseURL) {
     await page.goto(new URL('/updates', baseURL).href, { waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: 'Release notes and build information' }).waitFor();
     await page.getByTestId('hub-version').getByText(hubVersion, { exact: true }).waitFor();
-    nodeAssert.equal(await page.title(), 'ProofBridge Release Notes');
+    nodeAssert.equal(await page.title(), 'ProofBuddy Release Notes');
     await page.getByText('Latest documented release v0.3.48', { exact: true }).waitFor();
     nodeAssert.equal(await page.locator('article').count(), 16, 'all historical releases remain');
     nodeAssert.equal(await page.getByText('Original release notes (Chinese)', { exact: true }).count(), 16);

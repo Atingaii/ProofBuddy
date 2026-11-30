@@ -1,4 +1,4 @@
-# ProofBridge Plan
+# ProofBuddy Plan
 
 Native Mac installation: platform downloads and cross-builds are implemented;
 actual Mac install/link validation remains an operator exit gate. See
@@ -70,7 +70,7 @@ native-client loading and proof acceptance remain separate gates.
 ## Follow-up
 
 - Implemented on the feature branch (2026-11-06): natural-language mentions of **Codex Bridge**,
-  **CodexBridge**, and **ProofBridge** share the same end-user verification Skill.
+  **CodexBridge**, and **ProofBuddy** share the same end-user verification Skill.
   Discovery descriptions, examples and alias regression inputs now use the same workflow.
   Keep the `proofbridge` MCP server label/tool names,
   managed-worker recursion isolation, and existing run continuity unchanged.

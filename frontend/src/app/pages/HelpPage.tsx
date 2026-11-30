@@ -83,7 +83,7 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
   const [activeSection, setActiveSection] = useState('start');
 
   useEffect(() => {
-    document.title = text("ProofBridge 使用帮助", "ProofBridge Help");
+    document.title = text("ProofBuddy 使用帮助", "ProofBuddy Help");
     const sections = navItems
       .map(([id]) => document.getElementById(id))
       .filter(Boolean) as HTMLElement[];
@@ -111,7 +111,7 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
           </button>
           <a href="/" className="flex items-center gap-2 font-medium">
             <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground"><Terminal className="h-4 w-4" /></span>
-            <span className="text-sm">ProofBridge</span>
+            <span className="text-sm">ProofBuddy</span>
           </a>
           <span className="hidden h-4 w-px bg-border sm:block" />
           <span className="hidden text-sm text-muted-foreground sm:block">{text("使用帮助", "Help")}</span>
@@ -146,14 +146,14 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
           <div className="mt-6 border-t border-border px-2 pt-5 text-xs leading-relaxed text-muted-foreground">
             <p>{text("按当前功能说明；控件是否可用取决于页面版本、账户及端点能力。", "This guide describes current features. Availability depends on the page build, account and endpoint capabilities.")}</p>
             <a className="mt-2 inline-flex items-center gap-1 hover:text-foreground" href="/updates">{text("更新记录", "Release notes")}<History className="h-3 w-3" /></a>
-            <a className="mt-2 inline-flex items-center gap-1 hover:text-foreground" href="https://github.com/Atingaii/ProofBridge" target="_blank" rel="noreferrer">GitHub <ExternalLink className="h-3 w-3" /></a>
+            <a className="mt-2 inline-flex items-center gap-1 hover:text-foreground" href="https://github.com/Atingaii/ProofBuddy" target="_blank" rel="noreferrer">GitHub <ExternalLink className="h-3 w-3" /></a>
           </div>
         </aside>
 
         <main className="min-w-0 pb-24 pt-10 md:pt-14">
           <section id="start" className="scroll-mt-24 border-b border-border pb-14">
             <div className="mb-5 flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />{text("从浏览器安全连接你的私有 CLI", "Secure browser access to your private CLI")}</div>
-            <h1 className="max-w-3xl text-3xl font-semibold leading-tight sm:text-4xl">{text("ProofBridge 详细使用教程", "ProofBridge user guide")}</h1>
+            <h1 className="max-w-3xl text-3xl font-semibold leading-tight sm:text-4xl">{text("ProofBuddy 详细使用教程", "ProofBuddy user guide")}</h1>
             <p className="mt-5 max-w-3xl text-base leading-7 text-muted-foreground">{text("本页从注册开始，带你连接私有机器上的 Codex / Claude Code，完成单 CLI 对话、协作编排、证据驱动辩论与形式化验证。所有示例都以“少占上下文、可验证、可继续”为目标。", "Start with an account, connect Codex or Claude Code on your private machine, then use single CLI chat, collaboration, evidence-driven debate and formal verification. Each example aims to keep context focused, results verifiable and follow-ups continuous.")}</p>
             <p className="mt-3 text-xs leading-6 text-muted-foreground">{text("以下 17 张截图保留为历史界面示意，截图中的文字与布局可能属于旧版本；当前操作以正文和实际可见控件为准。英文模式下截图仍保留原始中文。", "The 17 screenshots below are historical illustrations. Their text and layouts may show older versions; follow the written guide and the controls currently visible in your app. Screenshots retain their original Chinese text in English mode.")}</p>
             <div className="mt-8 grid gap-px overflow-hidden rounded-md border border-border bg-border sm:grid-cols-3">
@@ -179,8 +179,8 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
               [text("进入工作区", "Enter the workspace"), text("注册成功会自动登录；账户只能看到自己拥有的端点、会话和编排运行。", "Registration signs you in automatically. Your account can access only the endpoints, sessions and runs you own.")],
             ]} />
             <div className="mt-7 grid gap-5 md:grid-cols-2">
-              <Figure number={1} src="/help/auth-login.webp" alt={text("ProofBridge 登录页面，显示用户名、密码与眼睛按钮", "ProofBridge sign-in screen with username, password and password visibility button")} caption={text("登录：输入已有账户，眼睛按钮只改变可见性，不改变密码值。", "Sign-in: the eye button changes visibility without changing the password value.")} />
-              <Figure number={2} src="/help/auth-register.webp" alt={text("ProofBridge 注册页面，显示两次密码与 Cloudflare Turnstile", "ProofBridge registration screen with password confirmation and Cloudflare Turnstile")} caption={text("注册：两次密码一致并通过 Cloudflare 安全验证后创建账户。", "Registration: matching passwords and successful verification allow account creation.")} />
+              <Figure number={1} src="/help/auth-login.webp" alt={text("ProofBuddy 登录页面，显示用户名、密码与眼睛按钮", "ProofBuddy sign-in screen with username, password and password visibility button")} caption={text("登录：输入已有账户，眼睛按钮只改变可见性，不改变密码值。", "Sign-in: the eye button changes visibility without changing the password value.")} />
+              <Figure number={2} src="/help/auth-register.webp" alt={text("ProofBuddy 注册页面，显示两次密码与 Cloudflare Turnstile", "ProofBuddy registration screen with password confirmation and Cloudflare Turnstile")} caption={text("注册：两次密码一致并通过 Cloudflare 安全验证后创建账户。", "Registration: matching passwords and successful verification allow account creation.")} />
             </div>
             <Callout icon={ShieldCheck} title={text("安全边界", "Security boundary")}>{text("Turnstile 的 Secret 只保存在 Hub 服务端；浏览器只收到公开 Site Key。不要把注册验证码、Cookie 或密码发给任何 CLI。", "The Turnstile secret stays on the Hub; the browser receives only the public site key. Do not send verification tokens, cookies or passwords to a CLI.")}</Callout>
           </GuideSection>
@@ -201,7 +201,7 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
 
           <GuideSection id="chat" eyebrow={text("03 · 单 CLI", "03 · Single CLI")} title={text("创建会话并完成一次可继续的任务", "Create a session you can continue")} icon={MessageSquare}>
             <p>{text("单 CLI 对话适合明确、线性的工作：理解代码、修复一个缺陷、运行测试或解释日志。系统会复用当前会话 ID 和原生 thread，后续消息不会静默开启新上下文。", "Single CLI chat suits focused work: understanding code, fixing a defect, running tests or explaining logs. Follow-up messages reuse the selected session and its native thread instead of silently starting a new context.")}</p>
-            <Figure number={5} src="/help/workspace-overview.webp" alt={text("ProofBridge 工作区，左侧是会话，顶部是端点，中央是聊天区域", "ProofBridge workspace with sessions on the left, endpoint controls above and chat in the center")} caption={text("工作区：左侧管理会话，顶部选择在线端点，底部输入任务和上传图片。", "Workspace: manage sessions on the left, select an online endpoint above, and enter tasks or attach images below.")} />
+            <Figure number={5} src="/help/workspace-overview.webp" alt={text("ProofBuddy 工作区，左侧是会话，顶部是端点，中央是聊天区域", "ProofBuddy workspace with sessions on the left, endpoint controls above and chat in the center")} caption={text("工作区：左侧管理会话，顶部选择在线端点，底部输入任务和上传图片。", "Workspace: manage sessions on the left, select an online endpoint above, and enter tasks or attach images below.")} />
             <StepList items={[
               [text("选端点", "Select an endpoint"), text("顶部选择器决定任务在哪台私有机器、哪个工作目录运行。绿色状态表示在线。", "The endpoint selection determines the private machine and working directory. Green indicates an online connection.")],
               [text("新建会话", "Create a session"), text("明确的新任务使用“新会话”；补充同一任务直接在当前会话继续。", "Choose New session for a separate task. Send follow-ups for the current task in the existing session.")],
@@ -321,7 +321,7 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
             <p>{text("设置页可以切换主题和语言、查看端点能力矩阵、生成修复命令或删除旧端点。移动端保留主要工作流，侧栏通过左上角菜单打开。", "Settings provides theme and language controls, endpoint capabilities, repair commands and endpoint removal. On smaller screens, the upper-left menu opens the sidebar.")}</p>
             <div className="mt-7 grid gap-5 md:grid-cols-[1.45fr_0.75fr]">
               <Figure number={16} src="/help/endpoint-capabilities.webp" alt={text("CLI 端点展开后的能力矩阵和修复连接按钮", "Expanded endpoint capabilities and the repair connection button")} caption={text("能力矩阵：确认 chat、orchestration 和 browser approval 均符合所选策略。", "Capabilities: check chat, orchestration and browser approval support for the selected permission policy.")} />
-              <Figure number={17} src="/help/mobile-workspace.webp" alt={text("手机尺寸的 ProofBridge 工作区", "ProofBridge workspace at a phone screen size")} caption={text("历史移动端界面：菜单、端点状态、消息和输入区。", "Historical mobile interface: menu, endpoint status, messages and composer.")} />
+              <Figure number={17} src="/help/mobile-workspace.webp" alt={text("手机尺寸的 ProofBuddy 工作区", "ProofBuddy workspace at a phone screen size")} caption={text("历史移动端界面：菜单、端点状态、消息和输入区。", "Historical mobile interface: menu, endpoint status, messages and composer.")} />
             </div>
             <Callout icon={Laptop} title={text("端点离线时", "When an endpoint is offline")}>{text("先确认本机 Bridge 进程和网络；若机器 ID 已存在但 token 过期，在设置中展开该端点并生成“修复连接”命令，不要重复创建多个同名端点。", "Check the Bridge process and network first. If the machine already exists but its token has expired, expand that endpoint in Settings and generate Repair connection instead of creating duplicate endpoints.")}</Callout>
           </GuideSection>
@@ -337,7 +337,7 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
             </div>
             <div className="mt-8 flex flex-col items-start justify-between gap-4 rounded-md border border-border bg-muted/30 p-5 sm:flex-row sm:items-center">
               <div><h3 className="text-sm font-semibold">{text("准备开始？", "Ready to start?")}</h3><p className="mt-1 text-xs leading-5 text-muted-foreground">{text("先连接一个端点，再从小而可验证的任务开始。", "Connect an endpoint and begin with a small, verifiable task.")}</p></div>
-              <a href="/" className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90">{text("打开 ProofBridge", "Open ProofBridge")}<ArrowRight className="h-4 w-4" /></a>
+              <a href="/" className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90">{text("打开 ProofBuddy", "Open ProofBuddy")}<ArrowRight className="h-4 w-4" /></a>
             </div>
           </GuideSection>
         </main>

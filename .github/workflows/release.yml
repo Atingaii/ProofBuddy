@@ -40,7 +40,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: ProofBridge ${{ github.ref_name }}
+          name: ProofBuddy ${{ github.ref_name }}
           generate_release_notes: true
           make_latest: true
           files: |

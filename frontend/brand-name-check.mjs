@@ -13,6 +13,7 @@ const files = [
 
 for (const path of files) {
   const source = fs.readFileSync(new URL(path, import.meta.url), 'utf8');
-  if (!source.includes('ProofBridge')) throw new Error(`${path} is missing the ProofBridge brand`);
-  if (/Codex Bridge|Codex-Bridge|Codex-bridge/.test(source)) throw new Error(`${path} contains the retired brand`);
+  if (!source.includes('ProofBuddy')) throw new Error(`${path} is missing the ProofBuddy brand`);
+  const currentCopy = source.replace(/^.*(?:产品品牌统一为|正式更名为) ProofBridge.*$/gm, '');
+  if (/ProofBridge|Codex Bridge|Codex-Bridge|Codex-bridge/.test(currentCopy)) throw new Error(`${path} contains the retired brand`);
 }

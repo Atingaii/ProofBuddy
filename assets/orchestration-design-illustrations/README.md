@@ -1,6 +1,6 @@
 # Orchestration design illustrations
 
-Original AI-generated artwork for the public ProofBridge engineering article.
+Original AI-generated artwork for the public ProofBuddy engineering article.
 Generated on 2026-09-11 with the built-in image generation tool, guided by
 [Ian Xiaohei Illustrations](https://github.com/helloianneo/ian-xiaohei-illustrations)
 by Ian, skill revision `91b560849e8f883922cc2fa8a358a668caa94105`.

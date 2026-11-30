@@ -794,7 +794,7 @@ func setClaudeModelFields(settings map[string]any, model string) {
 		env[name] = model
 	}
 	env["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] = model
-	env["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"] = "Custom provider model managed by ProofBridge Hub"
+	env["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"] = "Custom provider model managed by ProofBuddy Hub"
 	delete(env, "ANTHROPIC_REASONING_MODEL")
 	settings["env"] = env
 	settings["model"] = model

@@ -46,7 +46,7 @@ func (m *cliConfigManager) officialCodexModels(parent context.Context) ([]protoc
 		}
 	}()
 	if _, err := client.request(ctx, "initialize", map[string]any{
-		"clientInfo":   map[string]string{"name": "codex-bridge", "title": "ProofBridge", "version": "dev"},
+		"clientInfo":   map[string]string{"name": "codex-bridge", "title": "ProofBuddy", "version": "dev"},
 		"capabilities": map[string]any{"experimentalApi": true},
 	}); err != nil {
 		return nil, fmt.Errorf("initialize official Codex directory: %w", err)
