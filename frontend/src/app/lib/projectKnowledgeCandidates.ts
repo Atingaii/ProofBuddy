@@ -9,15 +9,19 @@ import { orchestrationRunPath } from './projectTaskExecution';
 import {
   PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
   clearPendingKnowledgeCandidateStorage,
+  getPendingKnowledgeCandidateStorageGeneration,
 } from './projectKnowledgeCandidateStorage';
 import {
   applyAuthoritativeKnowledgeCandidate,
+  applyAuthoritativeKnowledgeCandidateToListState,
   candidateScopeKey,
+  compareProjectKnowledgeCandidatesDesc,
   isKnowledgeCandidateDraftDirty,
   mergeKnowledgeCandidatesByDeliveryId,
   pruneDraftOnCandidateTransition,
   reconcileKnowledgeCandidateLoadMore,
   reconcileKnowledgeCandidatePage1,
+  reconcileKnowledgeCandidateWalkedPage,
   replaceKnowledgeCandidateByDeliveryId,
   shouldPreserveDirtyStaleDraft,
   type ProjectKnowledgeCandidateListState,
@@ -28,15 +32,19 @@ export {
   PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
   ProjectWorkApiError,
   applyAuthoritativeKnowledgeCandidate,
+  applyAuthoritativeKnowledgeCandidateToListState,
   candidateScopeKey,
   clearPendingKnowledgeCandidateStorage,
+  compareProjectKnowledgeCandidatesDesc,
   formatWorkTimestamp,
+  getPendingKnowledgeCandidateStorageGeneration,
   isKnowledgeCandidateDraftDirty,
   mergeKnowledgeCandidatesByDeliveryId,
   orchestrationRunPath,
   pruneDraftOnCandidateTransition,
   reconcileKnowledgeCandidateLoadMore,
   reconcileKnowledgeCandidatePage1,
+  reconcileKnowledgeCandidateWalkedPage,
   replaceKnowledgeCandidateByDeliveryId,
   shouldPreserveDirtyStaleDraft,
   utf8ByteLength,
@@ -393,9 +401,13 @@ export function parseProjectKnowledgeCandidateListResponse(
     seen.add(parsed.deliveryId);
     candidates.push(parsed);
   }
+  const nextBeforeId = raw.nextBeforeId.trim();
+  if (candidates.length === 0 && nextBeforeId !== '') {
+    throw invalidCandidateResponseError();
+  }
   return {
     candidates,
-    nextBeforeId: raw.nextBeforeId.trim(),
+    nextBeforeId,
   };
 }
 
@@ -1051,6 +1063,63 @@ export function upsertPendingKnowledgeCandidateAction(
   savePendingKnowledgeCandidateStorage(storage, cleanUserId, existing);
 }
 
+export function hasPendingKnowledgeCandidateAction(
+  storage: Storage,
+  userId: string,
+  projectId: string,
+  deliveryId: string,
+): boolean {
+  const cleanUserId = userId.trim();
+  const cleanProjectId = projectId.trim();
+  const cleanDeliveryId = deliveryId.trim();
+  if (!cleanUserId || !cleanProjectId || !cleanDeliveryId) return false;
+  return loadPendingKnowledgeCandidateStorage(storage, cleanUserId).some(
+    (entry) => entry.projectId === cleanProjectId && entry.deliveryId === cleanDeliveryId,
+  );
+}
+
+export function reconcileUncertainPendingKnowledgeCandidateAction(
+  storage: Storage,
+  userId: string,
+  projectId: string,
+  deliveryId: string,
+  action: PendingKnowledgeCandidateAction,
+  capturedGeneration: number,
+  options: { allowCreateIfMissing?: boolean; nowMs?: number } = {},
+): boolean {
+  const cleanUserId = userId.trim();
+  const cleanProjectId = projectId.trim();
+  const cleanDeliveryId = deliveryId.trim();
+  if (!cleanUserId || !cleanProjectId || !cleanDeliveryId) return false;
+  if (getPendingKnowledgeCandidateStorageGeneration(storage, cleanUserId) !== capturedGeneration) {
+    return false;
+  }
+  const exists = hasPendingKnowledgeCandidateAction(
+    storage,
+    cleanUserId,
+    cleanProjectId,
+    cleanDeliveryId,
+  );
+  if (!exists && !options.allowCreateIfMissing) {
+    return false;
+  }
+  if (action.kind === 'approve') {
+    const normalizedPayload = buildApproveProjectKnowledgeCandidatePayload(action.payload);
+    if (validateApproveProjectKnowledgeCandidateInput(normalizedPayload) !== null) {
+      return false;
+    }
+  }
+  upsertPendingKnowledgeCandidateAction(
+    storage,
+    cleanUserId,
+    cleanProjectId,
+    cleanDeliveryId,
+    action,
+    options.nowMs,
+  );
+  return true;
+}
+
 export function removePendingKnowledgeCandidateAction(
   storage: Storage,
   userId: string,
@@ -1068,6 +1137,24 @@ export function removePendingKnowledgeCandidateAction(
   if (next.length !== existing.length) {
     savePendingKnowledgeCandidateStorage(storage, cleanUserId, next);
   }
+}
+
+export function removePendingKnowledgeCandidateActionIfCurrent(
+  storage: Storage,
+  userId: string,
+  projectId: string,
+  deliveryId: string,
+  capturedGeneration: number,
+): boolean {
+  const cleanUserId = userId.trim();
+  const cleanProjectId = projectId.trim();
+  const cleanDeliveryId = deliveryId.trim();
+  if (!cleanUserId || !cleanProjectId || !cleanDeliveryId) return false;
+  if (getPendingKnowledgeCandidateStorageGeneration(storage, cleanUserId) !== capturedGeneration) {
+    return false;
+  }
+  removePendingKnowledgeCandidateAction(storage, cleanUserId, cleanProjectId, cleanDeliveryId);
+  return true;
 }
 
 /**

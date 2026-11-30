@@ -76,9 +76,12 @@ const {
   reseedPristineKnowledgeCandidateDraft,
   mergeKnowledgeCandidatesByDeliveryId,
   replaceKnowledgeCandidateByDeliveryId,
+  compareProjectKnowledgeCandidatesDesc,
   reconcileKnowledgeCandidatePage1,
   reconcileKnowledgeCandidateLoadMore,
+  reconcileKnowledgeCandidateWalkedPage,
   applyAuthoritativeKnowledgeCandidate,
+  applyAuthoritativeKnowledgeCandidateToListState,
   candidateScopeKey,
   shouldPreserveDirtyStaleDraft,
   pruneDraftOnCandidateTransition,
@@ -87,11 +90,15 @@ const {
   canRejectKnowledgeCandidate,
   countKnowledgeCandidates,
   filterKnowledgeCandidates,
+  getPendingKnowledgeCandidateStorageGeneration,
   loadPendingKnowledgeCandidateStorage,
   savePendingKnowledgeCandidateStorage,
   loadPendingKnowledgeCandidateActionsForProject,
+  hasPendingKnowledgeCandidateAction,
   upsertPendingKnowledgeCandidateAction,
+  reconcileUncertainPendingKnowledgeCandidateAction,
   removePendingKnowledgeCandidateAction,
+  removePendingKnowledgeCandidateActionIfCurrent,
   clearPendingKnowledgeCandidateStorage,
   isDraftMatchingPendingApproval,
 } = kc;
@@ -175,6 +182,7 @@ assert.equal(utf8ByteLength('中'), 3);
   assert.deepEqual(Object.keys(storageMod).sort(), [
     'PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX',
     'clearPendingKnowledgeCandidateStorage',
+    'getPendingKnowledgeCandidateStorageGeneration',
   ]);
   assert.equal(
     storageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
@@ -184,11 +192,27 @@ assert.equal(utf8ByteLength('中'), 3);
     storageMod.clearPendingKnowledgeCandidateStorage,
     clearPendingKnowledgeCandidateStorage,
   );
+  assert.equal(
+    storageMod.getPendingKnowledgeCandidateStorageGeneration,
+    getPendingKnowledgeCandidateStorageGeneration,
+  );
+  assert.equal(
+    stateMod.compareProjectKnowledgeCandidatesDesc,
+    compareProjectKnowledgeCandidatesDesc,
+  );
   assert.equal(stateMod.reconcileKnowledgeCandidatePage1, reconcileKnowledgeCandidatePage1);
   assert.equal(stateMod.reconcileKnowledgeCandidateLoadMore, reconcileKnowledgeCandidateLoadMore);
   assert.equal(
+    stateMod.reconcileKnowledgeCandidateWalkedPage,
+    reconcileKnowledgeCandidateWalkedPage,
+  );
+  assert.equal(
     stateMod.applyAuthoritativeKnowledgeCandidate,
     applyAuthoritativeKnowledgeCandidate,
+  );
+  assert.equal(
+    stateMod.applyAuthoritativeKnowledgeCandidateToListState,
+    applyAuthoritativeKnowledgeCandidateToListState,
   );
   assert.equal(stateMod.candidateScopeKey, candidateScopeKey);
   assert.equal(stateMod.shouldPreserveDirtyStaleDraft, shouldPreserveDirtyStaleDraft);
@@ -973,6 +997,302 @@ assert.equal(utf8ByteLength('中'), 3);
   assert.deepEqual(loadPendingKnowledgeCandidateActionsForProject(lockedStorage, 'usr_q', 'prj_1'), {});
 }
 
+// 8b. P1-2: Storage clear generation tracking & delayed uncertain settlement non-resurrection
+{
+  const storageA = createMemoryStorage();
+  const storageB = createMemoryStorage();
+  const privateApprove = {
+    kind: 'approve',
+    payload: { title: 'Private secret title', body: 'Private secret body text.' },
+    uncertain: true,
+  };
+  const nextSessionApprove = {
+    kind: 'approve',
+    payload: { title: 'New session title', body: 'New session body text.' },
+    uncertain: true,
+  };
+  const rejectAction = { kind: 'reject', uncertain: true };
+
+  // Untouched & defensive null/non-object checks
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageA, 'usr_a'), 0);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(null, 'usr_a'), 0);
+  assert.doesNotThrow(() => clearPendingKnowledgeCandidateStorage(null, 'usr_a'));
+
+  // Per-user clear increments ONLY that user on that storage instance
+  clearPendingKnowledgeCandidateStorage(storageA, ' usr_a ');
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageA, 'usr_a'), 1);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageA, 'usr_b'), 0);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageB, 'usr_a'), 0);
+
+  // Global clear increments EVERY user on that storage instance additively
+  clearPendingKnowledgeCandidateStorage(storageA);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageA, 'usr_a'), 2);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageA, 'usr_b'), 1);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageA, ''), 1);
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(storageB, 'usr_a'), 0);
+
+  // Generation increments even if storage.removeItem throws SecurityError
+  const throwingStorage = createMemoryStorage({ throwOnRemove: true });
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(throwingStorage, 'usr_t'), 0);
+  clearPendingKnowledgeCandidateStorage(throwingStorage, 'usr_t');
+  assert.equal(getPendingKnowledgeCandidateStorageGeneration(throwingStorage, 'usr_t'), 1);
+
+  // hasPendingKnowledgeCandidateAction scoping
+  const storage = createMemoryStorage();
+  assert.equal(hasPendingKnowledgeCandidateAction(storage, 'usr_a', 'prj_1', 'dlv_1'), false);
+  assert.equal(hasPendingKnowledgeCandidateAction(storage, '', 'prj_1', 'dlv_1'), false);
+  upsertPendingKnowledgeCandidateAction(storage, 'usr_a', 'prj_1', 'dlv_1', privateApprove, 1000);
+  assert.equal(hasPendingKnowledgeCandidateAction(storage, 'usr_a', 'prj_1', 'dlv_1'), true);
+  assert.equal(hasPendingKnowledgeCandidateAction(storage, 'usr_a', 'prj_2', 'dlv_1'), false);
+  assert.equal(hasPendingKnowledgeCandidateAction(storage, 'usr_b', 'prj_1', 'dlv_1'), false);
+
+  // (a) Logout while approve is in-flight: delayed uncertain error MUST NEVER resurrect private title/body
+  {
+    const logoutStorage = createMemoryStorage();
+    const genBeforeLogout = getPendingKnowledgeCandidateStorageGeneration(logoutStorage, 'usr_a');
+    upsertPendingKnowledgeCandidateAction(
+      logoutStorage,
+      'usr_a',
+      'prj_1',
+      'dlv_secret',
+      privateApprove,
+      1000,
+    );
+    assert.equal(
+      hasPendingKnowledgeCandidateAction(logoutStorage, 'usr_a', 'prj_1', 'dlv_secret'),
+      true,
+    );
+
+    // App.tsx onLogout clears usr_a storage
+    clearPendingKnowledgeCandidateStorage(logoutStorage, 'usr_a');
+    assert.equal(
+      logoutStorage.getItem(PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX + 'usr_a'),
+      null,
+    );
+
+    // Delayed 503/network error tries to reconcile (both with allowCreateIfMissing false and true)
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        logoutStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_secret',
+        privateApprove,
+        genBeforeLogout,
+        { allowCreateIfMissing: false, nowMs: 2000 },
+      ),
+      false,
+    );
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        logoutStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_secret',
+        privateApprove,
+        genBeforeLogout,
+        { allowCreateIfMissing: true, nowMs: 2000 },
+      ),
+      false,
+    );
+    assert.equal(
+      logoutStorage.getItem(PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX + 'usr_a'),
+      null,
+      'delayed uncertain error after logout must NEVER resurrect cleared private draft in sessionStorage',
+    );
+  }
+
+  // (b) Account switch (usr_a -> usr_b) via global or per-user clear: delayed uncertain error never resurrects
+  {
+    const switchStorage = createMemoryStorage();
+    const genA = getPendingKnowledgeCandidateStorageGeneration(switchStorage, 'usr_a');
+    upsertPendingKnowledgeCandidateAction(
+      switchStorage,
+      'usr_a',
+      'prj_1',
+      'dlv_1',
+      privateApprove,
+      1000,
+    );
+    clearPendingKnowledgeCandidateStorage(switchStorage);
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        switchStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_1',
+        privateApprove,
+        genA,
+      ),
+      false,
+    );
+    assert.deepEqual(loadPendingKnowledgeCandidateStorage(switchStorage, 'usr_a'), []);
+  }
+
+  // (c) External sessionStorage.clear() or explicit user dismissal while in-flight: must NOT resurrect
+  {
+    const extStorage = createMemoryStorage();
+    const gen = getPendingKnowledgeCandidateStorageGeneration(extStorage, 'usr_a');
+    upsertPendingKnowledgeCandidateAction(extStorage, 'usr_a', 'prj_1', 'dlv_1', privateApprove, 1000);
+    // Explicit dismissal
+    removePendingKnowledgeCandidateAction(extStorage, 'usr_a', 'prj_1', 'dlv_1');
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        extStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_1',
+        privateApprove,
+        gen,
+        { allowCreateIfMissing: false, nowMs: 2000 },
+      ),
+      false,
+    );
+    assert.equal(hasPendingKnowledgeCandidateAction(extStorage, 'usr_a', 'prj_1', 'dlv_1'), false);
+
+    // External storage.clear()
+    upsertPendingKnowledgeCandidateAction(extStorage, 'usr_a', 'prj_1', 'dlv_2', privateApprove, 1000);
+    extStorage.clear();
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        extStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_2',
+        privateApprove,
+        gen,
+        { allowCreateIfMissing: false, nowMs: 2000 },
+      ),
+      false,
+    );
+    assert.equal(hasPendingKnowledgeCandidateAction(extStorage, 'usr_a', 'prj_1', 'dlv_2'), false);
+  }
+
+  // (d) Same-account Work->Chat->Work navigation or project switch preserves valid retry
+  {
+    const navStorage = createMemoryStorage();
+    const gen = getPendingKnowledgeCandidateStorageGeneration(navStorage, 'usr_a');
+    upsertPendingKnowledgeCandidateAction(navStorage, 'usr_a', 'prj_1', 'dlv_nav', privateApprove, 1000);
+    // User navigates to Chat or switches to prj_2 (mounted=false or scope changed, so allowCreateIfMissing=false)
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        navStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_nav',
+        privateApprove,
+        gen,
+        { allowCreateIfMissing: false, nowMs: 2500 },
+      ),
+      true,
+    );
+    const restored = loadPendingKnowledgeCandidateActionsForProject(navStorage, 'usr_a', 'prj_1');
+    assert.deepEqual(restored.dlv_nav, {
+      kind: 'approve',
+      payload: { title: 'Private secret title', body: 'Private secret body text.' },
+      uncertain: true,
+    });
+  }
+
+  // (e) Pre-dispatch quota failure recovered while still mounted on same scope (allowCreateIfMissing: true)
+  {
+    const recoverStorage = createMemoryStorage();
+    const gen = getPendingKnowledgeCandidateStorageGeneration(recoverStorage, 'usr_a');
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        recoverStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_quota',
+        rejectAction,
+        gen,
+        { allowCreateIfMissing: true, nowMs: 3000 },
+      ),
+      true,
+    );
+    assert.equal(
+      hasPendingKnowledgeCandidateAction(recoverStorage, 'usr_a', 'prj_1', 'dlv_quota'),
+      true,
+    );
+    // Invalid approve payload rejected
+    assert.equal(
+      reconcileUncertainPendingKnowledgeCandidateAction(
+        recoverStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_bad',
+        { kind: 'approve', payload: { title: '   ', body: 'ok' }, uncertain: true },
+        gen,
+        { allowCreateIfMissing: true, nowMs: 3000 },
+      ),
+      false,
+    );
+  }
+
+  // (f) removePendingKnowledgeCandidateActionIfCurrent does NOT clobber post-logout re-login retry
+  {
+    const reloginStorage = createMemoryStorage();
+    const preLogoutGen = getPendingKnowledgeCandidateStorageGeneration(reloginStorage, 'usr_a');
+    upsertPendingKnowledgeCandidateAction(
+      reloginStorage,
+      'usr_a',
+      'prj_1',
+      'dlv_same',
+      privateApprove,
+      1000,
+    );
+
+    // User logs out and logs back in as the SAME account, then starts a new retry for dlv_same
+    clearPendingKnowledgeCandidateStorage(reloginStorage, 'usr_a');
+    const postReloginGen = getPendingKnowledgeCandidateStorageGeneration(reloginStorage, 'usr_a');
+    assert.notEqual(postReloginGen, preLogoutGen);
+    upsertPendingKnowledgeCandidateAction(
+      reloginStorage,
+      'usr_a',
+      'prj_1',
+      'dlv_same',
+      nextSessionApprove,
+      2000,
+    );
+
+    // Pre-logout mutation finally resolves (success or definitive 4xx): MUST NOT delete new retry!
+    assert.equal(
+      removePendingKnowledgeCandidateActionIfCurrent(
+        reloginStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_same',
+        preLogoutGen,
+      ),
+      false,
+    );
+    assert.deepEqual(
+      loadPendingKnowledgeCandidateActionsForProject(reloginStorage, 'usr_a', 'prj_1').dlv_same,
+      {
+        kind: 'approve',
+        payload: { title: 'New session title', body: 'New session body text.' },
+        uncertain: true,
+      },
+    );
+
+    // Current-generation settlement DOES remove it cleanly
+    assert.equal(
+      removePendingKnowledgeCandidateActionIfCurrent(
+        reloginStorage,
+        'usr_a',
+        'prj_1',
+        'dlv_same',
+        postReloginGen,
+      ),
+      true,
+    );
+    assert.equal(
+      hasPendingKnowledgeCandidateAction(reloginStorage, 'usr_a', 'prj_1', 'dlv_same'),
+      false,
+    );
+  }
+}
+
 // 9. Mock fetch contract tests for all 3 API endpoints
 const originalFetch = globalThis.fetch;
 try {
@@ -1289,6 +1609,7 @@ try {
     '{}',
     JSON.stringify({ candidates: null, nextBeforeId: '' }),
     JSON.stringify({ candidates: [], nextBeforeId: 123 }),
+    JSON.stringify({ candidates: [], nextBeforeId: 'dlv_phantom_cursor' }),
     JSON.stringify({ candidates: [{ ...validBaseWire, current: 1 }], nextBeforeId: '' }),
     JSON.stringify({ candidates: [{ ...validBaseWire, acceptedAt: 0 }], nextBeforeId: '' }),
     JSON.stringify({
@@ -1410,6 +1731,17 @@ try {
   assert.throws(
     () => parseProjectKnowledgeCandidateListResponse([]),
     (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateListResponse({ candidates: [], nextBeforeId: 'dlv_cursor' }),
+    (err) =>
+      err instanceof ProjectWorkApiError &&
+      err.status === 502 &&
+      err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.deepEqual(
+    parseProjectKnowledgeCandidateListResponse({ candidates: [], nextBeforeId: '   ' }),
+    { candidates: [], nextBeforeId: '' },
   );
   assert.throws(
     () => parseProjectKnowledgeCandidateMutationResponse({}, 'dlv_edge', 'approved'),
@@ -1779,6 +2111,396 @@ try {
     const prepended = applyAuthoritativeKnowledgeCandidate(loaded100, unseen);
     assert.equal(prepended.length, 101);
     assert.equal(prepended[0].deliveryId, 'dlv_105');
+  }
+
+  // P1-5: Non-overlapping >=50 insertions (60 new items on 100-item list -> 160 total) in BOTH arrival orders
+  {
+    const initial = { candidates: makeRangeDesc(100, 51), nextBeforeId: 'dlv_51' };
+    const oldPage2 = { candidates: makeRangeDesc(50, 1), nextBeforeId: '' };
+    const freshPage1 = { candidates: makeRangeDesc(160, 111), nextBeforeId: 'dlv_111' };
+    const serverPagesByCursor = new Map([
+      ['dlv_111', { candidates: makeRangeDesc(110, 61), nextBeforeId: 'dlv_61' }],
+      ['dlv_61', { candidates: makeRangeDesc(60, 11), nextBeforeId: 'dlv_11' }],
+      ['dlv_11', { candidates: makeRangeDesc(10, 1), nextBeforeId: '' }],
+    ]);
+
+    const loadAllRemaining = (startState) => {
+      let cur = startState;
+      let hops = 0;
+      while (cur.nextBeforeId) {
+        hops += 1;
+        assert.ok(hops <= 10, 'pagination loop must terminate cleanly');
+        const cursor = cur.nextBeforeId;
+        const page = serverPagesByCursor.get(cursor);
+        assert.ok(page, `unexpected cursor requested: ${cursor}`);
+        cur = reconcileKnowledgeCandidateLoadMore(cur, page, cursor);
+      }
+      return cur;
+    };
+
+    const assertExact160Desc = (state, label) => {
+      assert.equal(state.candidates.length, 160, `${label}: expected all 160 items`);
+      assert.equal(state.nextBeforeId, '', `${label}: expected terminal empty cursor`);
+      assert.equal(
+        'detachedDeliveryIds' in state,
+        false,
+        `${label}: detachedDeliveryIds must be omitted once all detached items re-integrate`,
+      );
+      const ids = state.candidates.map((c) => c.deliveryId);
+      assert.equal(new Set(ids).size, 160, `${label}: expected 0 duplicates`);
+      for (let i = 0; i < 160; i += 1) {
+        assert.equal(ids[i], `dlv_${160 - i}`, `${label}: mismatch at index ${i}`);
+      }
+    };
+
+    // Order A: old Load More finishes first, then non-overlapping Page 1 refresh finishes
+    const afterOldLoadMore = reconcileKnowledgeCandidateLoadMore(initial, oldPage2, 'dlv_51');
+    assert.equal(afterOldLoadMore.candidates.length, 100);
+    assert.equal(afterOldLoadMore.nextBeforeId, '');
+
+    const afterOrderARefresh = reconcileKnowledgeCandidatePage1(afterOldLoadMore, freshPage1, {
+      preservePagination: true,
+      preservedDeliveryIds: new Set(['dlv_80', 'dlv_15']),
+    });
+    assert.equal(afterOrderARefresh.nextBeforeId, 'dlv_111');
+    assert.deepEqual(afterOrderARefresh.detachedDeliveryIds, ['dlv_80', 'dlv_15']);
+    assert.equal(afterOrderARefresh.candidates.length, 52);
+    assert.equal(afterOrderARefresh.candidates[50].deliveryId, 'dlv_80');
+    assert.equal(afterOrderARefresh.candidates[51].deliveryId, 'dlv_15');
+    assertExact160Desc(loadAllRemaining(afterOrderARefresh), 'Order A');
+
+    // Order B: non-overlapping Page 1 refresh finishes first, then delayed old-cursor Load More arrives
+    const afterOrderBRefresh = reconcileKnowledgeCandidatePage1(initial, freshPage1, {
+      preservePagination: true,
+      preservedDeliveryIds: new Set(['dlv_80']),
+    });
+    assert.equal(afterOrderBRefresh.nextBeforeId, 'dlv_111');
+    assert.deepEqual(afterOrderBRefresh.detachedDeliveryIds, ['dlv_80']);
+
+    // Delayed old-cursor Load More ('dlv_51') MUST be ignored cleanly (no skipped gap, no cursor overwrite!)
+    const afterStaleLoadMore = reconcileKnowledgeCandidateLoadMore(
+      afterOrderBRefresh,
+      oldPage2,
+      'dlv_51',
+    );
+    assert.equal(
+      afterStaleLoadMore,
+      afterOrderBRefresh,
+      'delayed Load More for superseded cursor dlv_51 must return prev state unchanged',
+    );
+    assert.equal(
+      reconcileKnowledgeCandidateLoadMore(afterOrderBRefresh, oldPage2, '   '),
+      afterOrderBRefresh,
+      'blank requestedCursor must be ignored',
+    );
+    assert.equal(
+      reconcileKnowledgeCandidateLoadMore(
+        afterOrderBRefresh,
+        { candidates: [], nextBeforeId: 'dlv_phantom' },
+        'dlv_111',
+      ),
+      afterOrderBRefresh,
+      'defensive empty page with non-empty cursor must be ignored in load-more',
+    );
+    assertExact160Desc(loadAllRemaining(afterStaleLoadMore), 'Order B');
+
+    // Detached item MUST NEVER falsely bridge overlap on a subsequent non-overlapping Page 1 refresh
+    const syntheticOverlapWithDetachedOnly = reconcileKnowledgeCandidatePage1(
+      {
+        candidates: [...makeRangeDesc(160, 111), makeCandidate(80)],
+        nextBeforeId: 'dlv_111',
+        detachedDeliveryIds: ['dlv_80'],
+      },
+      {
+        candidates: [makeCandidate(220), makeCandidate(80)],
+        nextBeforeId: 'dlv_80',
+      },
+      { preservePagination: true, preservedDeliveryIds: new Set(['dlv_80']) },
+    );
+    assert.deepEqual(
+      syntheticOverlapWithDetachedOnly.candidates.map((c) => c.deliveryId),
+      ['dlv_220', 'dlv_80'],
+    );
+    assert.equal(syntheticOverlapWithDetachedOnly.nextBeforeId, 'dlv_80');
+    assert.equal('detachedDeliveryIds' in syntheticOverlapWithDetachedOnly, false);
+  }
+
+  // P2-6(a): reconcileKnowledgeCandidateWalkedPage advances cursor without drift, never rewinds '', handles shifted & disconnected cursors
+  {
+    // 1. Walked page starts at prev.nextBeforeId -> delegates to load-more, advances cursor & re-integrates detached
+    const stateWithDetached = {
+      candidates: [...makeRangeDesc(100, 51), makeCandidate(20)],
+      nextBeforeId: 'dlv_51',
+      detachedDeliveryIds: ['dlv_20'],
+    };
+    const walkedDirect = reconcileKnowledgeCandidateWalkedPage(
+      stateWithDetached,
+      {
+        candidates: [
+          ...makeRangeDesc(50, 21),
+          makeCandidate(20, { state: 'approved', entryId: 'pkn_20', decidedAt: 1735699500 }),
+          ...makeRangeDesc(19, 1),
+        ],
+        nextBeforeId: '',
+      },
+      'dlv_51',
+    );
+    assert.equal(walkedDirect.candidates.length, 100);
+    assert.equal(walkedDirect.nextBeforeId, '');
+    assert.equal('detachedDeliveryIds' in walkedDirect, false);
+    assert.equal(walkedDirect.candidates[80].deliveryId, 'dlv_20');
+    assert.equal(walkedDirect.candidates[80].state, 'approved');
+    assert.equal(walkedDirect.candidates[80].entryId, 'pkn_20');
+
+    // 2. prev.nextBeforeId === '' (all pages already loaded): updates matched items in place & NEVER rewinds ''
+    const allLoaded = { candidates: makeRangeDesc(100, 1), nextBeforeId: '' };
+    const walkedWhenComplete = reconcileKnowledgeCandidateWalkedPage(
+      allLoaded,
+      {
+        candidates: [
+          makeCandidate(50, { current: false }),
+          ...makeRangeDesc(49, 11),
+        ],
+        nextBeforeId: 'dlv_11',
+      },
+      'dlv_51',
+    );
+    assert.equal(walkedWhenComplete.nextBeforeId, '', 'walk must NEVER rewind empty terminal cursor');
+    assert.equal(walkedWhenComplete.candidates.length, 100);
+    assert.equal(walkedWhenComplete.candidates[50].deliveryId, 'dlv_50');
+    assert.equal(walkedWhenComplete.candidates[50].current, false);
+
+    // 3. Shifted page crossing prev.nextBeforeId (5 new items shifted page 1 cursor to dlv_56 while prev tail is dlv_51)
+    const shiftedPrev = {
+      candidates: [...makeRangeDesc(105, 51), makeCandidate(25)],
+      nextBeforeId: 'dlv_51',
+      detachedDeliveryIds: ['dlv_25'],
+    };
+    const walkedCrossingTail = reconcileKnowledgeCandidateWalkedPage(
+      shiftedPrev,
+      {
+        candidates: [
+          ...makeRangeDesc(55, 52),
+          makeCandidate(51, { state: 'rejected', decidedAt: 1735699600 }),
+          ...makeRangeDesc(50, 26),
+          makeCandidate(25, { state: 'approved', entryId: 'pkn_25', decidedAt: 1735699700 }),
+          ...makeRangeDesc(24, 6),
+        ],
+        nextBeforeId: 'dlv_6',
+      },
+      'dlv_56',
+    );
+    assert.equal(walkedCrossingTail.candidates.length, 100);
+    assert.equal(walkedCrossingTail.nextBeforeId, 'dlv_6');
+    assert.equal('detachedDeliveryIds' in walkedCrossingTail, false);
+    assert.equal(walkedCrossingTail.candidates[0].deliveryId, 'dlv_105');
+    assert.equal(walkedCrossingTail.candidates[54].deliveryId, 'dlv_51');
+    assert.equal(walkedCrossingTail.candidates[54].state, 'rejected');
+    assert.equal(walkedCrossingTail.candidates[80].deliveryId, 'dlv_25');
+    assert.equal(walkedCrossingTail.candidates[80].state, 'approved');
+    assert.equal(walkedCrossingTail.candidates[99].deliveryId, 'dlv_6');
+
+    // 4. Intermediate walked page BEFORE prev.nextBeforeId (does not contain prev.nextBeforeId): refreshes in place, keeps prev.nextBeforeId
+    const twoPagesLoaded = { candidates: makeRangeDesc(155, 51), nextBeforeId: 'dlv_51' };
+    const walkedIntermediate = reconcileKnowledgeCandidateWalkedPage(
+      twoPagesLoaded,
+      {
+        candidates: [
+          makeCandidate(105, { current: false }),
+          ...makeRangeDesc(104, 56),
+        ],
+        nextBeforeId: 'dlv_56',
+      },
+      'dlv_106',
+    );
+    assert.equal(walkedIntermediate.nextBeforeId, 'dlv_51', 'must keep deeper cursor dlv_51');
+    assert.equal(walkedIntermediate.candidates.length, 105);
+    assert.equal(walkedIntermediate.candidates[50].deliveryId, 'dlv_105');
+    assert.equal(walkedIntermediate.candidates[50].current, false);
+
+    // 5. Disconnected / blank cursor returns prev unchanged
+    assert.equal(
+      reconcileKnowledgeCandidateWalkedPage(
+        twoPagesLoaded,
+        { candidates: makeRangeDesc(40, 1), nextBeforeId: '' },
+        'dlv_not_in_contiguous',
+      ),
+      twoPagesLoaded,
+    );
+    assert.equal(
+      reconcileKnowledgeCandidateWalkedPage(
+        twoPagesLoaded,
+        { candidates: makeRangeDesc(40, 1), nextBeforeId: '' },
+        '   ',
+      ),
+      twoPagesLoaded,
+    );
+  }
+
+  // P2-6(b): compareProjectKnowledgeCandidatesDesc & multi-page detached canonical ordering and seamless re-integration
+  {
+    assert.ok(
+      compareProjectKnowledgeCandidatesDesc(
+        { acceptedAt: 200, deliveryId: 'dlv_a' },
+        { acceptedAt: 100, deliveryId: 'dlv_z' },
+      ) < 0,
+    );
+    assert.ok(
+      compareProjectKnowledgeCandidatesDesc(
+        { acceptedAt: 100, deliveryId: 'dlv_z' },
+        { acceptedAt: 100, deliveryId: 'dlv_a' },
+      ) < 0,
+      'tie-break on acceptedAt must sort deliveryId DESC',
+    );
+    assert.equal(
+      compareProjectKnowledgeCandidatesDesc(
+        { acceptedAt: 100, deliveryId: 'dlv_a' },
+        { acceptedAt: 100, deliveryId: 'dlv_a' },
+      ),
+      0,
+    );
+
+    // Start with 100 loaded items and preserve 3 items across 3 future pages (dlv_80, dlv_40, dlv_5)
+    const loadedOld = { candidates: makeRangeDesc(100, 1), nextBeforeId: '' };
+    const afterJump = reconcileKnowledgeCandidatePage1(
+      loadedOld,
+      { candidates: makeRangeDesc(160, 111), nextBeforeId: 'dlv_111' },
+      { preservePagination: true, preservedDeliveryIds: new Set(['dlv_5', 'dlv_80', 'dlv_40']) },
+    );
+    assert.deepEqual(afterJump.detachedDeliveryIds, ['dlv_80', 'dlv_40', 'dlv_5']);
+    assert.deepEqual(
+      afterJump.candidates.slice(50).map((c) => c.deliveryId),
+      ['dlv_80', 'dlv_40', 'dlv_5'],
+    );
+
+    // Load page 2 (dlv_110..dlv_61): dlv_80 re-integrates at index 80 with fresh server state; dlv_40 & dlv_5 stay trailing
+    const afterPage2 = reconcileKnowledgeCandidateLoadMore(
+      afterJump,
+      {
+        candidates: [
+          ...makeRangeDesc(110, 81),
+          makeCandidate(80, { state: 'rejected', decidedAt: 1735699800 }),
+          ...makeRangeDesc(79, 61),
+        ],
+        nextBeforeId: 'dlv_61',
+      },
+      'dlv_111',
+    );
+    assert.equal(afterPage2.candidates.length, 102);
+    assert.equal(afterPage2.candidates[80].deliveryId, 'dlv_80');
+    assert.equal(afterPage2.candidates[80].state, 'rejected');
+    assert.deepEqual(afterPage2.detachedDeliveryIds, ['dlv_40', 'dlv_5']);
+    assert.deepEqual(
+      afterPage2.candidates.slice(100).map((c) => c.deliveryId),
+      ['dlv_40', 'dlv_5'],
+    );
+    assert.equal(new Set(afterPage2.candidates.map((c) => c.deliveryId)).size, 102);
+
+    // Load page 3 (dlv_60..dlv_11): dlv_40 re-integrates; dlv_5 stays trailing
+    const afterPage3 = reconcileKnowledgeCandidateLoadMore(
+      afterPage2,
+      { candidates: makeRangeDesc(60, 11), nextBeforeId: 'dlv_11' },
+      'dlv_61',
+    );
+    assert.equal(afterPage3.candidates.length, 151);
+    assert.equal(afterPage3.candidates[120].deliveryId, 'dlv_40');
+    assert.deepEqual(afterPage3.detachedDeliveryIds, ['dlv_5']);
+    assert.equal(afterPage3.candidates[150].deliveryId, 'dlv_5');
+
+    // Load page 4 (dlv_10..dlv_1): dlv_5 re-integrates, detachedDeliveryIds omitted
+    const afterPage4 = reconcileKnowledgeCandidateLoadMore(
+      afterPage3,
+      { candidates: makeRangeDesc(10, 1), nextBeforeId: '' },
+      'dlv_11',
+    );
+    assert.equal(afterPage4.candidates.length, 160);
+    assert.equal('detachedDeliveryIds' in afterPage4, false);
+    assert.equal(afterPage4.candidates[155].deliveryId, 'dlv_5');
+    assert.equal(new Set(afterPage4.candidates.map((c) => c.deliveryId)).size, 160);
+  }
+
+  // P2-6(c): canonical insertion (never blindly prepend older items to index 0) & manual refresh preserving in-flight rows
+  {
+    const page1Only = makeRangeDesc(100, 51);
+    const olderAbsent = makeCandidate(12, {
+      state: 'approved',
+      entryId: 'pkn_12',
+      decidedAt: 1735699900,
+    });
+    const insertedOlder = replaceKnowledgeCandidateByDeliveryId(page1Only, olderAbsent);
+    assert.equal(insertedOlder.length, 51);
+    assert.equal(insertedOlder[0].deliveryId, 'dlv_100', 'older absent item must NEVER be prepended to index 0');
+    assert.equal(insertedOlder[50].deliveryId, 'dlv_12');
+
+    const middleAbsent = makeCandidate(75, { state: 'rejected', decidedAt: 1735699901 });
+    const without75 = page1Only.filter((c) => c.deliveryId !== 'dlv_75');
+    const insertedMiddle = replaceKnowledgeCandidateByDeliveryId(without75, middleAbsent);
+    assert.equal(insertedMiddle[24].deliveryId, 'dlv_76');
+    assert.equal(insertedMiddle[25].deliveryId, 'dlv_75');
+    assert.equal(insertedMiddle[26].deliveryId, 'dlv_74');
+
+    // applyAuthoritativeKnowledgeCandidateToListState: absent older item with non-empty nextBeforeId becomes detached
+    const listPage1 = { candidates: makeRangeDesc(100, 51), nextBeforeId: 'dlv_51' };
+    const afterOlderAuth = applyAuthoritativeKnowledgeCandidateToListState(listPage1, olderAbsent);
+    assert.equal(afterOlderAuth.candidates.length, 51);
+    assert.equal(afterOlderAuth.candidates[0].deliveryId, 'dlv_100');
+    assert.equal(afterOlderAuth.candidates[50].deliveryId, 'dlv_12');
+    assert.deepEqual(afterOlderAuth.detachedDeliveryIds, ['dlv_12']);
+    // Re-integrates cleanly when page 2 loads
+    const reintegratedOlder = reconcileKnowledgeCandidateLoadMore(
+      afterOlderAuth,
+      {
+        candidates: [
+          ...makeRangeDesc(50, 13),
+          olderAbsent,
+          ...makeRangeDesc(11, 1),
+        ],
+        nextBeforeId: '',
+      },
+      'dlv_51',
+    );
+    assert.equal(reintegratedOlder.candidates.length, 100);
+    assert.equal('detachedDeliveryIds' in reintegratedOlder, false);
+    assert.equal(reintegratedOlder.candidates[88].deliveryId, 'dlv_12');
+    assert.equal(reintegratedOlder.candidates[88].entryId, 'pkn_12');
+
+    // Manual refresh (preservePagination: false) preserves in-flight page-2 row as detached, updates it in place, and re-integrates on Load More
+    const loaded2Pages = { candidates: makeRangeDesc(100, 1), nextBeforeId: '' };
+    const afterManualRefresh = reconcileKnowledgeCandidatePage1(
+      loaded2Pages,
+      { candidates: makeRangeDesc(100, 51), nextBeforeId: 'dlv_51' },
+      { preservePagination: false, preservedDeliveryIds: new Set(['dlv_12']) },
+    );
+    assert.equal(afterManualRefresh.candidates.length, 51);
+    assert.equal(afterManualRefresh.candidates[0].deliveryId, 'dlv_100');
+    assert.equal(afterManualRefresh.candidates[49].deliveryId, 'dlv_51');
+    assert.equal(afterManualRefresh.candidates[50].deliveryId, 'dlv_12');
+    assert.equal(afterManualRefresh.nextBeforeId, 'dlv_51');
+    assert.deepEqual(afterManualRefresh.detachedDeliveryIds, ['dlv_12']);
+
+    // In-flight mutation settles with authoritative approved state -> updates detached row in place
+    const afterInFlightSettles = applyAuthoritativeKnowledgeCandidateToListState(
+      afterManualRefresh,
+      olderAbsent,
+    );
+    assert.equal(afterInFlightSettles.candidates.length, 51);
+    assert.equal(afterInFlightSettles.candidates[50].deliveryId, 'dlv_12');
+    assert.equal(afterInFlightSettles.candidates[50].state, 'approved');
+    assert.deepEqual(afterInFlightSettles.detachedDeliveryIds, ['dlv_12']);
+
+    // Subsequent Load More re-integrates it cleanly in exact position with 0 duplicates
+    const afterReloadPage2 = reconcileKnowledgeCandidateLoadMore(
+      afterInFlightSettles,
+      {
+        candidates: [...makeRangeDesc(50, 13), olderAbsent, ...makeRangeDesc(11, 1)],
+        nextBeforeId: '',
+      },
+      'dlv_51',
+    );
+    assert.equal(afterReloadPage2.candidates.length, 100);
+    assert.equal('detachedDeliveryIds' in afterReloadPage2, false);
+    assert.equal(afterReloadPage2.candidates[88].deliveryId, 'dlv_12');
+    assert.equal(afterReloadPage2.candidates[88].state, 'approved');
   }
 
   // candidateScopeKey

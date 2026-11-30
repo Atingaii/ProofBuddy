@@ -4,7 +4,7 @@ import type { Language } from '../../lib/types';
 import type { Project, Requirement } from '../../lib/projectWork';
 import type { ProjectWorkText } from '../../lib/projectWorkI18n';
 import {
-  applyAuthoritativeKnowledgeCandidate,
+  applyAuthoritativeKnowledgeCandidateToListState,
   approveProjectKnowledgeCandidate,
   buildApproveProjectKnowledgeCandidatePayload,
   canApproveKnowledgeCandidate,
@@ -17,16 +17,20 @@ import {
   extractAuthoritativeCandidateFromConflictError,
   extractKnowledgeCandidateErrorCode,
   filterKnowledgeCandidates,
+  getPendingKnowledgeCandidateStorageGeneration,
+  hasPendingKnowledgeCandidateAction,
   isKnowledgeCandidateDraftDirty,
   isProjectKnowledgeCandidatesUnsupportedError,
   listProjectKnowledgeCandidates,
   loadPendingKnowledgeCandidateActionsForProject,
-  mergeKnowledgeCandidatesByDeliveryId,
   pruneDraftOnCandidateTransition,
   reconcileKnowledgeCandidateLoadMore,
   reconcileKnowledgeCandidatePage1,
+  reconcileKnowledgeCandidateWalkedPage,
+  reconcileUncertainPendingKnowledgeCandidateAction,
   rejectProjectKnowledgeCandidate,
   removePendingKnowledgeCandidateAction,
+  removePendingKnowledgeCandidateActionIfCurrent,
   reseedPristineKnowledgeCandidateDraft,
   updateKnowledgeCandidateDraft,
   upsertPendingKnowledgeCandidateAction,
@@ -116,6 +120,15 @@ function isConflictErrorCode(code: string | undefined): boolean {
   return code === 'KNOWLEDGE_CANDIDATE_STALE' || code === 'KNOWLEDGE_CANDIDATE_DECIDED';
 }
 
+function getSessionStorageSafe(): Storage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
 export function ProjectKnowledgeCandidatesPanel({
   userId,
   project,
@@ -157,6 +170,8 @@ export function ProjectKnowledgeCandidatesPanel({
   const resetGenRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const loadMoreReqGenRef = useRef(0);
+  const activeLoadMoreCursorRef = useRef<string | null>(null);
+  const walkAbortRef = useRef<AbortController | null>(null);
   const inFlightMutationsRef = useRef<Set<string>>(new Set());
   const prevScopeKeyRef = useRef('');
   const autoOpenedForProjectRef = useRef(false);
@@ -215,6 +230,8 @@ export function ProjectKnowledgeCandidatesPanel({
   draftsRef.current = draftsByDeliveryId;
   const openEditorsRef = useRef(openEditorsByDeliveryId);
   openEditorsRef.current = openEditorsByDeliveryId;
+  const submittingRef = useRef(submittingByDeliveryId);
+  submittingRef.current = submittingByDeliveryId;
   const pendingActionsRef = useRef(pendingActionByDeliveryId);
   pendingActionsRef.current = pendingActionByDeliveryId;
   const decidedLocksRef = useRef(decidedLockByDeliveryId);
@@ -227,6 +244,9 @@ export function ProjectKnowledgeCandidatesPanel({
       mountedRef.current = false;
       listAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
+      walkAbortRef.current?.abort();
+      walkAbortRef.current = null;
+      activeLoadMoreCursorRef.current = null;
       for (const timer of copiedShaTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -247,19 +267,39 @@ export function ProjectKnowledgeCandidatesPanel({
     }
   }, [selectedRequirementId]);
 
-  const collectPreservedDeliveryIds = useCallback((): Set<string> => {
+  const collectInFlightDeliveryIds = useCallback((targetScopeKey: string): Set<string> => {
     const ids = new Set<string>();
-    for (const [id, open] of Object.entries(openEditorsRef.current)) {
-      if (open) ids.add(id);
+    const prefix = `${targetScopeKey}::`;
+    for (const flightKey of inFlightMutationsRef.current) {
+      if (flightKey.startsWith(prefix)) {
+        const deliveryId = flightKey.slice(prefix.length);
+        if (deliveryId) ids.add(deliveryId);
+      }
     }
-    for (const [id, draft] of Object.entries(draftsRef.current)) {
-      if (isKnowledgeCandidateDraftDirty(draft)) ids.add(id);
-    }
-    for (const [id, action] of Object.entries(pendingActionsRef.current)) {
-      if (action?.uncertain) ids.add(id);
+    if (currentScopeKeyRef.current === targetScopeKey) {
+      for (const deliveryId of Object.keys(submittingRef.current)) {
+        if (deliveryId) ids.add(deliveryId);
+      }
     }
     return ids;
   }, []);
+
+  const collectPreservedDeliveryIds = useCallback(
+    (targetScopeKey: string): Set<string> => {
+      const ids = collectInFlightDeliveryIds(targetScopeKey);
+      for (const [id, open] of Object.entries(openEditorsRef.current)) {
+        if (open) ids.add(id);
+      }
+      for (const [id, draft] of Object.entries(draftsRef.current)) {
+        if (isKnowledgeCandidateDraftDirty(draft)) ids.add(id);
+      }
+      for (const [id, action] of Object.entries(pendingActionsRef.current)) {
+        if (action?.uncertain) ids.add(id);
+      }
+      return ids;
+    },
+    [collectInFlightDeliveryIds],
+  );
 
   const reconcileIncomingCandidateUiState = useCallback(
     (
@@ -386,10 +426,13 @@ export function ProjectKnowledgeCandidatesPanel({
     ): Promise<ProjectKnowledgeCandidateListState | null> => {
       const targetScopeKey = candidateScopeKey(targetUserId, targetProjectId);
       listAbortRef.current?.abort();
+      walkAbortRef.current?.abort();
+      walkAbortRef.current = null;
       if (!options.preservePagination) {
         resetGenRef.current += 1;
         loadMoreReqGenRef.current += 1;
         loadMoreAbortRef.current?.abort();
+        activeLoadMoreCursorRef.current = null;
         setLoadingMore(false);
       }
 
@@ -433,13 +476,28 @@ export function ProjectKnowledgeCandidatesPanel({
           setDecidedLockByDeliveryId({});
         }
 
-        const preservedDeliveryIds = collectPreservedDeliveryIds();
-        setListState((prev) =>
-          reconcileKnowledgeCandidatePage1(prev, page, {
-            preservePagination: Boolean(options.preservePagination),
-            preservedDeliveryIds,
-          }),
+        const preservedDeliveryIds = options.preservePagination
+          ? collectPreservedDeliveryIds(targetScopeKey)
+          : collectInFlightDeliveryIds(targetScopeKey);
+        const reconcileOptions = {
+          preservePagination: Boolean(options.preservePagination),
+          preservedDeliveryIds,
+        };
+        const nextPreview = reconcileKnowledgeCandidatePage1(
+          listStateRef.current,
+          page,
+          reconcileOptions,
         );
+        if (
+          activeLoadMoreCursorRef.current &&
+          nextPreview.nextBeforeId !== activeLoadMoreCursorRef.current
+        ) {
+          loadMoreReqGenRef.current += 1;
+          loadMoreAbortRef.current?.abort();
+          activeLoadMoreCursorRef.current = null;
+          setLoadingMore(false);
+        }
+        setListState((prev) => reconcileKnowledgeCandidatePage1(prev, page, reconcileOptions));
 
         reconcileIncomingCandidateUiState(targetUserId, targetProjectId, page.candidates, {
           preserveConflictError: Boolean(options.silent),
@@ -512,7 +570,7 @@ export function ProjectKnowledgeCandidatesPanel({
         }
       }
     },
-    [collectPreservedDeliveryIds, reconcileIncomingCandidateUiState],
+    [collectInFlightDeliveryIds, collectPreservedDeliveryIds, reconcileIncomingCandidateUiState],
   );
 
   // Fallback page walk ONLY for legacy 409 responses lacking authoritative `candidate` or explicit
@@ -525,6 +583,7 @@ export function ProjectKnowledgeCandidatesPanel({
       options: { silent?: boolean } = {},
     ) => {
       const targetScopeKey = candidateScopeKey(targetUserId, targetProjectId);
+      walkAbortRef.current?.abort();
       const firstPage = await loadCandidates(targetUserId, targetProjectId, {
         preservePagination: true,
         silent: options.silent,
@@ -538,13 +597,20 @@ export function ProjectKnowledgeCandidatesPanel({
 
       const listGen = listReqGenRef.current;
       const resetGen = resetGenRef.current;
+      const walkController = new AbortController();
+      walkAbortRef.current = walkController;
       let cursor = firstPage.nextBeforeId;
       let pagesWalked = 0;
-      while (cursor && pagesWalked < 10) {
-        pagesWalked += 1;
-        try {
-          const page = await listProjectKnowledgeCandidates(targetProjectId, cursor);
+      try {
+        while (cursor && pagesWalked < 10) {
+          pagesWalked += 1;
+          const page = await listProjectKnowledgeCandidates(
+            targetProjectId,
+            cursor,
+            walkController.signal,
+          );
           if (
+            walkController.signal.aborted ||
             !mountedRef.current ||
             currentScopeKeyRef.current !== targetScopeKey ||
             listReqGenRef.current !== listGen ||
@@ -552,11 +618,25 @@ export function ProjectKnowledgeCandidatesPanel({
           ) {
             return;
           }
+          const walkedCursor = cursor;
+          const nextPreview = reconcileKnowledgeCandidateWalkedPage(
+            listStateRef.current,
+            page,
+            walkedCursor,
+          );
+          if (
+            activeLoadMoreCursorRef.current &&
+            nextPreview.nextBeforeId !== activeLoadMoreCursorRef.current
+          ) {
+            loadMoreReqGenRef.current += 1;
+            loadMoreAbortRef.current?.abort();
+            activeLoadMoreCursorRef.current = null;
+            setLoadingMore(false);
+          }
+          setListState((prev) =>
+            reconcileKnowledgeCandidateWalkedPage(prev, page, walkedCursor),
+          );
           if (page.candidates.length > 0) {
-            setListState((prev) => ({
-              candidates: mergeKnowledgeCandidatesByDeliveryId(prev.candidates, page.candidates),
-              nextBeforeId: prev.nextBeforeId,
-            }));
             reconcileIncomingCandidateUiState(targetUserId, targetProjectId, page.candidates, {
               preserveConflictError: Boolean(options.silent),
             });
@@ -565,8 +645,12 @@ export function ProjectKnowledgeCandidatesPanel({
             return;
           }
           cursor = page.nextBeforeId;
-        } catch {
-          return;
+        }
+      } catch {
+        return;
+      } finally {
+        if (walkAbortRef.current === walkController) {
+          walkAbortRef.current = null;
         }
       }
     },
@@ -587,6 +671,9 @@ export function ProjectKnowledgeCandidatesPanel({
       loadMoreReqGenRef.current += 1;
       listAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
+      walkAbortRef.current?.abort();
+      walkAbortRef.current = null;
+      activeLoadMoreCursorRef.current = null;
       autoOpenedForProjectRef.current = false;
 
       for (const timer of copiedShaTimersRef.current.values()) {
@@ -738,6 +825,7 @@ export function ProjectKnowledgeCandidatesPanel({
     const controller = new AbortController();
     loadMoreAbortRef.current = controller;
     const loadMoreGen = ++loadMoreReqGenRef.current;
+    activeLoadMoreCursorRef.current = cursor;
 
     setLoadingMore(true);
     setListError(null);
@@ -753,8 +841,11 @@ export function ProjectKnowledgeCandidatesPanel({
       ) {
         return;
       }
+      if (listStateRef.current.nextBeforeId !== cursor) {
+        return;
+      }
 
-      setListState((prev) => reconcileKnowledgeCandidateLoadMore(prev, page));
+      setListState((prev) => reconcileKnowledgeCandidateLoadMore(prev, page, cursor));
       reconcileIncomingCandidateUiState(submitUserId, submitProjectId, page.candidates, {
         preserveConflictError: false,
       });
@@ -775,6 +866,12 @@ export function ProjectKnowledgeCandidatesPanel({
         raw: err,
       });
     } finally {
+      if (
+        loadMoreReqGenRef.current === loadMoreGen &&
+        activeLoadMoreCursorRef.current === cursor
+      ) {
+        activeLoadMoreCursorRef.current = null;
+      }
       if (
         !controller.signal.aborted &&
         mountedRef.current &&
@@ -922,17 +1019,33 @@ export function ProjectKnowledgeCandidatesPanel({
 
     // Persist exact captured submission before network dispatch so a mid-flight reload or
     // uncertain 5xx / 502 INVALID_CANDIDATE_RESPONSE can recover and replay idempotently.
-    if (submitUserId && typeof window !== 'undefined') {
+    // Capture the per-user clear generation BEFORE persisting so a delayed settlement after
+    // logout or account switch can NEVER resurrect cleared private draft text or clobber a
+    // newer login session's pending retry.
+    const storage = getSessionStorageSafe();
+    const submitStorageGen =
+      submitUserId && storage
+        ? getPendingKnowledgeCandidateStorageGeneration(storage, submitUserId)
+        : 0;
+    let persistedBeforeDispatch = false;
+    if (submitUserId && storage) {
       try {
         upsertPendingKnowledgeCandidateAction(
-          window.sessionStorage,
+          storage,
           submitUserId,
           submitProjectId,
           deliveryId,
           pendingAction,
         );
+        persistedBeforeDispatch = hasPendingKnowledgeCandidateAction(
+          storage,
+          submitUserId,
+          submitProjectId,
+          deliveryId,
+        );
       } catch {
         // Restricted storage must not block submission.
+        persistedBeforeDispatch = false;
       }
     }
 
@@ -942,28 +1055,33 @@ export function ProjectKnowledgeCandidatesPanel({
           ? await approveProjectKnowledgeCandidate(submitProjectId, deliveryId, mutation.payload)
           : await rejectProjectKnowledgeCandidate(submitProjectId, deliveryId);
 
-      // Always clear persisted pending action on success even if user switched projects mid-flight.
-      if (submitUserId && typeof window !== 'undefined') {
+      // Clear persisted pending action on success only if still within the same storage clear
+      // generation (even if the user switched projects mid-flight under the same account).
+      if (submitUserId && storage) {
         try {
-          removePendingKnowledgeCandidateAction(
-            window.sessionStorage,
+          removePendingKnowledgeCandidateActionIfCurrent(
+            storage,
             submitUserId,
             submitProjectId,
             deliveryId,
+            submitStorageGen,
           );
         } catch {
           // Best-effort storage cleanup.
         }
       }
 
-      if (!mountedRef.current || currentScopeKeyRef.current !== submitScopeKey) {
+      if (
+        !mountedRef.current ||
+        currentScopeKeyRef.current !== submitScopeKey ||
+        (submitUserId &&
+          storage &&
+          getPendingKnowledgeCandidateStorageGeneration(storage, submitUserId) !== submitStorageGen)
+      ) {
         return;
       }
 
-      setListState((prev) => ({
-        ...prev,
-        candidates: applyAuthoritativeKnowledgeCandidate(prev.candidates, updated),
-      }));
+      setListState((prev) => applyAuthoritativeKnowledgeCandidateToListState(prev, updated));
       setPendingActionByDeliveryId((prev) => deleteKeyFromRecord(prev, deliveryId));
       setCardErrorByDeliveryId((prev) => deleteKeyFromRecord(prev, deliveryId));
       setOpenEditorsByDeliveryId((prev) => deleteKeyFromRecord(prev, deliveryId));
@@ -984,22 +1102,30 @@ export function ProjectKnowledgeCandidatesPanel({
       const kind = classifyKnowledgeCandidateMutationError(err);
       const code = extractKnowledgeCandidateErrorCode(err);
 
-      if (submitUserId && typeof window !== 'undefined') {
+      if (submitUserId && storage) {
         try {
           if (kind === 'uncertain') {
-            upsertPendingKnowledgeCandidateAction(
-              window.sessionStorage,
+            reconcileUncertainPendingKnowledgeCandidateAction(
+              storage,
               submitUserId,
               submitProjectId,
               deliveryId,
               pendingAction,
+              submitStorageGen,
+              {
+                allowCreateIfMissing:
+                  !persistedBeforeDispatch &&
+                  mountedRef.current &&
+                  currentScopeKeyRef.current === submitScopeKey,
+              },
             );
           } else {
-            removePendingKnowledgeCandidateAction(
-              window.sessionStorage,
+            removePendingKnowledgeCandidateActionIfCurrent(
+              storage,
               submitUserId,
               submitProjectId,
               deliveryId,
+              submitStorageGen,
             );
           }
         } catch {
@@ -1007,7 +1133,13 @@ export function ProjectKnowledgeCandidatesPanel({
         }
       }
 
-      if (!mountedRef.current || currentScopeKeyRef.current !== submitScopeKey) {
+      if (
+        !mountedRef.current ||
+        currentScopeKeyRef.current !== submitScopeKey ||
+        (submitUserId &&
+          storage &&
+          getPendingKnowledgeCandidateStorageGeneration(storage, submitUserId) !== submitStorageGen)
+      ) {
         return;
       }
 
@@ -1041,10 +1173,9 @@ export function ProjectKnowledgeCandidatesPanel({
           'stale',
         );
         if (authoritative) {
-          setListState((prev) => ({
-            ...prev,
-            candidates: applyAuthoritativeKnowledgeCandidate(prev.candidates, authoritative),
-          }));
+          setListState((prev) =>
+            applyAuthoritativeKnowledgeCandidateToListState(prev, authoritative),
+          );
           if (authoritative.state !== 'pending') {
             reconcileIncomingCandidateUiState(submitUserId, submitProjectId, [authoritative], {
               preserveConflictError: true,
@@ -1088,10 +1219,9 @@ export function ProjectKnowledgeCandidatesPanel({
           'decided',
         );
         if (authoritative) {
-          setListState((prev) => ({
-            ...prev,
-            candidates: applyAuthoritativeKnowledgeCandidate(prev.candidates, authoritative),
-          }));
+          setListState((prev) =>
+            applyAuthoritativeKnowledgeCandidateToListState(prev, authoritative),
+          );
           reconcileIncomingCandidateUiState(submitUserId, submitProjectId, [authoritative], {
             preserveConflictError: true,
           });

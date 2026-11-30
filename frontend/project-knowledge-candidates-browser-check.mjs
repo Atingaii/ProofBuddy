@@ -33,6 +33,17 @@ import { chromium } from 'playwright';
 //      GET and slow Load more beforeId GET).
 //   9. Archived project read-only mode (all states + citations + pagination readable, zero mutations)
 //      and older-Hub plain-text 404 feature-unavailable vs current-Hub JSON 404 NOT_FOUND.
+//  10-15. Verifier regressions, authoritative 409 consumption, strict 200 guards (including
+//      empty-page-with-nonempty-cursor rejection), exact 50-item boundary, deep 13-page conflicts,
+//      and concurrent silent refresh + Load more.
+//  16. P1-5 concurrent non-overlapping >= 50 item silent refresh + Load more in BOTH arrival orders
+//      (real 50-item page size, 100 -> 160 items, 1440x900 & 1024x768, canonical detached placement).
+//  17. P2-6 collapsed-card in-flight Reject preservation across non-overlapping silent refresh &
+//      manual refresh, canonical placement (never index 0), & refreshCandidateAcrossPages cursor
+//      advancement (3-page walk without duplicate Page-2 refetch & final-page Load more removal).
+//  18. P1-2 same-account in-flight retry preservation (Work->Chat, project switch, reload) and
+//      delayed uncertain mutation (503 & malformed 200 {} / HTML) non-resurrection after Logout
+//      at both 1440x900 and 1024x768.
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -312,9 +323,62 @@ async function safeFulfill(route, response) {
   }
 }
 
+async function getRenderedCandidateIds(page) {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) =>
+      (el.getAttribute('data-testid') || '').replace(/^work-kc-card-/, ''),
+    ),
+  );
+}
+
+async function ensureWorkSidebarOpen(page) {
+  const surfaceChat = page.getByTestId('work-surface-chat');
+  if (!(await surfaceChat.isVisible())) {
+    await page.getByTestId('work-desktop-sidebar-toggle').click();
+    await surfaceChat.waitFor({ state: 'visible' });
+  }
+}
+
+async function selectWorkProject(page, projectId) {
+  await ensureWorkSidebarOpen(page);
+  await page.getByTestId(`work-project-item-${projectId}`).click();
+}
+
+async function getAllSessionStorageSnapshot(page) {
+  return page.evaluate(() => {
+    const entries = {};
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const key = window.sessionStorage.key(i);
+      if (key !== null) {
+        entries[key] = window.sessionStorage.getItem(key);
+      }
+    }
+    return entries;
+  });
+}
+
+async function loginViaUi(page, username = 'qaowner', password = 'qa-test-password') {
+  await page.locator('#username').waitFor({ state: 'visible' });
+  await page.locator('#username').fill(username);
+  await page.locator('#password').fill(password);
+  await page.locator('form button[type="submit"]').click();
+  await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+}
+
+async function logoutViaChatSettingsUi(page) {
+  await ensureWorkSidebarOpen(page);
+  await page.getByTestId('work-surface-chat').click();
+  await page.getByRole('button', { name: 'Settings' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Logout' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Logout' }).click();
+  await page.locator('#username').waitFor({ state: 'visible' });
+}
+
 function createFixtureBackend() {
   const now = 1764600000;
   let seq = 100;
+  let loggedIn = true;
 
   const readyReview = { available: true, browserApproval: true, approvalMode: 'review-required' };
   const agentMain = {
@@ -452,6 +516,54 @@ function createFixtureBackend() {
       agentId: 'agt_v2',
       cwd: '/workspace/proof-alpha',
       createdAt: now - 8400,
+    },
+    {
+      id: 'prj_p15_order1',
+      name: 'Non-Overlapping Pagination Order 1',
+      description: 'Real 50-item page size: 100 initial + 60 new deliveries with silent refresh completing before held Load more.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 8600,
+    },
+    {
+      id: 'prj_p15_order2',
+      name: 'Non-Overlapping Pagination Order 2',
+      description: 'Real 50-item page size: 100 initial + 60 new deliveries with Load more completing before held silent refresh.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 8800,
+    },
+    {
+      id: 'prj_p26_inflight',
+      name: 'Collapsed In-Flight Reject Project',
+      description: 'Preserves collapsed Page-2 in-flight reject across non-overlapping silent refresh and manual refresh.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 9000,
+    },
+    {
+      id: 'prj_p26_walk',
+      name: 'Page Walk Cursor Project',
+      description: 'Verifies refreshCandidateAcrossPages advances nextBeforeId cleanly across 3 pages without duplicate fetches.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 9200,
+    },
+    {
+      id: 'prj_p26_walk_end',
+      name: 'Page Walk Final Page Project',
+      description: 'Verifies refreshCandidateAcrossPages clears Load more immediately when walking reaches the final page.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 9400,
+    },
+    {
+      id: 'prj_p12_auth',
+      name: 'Auth Retry Isolation Project',
+      description: 'Exercises same-account in-flight preservation and post-logout non-resurrection of private approval drafts.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 9600,
     },
   ];
 
@@ -1258,6 +1370,69 @@ function createFixtureBackend() {
     }),
   );
 
+  function makeDescendingRange(prefix, highNum, lowNum, padWidth = 3, titlePrefix = 'Item', perItemOverride = null) {
+    const items = [];
+    for (let num = highNum; num >= lowNum; num -= 1) {
+      const label = String(num).padStart(padWidth, '0');
+      const deliveryId = `${prefix}${label}`;
+      const extra = perItemOverride ? perItemOverride(num, deliveryId) || {} : {};
+      items.push(
+        makeCandidate(deliveryId, num, {
+          taskTitle: `${titlePrefix} #${label}`,
+          acceptedAt: now - (500 - num) * 10,
+          ...extra,
+        }),
+      );
+    }
+    return items;
+  }
+
+  candidatesByProject.set(
+    'prj_p15_order1',
+    makeDescendingRange('dlv_p15a_', 100, 1, 3, 'P1-5 Order 1 Delivery'),
+  );
+
+  candidatesByProject.set(
+    'prj_p15_order2',
+    makeDescendingRange('dlv_p15b_', 100, 1, 3, 'P1-5 Order 2 Delivery'),
+  );
+
+  candidatesByProject.set(
+    'prj_p26_inflight',
+    makeDescendingRange('dlv_p26c_', 20, 1, 3, 'P2-6 In-Flight Delivery'),
+  );
+
+  candidatesByProject.set(
+    'prj_p26_walk',
+    makeDescendingRange('dlv_p26w_', 8, 1, 2, 'P2-6 Walk Delivery'),
+  );
+
+  candidatesByProject.set(
+    'prj_p26_walk_end',
+    makeDescendingRange('dlv_p26e_', 6, 1, 2, 'P2-6 Walk End Delivery', (num) =>
+      num === 3 ? { current: false } : {},
+    ),
+  );
+
+  candidatesByProject.set('prj_p12_auth', [
+    makeCandidate('dlv_p12_same_acct', 1, {
+      taskTitle: 'P1-2 Same-Account Retry Preservation Task',
+      acceptedAt: now - 100,
+    }),
+    makeCandidate('dlv_p12_logout_503', 2, {
+      taskTitle: 'P1-2 Post-Logout 503 Non-Resurrection Task',
+      acceptedAt: now - 200,
+    }),
+    makeCandidate('dlv_p12_logout_malformed', 3, {
+      taskTitle: 'P1-2 Post-Logout Malformed 200 JSON Task',
+      acceptedAt: now - 300,
+    }),
+    makeCandidate('dlv_p12_logout_html', 4, {
+      taskTitle: 'P1-2 Post-Logout Malformed 200 HTML Task',
+      acceptedAt: now - 400,
+    }),
+  ]);
+
   const orchestrationRuns = new Map([
     [
       'run_kc_1',
@@ -1341,6 +1516,12 @@ function createFixtureBackend() {
       ['prj_deep_pages', 3],
       ['prj_concurrent_a', 4],
       ['prj_concurrent_b', 4],
+      ['prj_p15_order1', 50],
+      ['prj_p15_order2', 50],
+      ['prj_p26_inflight', 10],
+      ['prj_p26_walk', 4],
+      ['prj_p26_walk_end', 4],
+      ['prj_p12_auth', 50],
     ]),
     // Fault triggers by deliveryId:
     staleConflictDeliveries: new Set([
@@ -1373,6 +1554,10 @@ function createFixtureBackend() {
     heldListGetResolvers: [],
     holdLoadMoreGetForProject: null,
     heldLoadMoreResolvers: [],
+    holdApproveDeliveries: new Set(),
+    heldApproveResolvers: new Map(),
+    holdRejectDeliveries: new Set(),
+    heldRejectResolvers: new Map(),
   };
 
   function findProject(projectId) {
@@ -1410,11 +1595,30 @@ function createFixtureBackend() {
       safeFulfill(route, { status, json: { code, message } });
 
     if (pathname === '/api/me' && method === 'GET') {
+      if (!loggedIn) {
+        return errorJson(401, 'UNAUTHORIZED', 'authentication required');
+      }
+      return safeFulfill(route, {
+        json: { user: { id: 'usr_qa', username: 'qaowner', role: 'admin' } },
+      });
+    }
+    if (pathname === '/api/login' && method === 'POST') {
+      const body = req.postDataJSON();
+      assert.ok(
+        body && typeof body.username === 'string' && body.username.trim().length > 0,
+        'POST /api/login: expected non-empty username',
+      );
+      assert.ok(
+        typeof body.password === 'string' && body.password.length > 0,
+        'POST /api/login: expected non-empty password',
+      );
+      loggedIn = true;
       return safeFulfill(route, {
         json: { user: { id: 'usr_qa', username: 'qaowner', role: 'admin' } },
       });
     }
     if (pathname === '/api/logout' && method === 'POST') {
+      loggedIn = false;
       return safeFulfill(route, { json: { ok: true } });
     }
     if (pathname === '/api/auth/config' && method === 'GET') {
@@ -1587,6 +1791,12 @@ function createFixtureBackend() {
           json: { candidates: [{ deliveryId: '', taskId: '' }], nextBeforeId: '' },
         });
       }
+      if (fault.kind === 'emptyWithCursor') {
+        return safeFulfill(route, {
+          status: 200,
+          json: { candidates: [], nextBeforeId: fault.cursor || 'dlv_bogus_cursor' },
+        });
+      }
       if (fault.kind === 'wrongDeliveryId') {
         const phantom = {
           ...structuredClone(baseCand),
@@ -1710,6 +1920,15 @@ function createFixtureBackend() {
       // Precedence step 3 (Go scanProjectKnowledgeCandidate): candidate 404
       const cand = findCandidate(projectId, deliveryId);
       if (!cand) return errorJson(404, 'NOT_FOUND', 'candidate not found');
+
+      if (faults.holdApproveDeliveries.has(deliveryId)) {
+        faults.holdApproveDeliveries.delete(deliveryId);
+        await new Promise((resolve) => {
+          const list = faults.heldApproveResolvers.get(deliveryId) || [];
+          list.push(resolve);
+          faults.heldApproveResolvers.set(deliveryId, list);
+        });
+      }
 
       const malformedApprove = faults.malformed200ApproveOnce.get(deliveryId);
       if (malformedApprove) {
@@ -1853,6 +2072,15 @@ function createFixtureBackend() {
       const cand = findCandidate(projectId, deliveryId);
       if (!cand) return errorJson(404, 'NOT_FOUND', 'candidate not found');
 
+      if (faults.holdRejectDeliveries.has(deliveryId)) {
+        faults.holdRejectDeliveries.delete(deliveryId);
+        await new Promise((resolve) => {
+          const list = faults.heldRejectResolvers.get(deliveryId) || [];
+          list.push(resolve);
+          faults.heldRejectResolvers.set(deliveryId, list);
+        });
+      }
+
       const malformedReject = faults.malformed200RejectOnce.get(deliveryId);
       if (malformedReject) {
         faults.malformed200RejectOnce.delete(deliveryId);
@@ -1909,8 +2137,10 @@ function createFixtureBackend() {
     projects,
     candidatesByProject,
     makeCandidate,
+    makeDescendingRange,
     calls,
     faults,
+    isLoggedIn: () => loggedIn,
     handleApi,
     handleWebSocket,
   };
@@ -3255,6 +3485,68 @@ async function main() {
       ),
     );
 
+    // Narrow empty-page-with-nonempty-cursor rejection: { candidates: [], nextBeforeId: 'dlv_bogus_cursor' }
+    // on list refresh (1440x900) AND Load more (1024x768) -> INVALID_CANDIDATE_RESPONSE, list NOT wiped,
+    // cursor preserved, sessionStorage pending retry intact!
+    fixture.faults.malformed200ListOnce.set('prj_strict200', {
+      kind: 'emptyWithCursor',
+      cursor: 'dlv_bogus_cursor',
+      onlyPage1: true,
+    });
+    const getsBeforeEmptyCursorRefresh = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-refresh-btn').click();
+    await waitUntil(() => fixture.calls.candidateListGets.length > getsBeforeEmptyCursorRefresh);
+    await page.getByTestId('work-kc-error').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-kc-error').getAttribute('data-error-code'),
+      'INVALID_CANDIDATE_RESPONSE',
+      'Empty page with non-empty nextBeforeId on list refresh must raise INVALID_CANDIDATE_RESPONSE',
+    );
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 1);
+    assert.ok(
+      (await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY))?.includes(
+        'dlv_s200_keep_storage',
+      ),
+      'Empty page with non-empty cursor on list refresh must preserve sessionStorage pending retry',
+    );
+    await assertNoHorizontalOverflow(page, '1440x900 empty-page-with-cursor refresh');
+    await assertKnowledgeCandidatesInteractiveNotClipped(
+      page,
+      '1440x900 empty-page-with-cursor refresh',
+    );
+
+    await page.setViewportSize({ width: 1024, height: 768 });
+    fixture.faults.malformed200ListOnce.set('prj_strict200', {
+      kind: 'emptyWithCursor',
+      cursor: 'dlv_bogus_cursor',
+      onlyLoadMore: true,
+    });
+    const getsBeforeEmptyCursorLoadMore = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await waitUntil(() => fixture.calls.candidateListGets.length > getsBeforeEmptyCursorLoadMore);
+    await page.getByTestId('work-kc-error').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-kc-error').getAttribute('data-error-code'),
+      'INVALID_CANDIDATE_RESPONSE',
+      'Empty page with non-empty nextBeforeId on Load more must raise INVALID_CANDIDATE_RESPONSE',
+    );
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 1);
+    assert.ok(
+      (await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY))?.includes(
+        'dlv_s200_keep_storage',
+      ),
+      'Empty page with non-empty cursor on Load more must preserve sessionStorage pending retry',
+    );
+    await assertNoHorizontalOverflow(page, '1024x768 empty-page-with-cursor Load more');
+    await assertKnowledgeCandidatesInteractiveNotClipped(
+      page,
+      '1024x768 empty-page-with-cursor Load more',
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await ensureWorkSidebarOpen(page);
+
     // Retry Load more -> clean 200 appends page 2 cleanly and clears listError
     await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
     await page.getByTestId('work-kc-card-dlv_s200_page2_b').waitFor({ state: 'visible' });
@@ -3270,7 +3562,7 @@ async function main() {
       null,
     );
     console.log(
-      '[pass][FIXTURE] 12. Strict 200 malformed responses (HTML, {}, wrong deliveryId, wrong state) on approve, reject, list refresh, & Load more verified',
+      '[pass][FIXTURE] 12. Strict 200 malformed responses (HTML, {}, wrong deliveryId, wrong state, empty-page-with-cursor) on approve, reject, list refresh, & Load more verified',
     );
 
     // =========================================================================
@@ -3539,6 +3831,476 @@ async function main() {
     );
 
     // =========================================================================
+    // 16. P1-5: Concurrent Non-Overlapping >= 50 Item Silent Refresh + Load More
+    //     in BOTH Arrival Orders (Real 50-Item Page Size, 100 -> 160 Items,
+    //     1440x900 & 1024x768, Canonical Detached Placement & Re-Integration)
+    // =========================================================================
+    const expectedRangeIds = (prefix, high, low, pad = 3) => {
+      const ids = [];
+      for (let num = high; num >= low; num -= 1) {
+        ids.push(`${prefix}${String(num).padStart(pad, '0')}`);
+      }
+      return ids;
+    };
+
+    // 16a. Order 1 (1440x900): Silent Page-1 refresh (60 new items) completes BEFORE held old-cursor Load more
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await selectWorkProject(page, 'prj_p15_order1');
+    await page.getByTestId('work-kc-card-dlv_p15a_051').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+    assert.deepEqual(await getRenderedCandidateIds(page), expectedRangeIds('dlv_p15a_', 100, 51));
+
+    // Close auto-opened pristine editor on #100 so ONLY #055 has a dirty/open draft
+    if ((await page.getByTestId('work-kc-editor-dlv_p15a_100').count()) > 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_p15a_100').click();
+      await waitUntil(async () => (await page.getByTestId('work-kc-editor-dlv_p15a_100').count()) === 0);
+    }
+
+    await page.getByTestId('work-kc-toggle-editor-dlv_p15a_055').click();
+    await page.getByTestId('work-kc-editor-dlv_p15a_055').waitFor({ state: 'visible' });
+    const p15aDirtyTitle = 'P1-5 Order 1 Dirty Draft #055 Title';
+    const p15aDirtyBody = 'P1-5 Order 1 dirty draft body preserved across 60-item non-overlapping refresh.';
+    await page.getByTestId('work-kc-title-input-dlv_p15a_055').fill(p15aDirtyTitle);
+    await page.getByTestId('work-kc-body-input-dlv_p15a_055').fill(p15aDirtyBody);
+    await assertNoHorizontalOverflow(page, '1440x900 P1-5 Order 1 before refresh');
+    await assertKnowledgeCandidatesInteractiveNotClipped(page, '1440x900 P1-5 Order 1 before refresh');
+
+    // Hold old-cursor Load more (?beforeId=dlv_p15a_051)
+    fixture.faults.holdLoadMoreGetForProject = 'prj_p15_order1';
+    const getsBeforeP15aHold = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await waitUntil(
+      () => fixture.faults.heldLoadMoreResolvers.length > 0,
+      'Expected P1-5 Order 1 Load more (?beforeId=dlv_p15a_051) to be held',
+    );
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP15aHold)
+        .some((c) => c.projectId === 'prj_p15_order1' && c.beforeId === 'dlv_p15a_051'),
+      'Expected held Load more request to observe ?beforeId=dlv_p15a_051',
+    );
+
+    // Insert 60 new deliveries (160..101) -> total 160 -> silent refresh completes FIRST!
+    fixture.candidatesByProject
+      .get('prj_p15_order1')
+      .unshift(...fixture.makeDescendingRange('dlv_p15a_', 160, 101, 3, 'P1-5 Order 1 Delivery'));
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p15a_160').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-card-dlv_p15a_111').waitFor({ state: 'visible' });
+
+    // Release delayed old-cursor Load more response (050..001, nextBeforeId: '')
+    fixture.faults.holdLoadMoreGetForProject = null;
+    for (const resolve of fixture.faults.heldLoadMoreResolvers.splice(0)) resolve();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    assert.equal(
+      await page.getByTestId('work-kc-card-dlv_p15a_050').count(),
+      0,
+      'Delayed old-cursor Load more (050..001) must NOT overwrite the refreshed tail',
+    );
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-load-more-knowledge-candidates-btn').isDisabled(),
+      false,
+      'Load more button must stay enabled after obsolete old-cursor Load more is cancelled/ignored',
+    );
+    assert.deepEqual(
+      await getRenderedCandidateIds(page),
+      [...expectedRangeIds('dlv_p15a_', 160, 111), 'dlv_p15a_055'],
+      'After non-overlapping refresh, dlv_p15a_055 must stay AFTER dlv_p15a_111 in exact descending order',
+    );
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15a_055').inputValue(), p15aDirtyTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15a_055').inputValue(), p15aDirtyBody);
+
+    // Walk Load more across 3 remaining pages: ?beforeId=111 -> ?beforeId=061 -> ?beforeId=011
+    // Page 2 (110..061): dlv_p15a_055 stays AFTER dlv_p15a_061 (proves P2-6b: NOT stuck at index 50!)
+    const getsBeforeP15aP2 = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p15a_061').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP15aP2)
+        .some((c) => c.projectId === 'prj_p15_order1' && c.beforeId === 'dlv_p15a_111'),
+      'Expected observed ?beforeId=dlv_p15a_111 for Page 2',
+    );
+    const p15aAfterP2 = await getRenderedCandidateIds(page);
+    assert.equal(p15aAfterP2.length, 101);
+    assert.deepEqual(
+      p15aAfterP2,
+      [...expectedRangeIds('dlv_p15a_', 160, 61), 'dlv_p15a_055'],
+      'After Page 2 (110..061), detached dlv_p15a_055 must sit AFTER dlv_p15a_061 at index 100',
+    );
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15a_055').inputValue(), p15aDirtyTitle);
+
+    // Page 3 (060..011): 150 cards, 0 duplicates, dlv_p15a_055 re-integrated at exact index 105!
+    const getsBeforeP15aP3 = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p15a_011').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP15aP3)
+        .some((c) => c.projectId === 'prj_p15_order1' && c.beforeId === 'dlv_p15a_061'),
+      'Expected observed ?beforeId=dlv_p15a_061 for Page 3',
+    );
+    const p15aAfterP3 = await getRenderedCandidateIds(page);
+    assert.equal(p15aAfterP3.length, 150);
+    assert.equal(new Set(p15aAfterP3).size, 150);
+    assert.equal(p15aAfterP3[105], 'dlv_p15a_055', 'dlv_p15a_055 must re-integrate at exact index 105');
+    assert.deepEqual(p15aAfterP3, expectedRangeIds('dlv_p15a_', 160, 11));
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15a_055').inputValue(), p15aDirtyTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15a_055').inputValue(), p15aDirtyBody);
+
+    // Page 4 (010..001): ALL 160 cards in exact descending order 160..001, 0 gaps, 0 duplicates, Load more gone
+    const getsBeforeP15aP4 = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p15a_001').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP15aP4)
+        .some((c) => c.projectId === 'prj_p15_order1' && c.beforeId === 'dlv_p15a_011'),
+      'Expected observed ?beforeId=dlv_p15a_011 for Page 4',
+    );
+    const p15aFinal = await getRenderedCandidateIds(page);
+    assert.equal(p15aFinal.length, 160);
+    assert.equal(new Set(p15aFinal).size, 160);
+    assert.deepEqual(p15aFinal, expectedRangeIds('dlv_p15a_', 160, 1));
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15a_055').inputValue(), p15aDirtyTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15a_055').inputValue(), p15aDirtyBody);
+    await assertNoHorizontalOverflow(page, '1440x900 P1-5 Order 1 final 160 cards');
+    await assertKnowledgeCandidatesInteractiveNotClipped(
+      page,
+      '1440x900 P1-5 Order 1 final 160 cards',
+    );
+
+    // 16b. Order 2 (1024x768): Load more completes FIRST while 60-item silent Page-1 refresh is held,
+    //      with dirty drafts on BOTH Page-1 (#055) and Page-2 (#020)
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await selectWorkProject(page, 'prj_p15_order2');
+    await page.getByTestId('work-kc-card-dlv_p15b_051').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+    assert.deepEqual(await getRenderedCandidateIds(page), expectedRangeIds('dlv_p15b_', 100, 51));
+
+    if ((await page.getByTestId('work-kc-editor-dlv_p15b_100').count()) > 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_p15b_100').click();
+      await waitUntil(async () => (await page.getByTestId('work-kc-editor-dlv_p15b_100').count()) === 0);
+    }
+
+    await page.getByTestId('work-kc-toggle-editor-dlv_p15b_055').click();
+    await page.getByTestId('work-kc-editor-dlv_p15b_055').waitFor({ state: 'visible' });
+    const p15b055Title = 'P1-5 Order 2 Dirty Draft #055 Title';
+    const p15b055Body = 'P1-5 Order 2 Page-1 dirty draft #055 body.';
+    await page.getByTestId('work-kc-title-input-dlv_p15b_055').fill(p15b055Title);
+    await page.getByTestId('work-kc-body-input-dlv_p15b_055').fill(p15b055Body);
+    await assertNoHorizontalOverflow(page, '1024x768 P1-5 Order 2 before refresh');
+    await assertKnowledgeCandidatesInteractiveNotClipped(page, '1024x768 P1-5 Order 2 before refresh');
+
+    // Insert 60 new deliveries (160..101), hold silent Page-1 refresh
+    fixture.candidatesByProject
+      .get('prj_p15_order2')
+      .unshift(...fixture.makeDescendingRange('dlv_p15b_', 160, 101, 3, 'P1-5 Order 2 Delivery'));
+    fixture.faults.holdListGetForProject = 'prj_p15_order2';
+    await page.getByTestId('work-refresh-btn').click();
+    await waitUntil(
+      () => fixture.faults.heldListGetResolvers.length > 0,
+      'Expected P1-5 Order 2 silent Page-1 refresh to be held',
+    );
+    fixture.faults.holdListGetForProject = null;
+
+    // While silent Page-1 refresh is held, click Load more (?beforeId=dlv_p15b_051) -> completes FIRST!
+    const getsBeforeP15bOldLM = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p15b_001').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP15bOldLM)
+        .some((c) => c.projectId === 'prj_p15_order2' && c.beforeId === 'dlv_p15b_051'),
+      'Expected observed ?beforeId=dlv_p15b_051 while silent Page-1 refresh is held',
+    );
+    assert.equal((await getRenderedCandidateIds(page)).length, 100);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    // Open & edit dirty draft on Page-2 card dlv_p15b_020 BEFORE releasing silent Page-1 refresh!
+    await page.getByTestId('work-kc-toggle-editor-dlv_p15b_020').click();
+    await page.getByTestId('work-kc-editor-dlv_p15b_020').waitFor({ state: 'visible' });
+    const p15b020Title = 'P1-5 Order 2 Dirty Draft #020 Title';
+    const p15b020Body = 'P1-5 Order 2 Page-2 dirty draft #020 body.';
+    await page.getByTestId('work-kc-title-input-dlv_p15b_020').fill(p15b020Title);
+    await page.getByTestId('work-kc-body-input-dlv_p15b_020').fill(p15b020Body);
+
+    // Release held silent Page-1 refresh (160..111, nextBeforeId: 'dlv_p15b_111') -> completes SECOND!
+    for (const resolve of fixture.faults.heldListGetResolvers.splice(0)) resolve();
+    await page.getByTestId('work-kc-card-dlv_p15b_160').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    assert.deepEqual(
+      await getRenderedCandidateIds(page),
+      [...expectedRangeIds('dlv_p15b_', 160, 111), 'dlv_p15b_055', 'dlv_p15b_020'],
+      'After delayed silent Page-1 refresh, both dirty drafts #055 and #020 must sit in descending order after #111',
+    );
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15b_055').inputValue(), p15b055Title);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15b_055').inputValue(), p15b055Body);
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15b_020').inputValue(), p15b020Title);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15b_020').inputValue(), p15b020Body);
+
+    // Load more across ?beforeId=111 -> ?beforeId=061 -> ?beforeId=011
+    for (const step of [
+      {
+        beforeId: 'dlv_p15b_111',
+        waitId: 'dlv_p15b_061',
+        expectedIds: [...expectedRangeIds('dlv_p15b_', 160, 61), 'dlv_p15b_055', 'dlv_p15b_020'],
+      },
+      {
+        beforeId: 'dlv_p15b_061',
+        waitId: 'dlv_p15b_011',
+        expectedIds: expectedRangeIds('dlv_p15b_', 160, 11),
+      },
+      {
+        beforeId: 'dlv_p15b_011',
+        waitId: 'dlv_p15b_001',
+        expectedIds: expectedRangeIds('dlv_p15b_', 160, 1),
+      },
+    ]) {
+      const getsBefore = fixture.calls.candidateListGets.length;
+      await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+      await page.getByTestId(`work-kc-card-${step.waitId}`).waitFor({ state: 'visible' });
+      assert.ok(
+        fixture.calls.candidateListGets
+          .slice(getsBefore)
+          .some((c) => c.projectId === 'prj_p15_order2' && c.beforeId === step.beforeId),
+        `Order 2 expected observed ?beforeId=${step.beforeId}`,
+      );
+      const ids = await getRenderedCandidateIds(page);
+      assert.equal(new Set(ids).size, ids.length, `Order 2 duplicate cards after ${step.beforeId}`);
+      assert.deepEqual(ids, step.expectedIds);
+    }
+
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15b_055').inputValue(), p15b055Title);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15b_055').inputValue(), p15b055Body);
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p15b_020').inputValue(), p15b020Title);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p15b_020').inputValue(), p15b020Body);
+    await assertNoHorizontalOverflow(page, '1024x768 P1-5 Order 2 final 160 cards');
+    await assertKnowledgeCandidatesInteractiveNotClipped(
+      page,
+      '1024x768 P1-5 Order 2 final 160 cards',
+    );
+    console.log(
+      '[pass][FIXTURE] 16. P1-5 non-overlapping 60-item silent refresh + Load more (real 50-item page size, 100->160, Order 1 @ 1440x900 & Order 2 @ 1024x768) verified',
+    );
+
+    // =========================================================================
+    // 17. P2-6: Collapsed In-Flight Reject Preservation (Silent & Manual Refresh),
+    //     Canonical Placement (Never Index 0), & refreshCandidateAcrossPages Cursor
+    // =========================================================================
+    // 17a. P2-6(c): Collapsed Page-2 in-flight Reject survives BOTH non-overlapping silent refresh
+    //      (1440x900) AND manual Refresh (1024x768), settles in exact descending order, & re-integrates!
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await selectWorkProject(page, 'prj_p26_inflight');
+    await page.getByTestId('work-kc-card-dlv_p26c_011').waitFor({ state: 'visible' });
+    if ((await page.getByTestId('work-kc-editor-dlv_p26c_020').count()) > 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_p26c_020').click();
+      await waitUntil(async () => (await page.getByTestId('work-kc-editor-dlv_p26c_020').count()) === 0);
+    }
+
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p26c_001').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_p26c_005').count(), 0);
+
+    // Hold POST .../reject on collapsed Page-2 card dlv_p26c_005 (editor NEVER opened!)
+    fixture.faults.holdRejectDeliveries.add('dlv_p26c_005');
+    await page.getByTestId('work-kc-reject-btn-dlv_p26c_005').click();
+    await waitUntil(
+      () => (fixture.faults.heldRejectResolvers.get('dlv_p26c_005') || []).length > 0,
+      'Expected POST .../reject for collapsed Page-2 card dlv_p26c_005 to be held',
+    );
+    assert.equal(await page.getByTestId('work-kc-reject-btn-dlv_p26c_005').isDisabled(), true);
+
+    // Non-overlapping silent refresh (15 new items > pageSize 10) at 1440x900
+    fixture.candidatesByProject
+      .get('prj_p26_inflight')
+      .unshift(...fixture.makeDescendingRange('dlv_p26c_', 35, 21, 3, 'P2-6 In-Flight Delivery'));
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p26c_035').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-card-dlv_p26c_026').waitFor({ state: 'visible' });
+    assert.deepEqual(
+      await getRenderedCandidateIds(page),
+      [...expectedRangeIds('dlv_p26c_', 35, 26), 'dlv_p26c_005'],
+      'Collapsed in-flight Page-2 card must NOT be dropped on non-overlapping silent refresh and must sit after #026',
+    );
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_p26c_005').count(), 0);
+    await assertNoHorizontalOverflow(page, '1440x900 P2-6c collapsed in-flight silent refresh');
+    await assertKnowledgeCandidatesInteractiveNotClipped(
+      page,
+      '1440x900 P2-6c collapsed in-flight silent refresh',
+    );
+
+    // Manual Refresh (work-kc-refresh-btn) at 1024x768 while collapsed Reject is STILL in flight!
+    await page.setViewportSize({ width: 1024, height: 768 });
+    fixture.candidatesByProject
+      .get('prj_p26_inflight')
+      .unshift(...fixture.makeDescendingRange('dlv_p26c_', 36, 36, 3, 'P2-6 In-Flight Delivery'));
+    await page.getByTestId('work-kc-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p26c_036').waitFor({ state: 'visible' });
+    assert.deepEqual(
+      await getRenderedCandidateIds(page),
+      [...expectedRangeIds('dlv_p26c_', 36, 27), 'dlv_p26c_005'],
+      'Collapsed in-flight Page-2 card must NOT be dropped on manual Refresh and must sit after #027',
+    );
+    await assertNoHorizontalOverflow(page, '1024x768 P2-6c collapsed in-flight manual refresh');
+    await assertKnowledgeCandidatesInteractiveNotClipped(
+      page,
+      '1024x768 P2-6c collapsed in-flight manual refresh',
+    );
+
+    // Complete held POST .../reject with 200 -> stays in exact descending order (NEVER prepended to index 0!)
+    for (const resolve of (fixture.faults.heldRejectResolvers.get('dlv_p26c_005') || []).splice(0)) {
+      resolve();
+    }
+    await page.getByTestId('work-kc-rejected-banner-dlv_p26c_005').waitFor({ state: 'visible' });
+    const p26cAfterReject = await getRenderedCandidateIds(page);
+    assert.equal(
+      p26cAfterReject[0],
+      'dlv_p26c_036',
+      'Completed older Page-2 reject must NEVER be prepended to index 0',
+    );
+    assert.deepEqual(
+      p26cAfterReject,
+      [...expectedRangeIds('dlv_p26c_', 36, 27), 'dlv_p26c_005'],
+      'Completed older Page-2 reject must remain in exact descending order after #027',
+    );
+
+    // Load remaining pages -> dlv_p26c_005 re-integrates seamlessly at exact index 31 with state=rejected & 0 duplicates
+    for (const step of [
+      { beforeId: 'dlv_p26c_027', waitId: 'dlv_p26c_017' },
+      { beforeId: 'dlv_p26c_017', waitId: 'dlv_p26c_007' },
+      { beforeId: 'dlv_p26c_007', waitId: 'dlv_p26c_001' },
+    ]) {
+      const getsBefore = fixture.calls.candidateListGets.length;
+      await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+      await page.getByTestId(`work-kc-card-${step.waitId}`).waitFor({ state: 'visible' });
+      assert.ok(
+        fixture.calls.candidateListGets
+          .slice(getsBefore)
+          .some((c) => c.projectId === 'prj_p26_inflight' && c.beforeId === step.beforeId),
+        `Expected observed ?beforeId=${step.beforeId} while re-integrating rejected card`,
+      );
+    }
+    const p26cFinal = await getRenderedCandidateIds(page);
+    assert.deepEqual(p26cFinal, expectedRangeIds('dlv_p26c_', 36, 1));
+    assert.equal(p26cFinal[31], 'dlv_p26c_005');
+    assert.equal(
+      await page.getByTestId('work-kc-card-dlv_p26c_005').getAttribute('data-candidate-state'),
+      'rejected',
+    );
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    // 17b. P2-6(a): refreshCandidateAcrossPages cursor advancement on 3-page project (1440x900) ->
+    //      walking Page 2 advances nextBeforeId cleanly (ZERO duplicate Page-2 refetch on Load more!)
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await selectWorkProject(page, 'prj_p26_walk');
+    await page.getByTestId('work-kc-card-dlv_p26w_05').waitFor({ state: 'visible' });
+    if ((await page.getByTestId('work-kc-editor-dlv_p26w_08').count()) > 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_p26w_08').click();
+      await waitUntil(async () => (await page.getByTestId('work-kc-editor-dlv_p26w_08').count()) === 0);
+    }
+    await page.getByTestId('work-kc-toggle-editor-dlv_p26w_05').click();
+    await page.getByTestId('work-kc-editor-dlv_p26w_05').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-title-input-dlv_p26w_05').fill('P2-6a Detached Page-2 Conflict Title');
+    await page.getByTestId('work-kc-body-input-dlv_p26w_05').fill('P2-6a detached body triggering legacy 409 page walk.');
+
+    // Push 4 new items (12..09) so #05 is pushed onto Page 2 while staying detached after #09
+    fixture.candidatesByProject
+      .get('prj_p26_walk')
+      .unshift(...fixture.makeDescendingRange('dlv_p26w_', 12, 9, 2, 'P2-6 Walk Delivery'));
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p26w_12').waitFor({ state: 'visible' });
+    assert.deepEqual(
+      await getRenderedCandidateIds(page),
+      [...expectedRangeIds('dlv_p26w_', 12, 9, 2), 'dlv_p26w_05'],
+    );
+
+    // Trigger legacy missing-candidate 409 DECIDED on #05 -> refreshCandidateAcrossPages walks Page 2 (?beforeId=dlv_p26w_09)
+    fixture.faults.omitConflictCandidateDeliveries.add('dlv_p26w_05');
+    fixture.faults.decidedConflictDeliveries.set('dlv_p26w_05', 'know_p26w_05_remote');
+    const getsBeforeP26Walk = fixture.calls.candidateListGets.length;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-approve-btn-dlv_p26w_05').click();
+      await waitUntil(
+        async () =>
+          (await page.getByTestId('work-kc-card-dlv_p26w_05').getAttribute('data-candidate-state')) ===
+          'approved',
+        'Legacy 409 DECIDED walk should reconcile Page-2 card dlv_p26w_05 to approved',
+      );
+    });
+    await page.getByTestId('work-kc-card-dlv_p26w_06').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP26Walk)
+        .some((c) => c.projectId === 'prj_p26_walk' && c.beforeId === 'dlv_p26w_09'),
+      'Expected legacy 409 walk to fetch Page 2 with ?beforeId=dlv_p26w_09',
+    );
+    assert.deepEqual(
+      await getRenderedCandidateIds(page),
+      expectedRangeIds('dlv_p26w_', 12, 5, 2),
+      'After walking Page 2, rendered cards must be exact 12..05 with 0 duplicates',
+    );
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    // Next Load more click MUST use advanced cursor ?beforeId=dlv_p26w_05 (NEVER re-fetching ?beforeId=dlv_p26w_09!)
+    const getsBeforeP26wLoadMore = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_p26w_01').waitFor({ state: 'visible' });
+    const p26wLoadMoreCalls = fixture.calls.candidateListGets
+      .slice(getsBeforeP26wLoadMore)
+      .filter((c) => c.projectId === 'prj_p26_walk');
+    assert.deepEqual(
+      p26wLoadMoreCalls.map((c) => c.beforeId),
+      ['dlv_p26w_05'],
+      'Load more after Page-2 walk must request ONLY ?beforeId=dlv_p26w_05 (zero duplicate Page-2 fetch)',
+    );
+    assert.deepEqual(await getRenderedCandidateIds(page), expectedRangeIds('dlv_p26w_', 12, 1, 2));
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+    await assertNoHorizontalOverflow(page, '1440x900 P2-6a 3-page walk');
+    await assertKnowledgeCandidatesInteractiveNotClipped(page, '1440x900 P2-6a 3-page walk');
+
+    // 17c. P2-6(a): Stale refresh walk reaching the FINAL page at 1024x768 clears Load more immediately!
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await selectWorkProject(page, 'prj_p26_walk_end');
+    await page.getByTestId('work-kc-card-dlv_p26e_03').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+    assert.deepEqual(await getRenderedCandidateIds(page), expectedRangeIds('dlv_p26e_', 6, 3, 2));
+
+    // Prepend 2 new items (08, 07) -> clicking stale Refresh on #03 walks Page 2 (04..01, nextBeforeId: '')
+    fixture.candidatesByProject
+      .get('prj_p26_walk_end')
+      .unshift(...fixture.makeDescendingRange('dlv_p26e_', 8, 7, 2, 'P2-6 Walk End Delivery'));
+    const getsBeforeP26eWalk = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-kc-stale-refresh-dlv_p26e_03').click();
+    await page.getByTestId('work-kc-card-dlv_p26e_01').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeP26eWalk)
+        .some((c) => c.projectId === 'prj_p26_walk_end' && c.beforeId === 'dlv_p26e_05'),
+      'Expected stale refresh walk to fetch final page via ?beforeId=dlv_p26e_05',
+    );
+    assert.deepEqual(await getRenderedCandidateIds(page), expectedRangeIds('dlv_p26e_', 8, 1, 2));
+    assert.equal(
+      await page.getByTestId('work-load-more-knowledge-candidates-btn').count(),
+      0,
+      'Load more button must disappear immediately when refreshCandidateAcrossPages walks to the final page',
+    );
+    await assertNoHorizontalOverflow(page, '1024x768 P2-6a walk to final page');
+    await assertKnowledgeCandidatesInteractiveNotClipped(page, '1024x768 P2-6a walk to final page');
+
+    // Restore 1440x900 + sidebar open before existing Section 10
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await ensureWorkSidebarOpen(page);
+    console.log(
+      '[pass][FIXTURE] 17. P2-6 collapsed in-flight Reject preservation (silent @ 1440x900 & manual @ 1024x768, canonical placement) & refreshCandidateAcrossPages cursor advancement verified',
+    );
+
+    // =========================================================================
     // 10. Verifier Regressions: Page-2 Go 409 In-Place Update (0 GETs), Manual Refresh 503 Error Clear,
     //     Mobile 390x844/390x400 Zero-Clipping, & Logout sessionStorage Purge
     // =========================================================================
@@ -3709,6 +4471,268 @@ async function main() {
     );
     console.log(
       '[pass][FIXTURE] 10. Verifier regressions (page-2 409 walk, manual refresh clears 503 alert, mobile 390x844/390x400 zero-clipping, logout sessionStorage purge) verified',
+    );
+
+    // =========================================================================
+    // 18. P1-2: Same-Account In-Flight Preservation (Work->Chat, Project Switch,
+    //     Reload) & Post-Logout Non-Resurrection of Delayed Uncertain Mutations
+    //     (503 @ 1440x900 & Malformed 200 {} / HTML @ 1024x768)
+    // =========================================================================
+    // Section 10d just logged out: confirm logged-out state and re-login cleanly via real Login UI!
+    assert.equal(fixture.isLoggedIn(), false, 'Expected fixture backend to be logged out after Section 10d');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginViaUi(page);
+    assert.equal(fixture.isLoggedIn(), true, 'Expected POST /api/login to authenticate fixture backend');
+
+    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
+    await selectWorkProject(page, 'prj_p12_auth');
+    await page.getByTestId('work-kc-card-dlv_p12_same_acct').waitFor({ state: 'visible' });
+    await assertNoHorizontalOverflow(page, '1440x900 P1-2 auth project');
+    await assertKnowledgeCandidatesInteractiveNotClipped(page, '1440x900 P1-2 auth project');
+
+    // 18a. Same-account preservation: hold POST .../approve (will fail 503), navigate Work -> Chat while
+    //      in-flight, let 503 settle while unmounted, return -> preserved across Work->Chat, project switch, & reload!
+    if ((await page.getByTestId('work-kc-editor-dlv_p12_same_acct').count()) === 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_p12_same_acct').click();
+      await page.getByTestId('work-kc-editor-dlv_p12_same_acct').waitFor({ state: 'visible' });
+    }
+    const sameAcctTitle = 'SAME_ACCOUNT_PRIVATE_RETRY_TITLE';
+    const sameAcctBody = 'SAME_ACCOUNT_PRIVATE_RETRY_BODY_MUST_SURVIVE_NAV_AND_RELOAD';
+    await page.getByTestId('work-kc-title-input-dlv_p12_same_acct').fill(sameAcctTitle);
+    await page.getByTestId('work-kc-body-input-dlv_p12_same_acct').fill(sameAcctBody);
+
+    fixture.faults.holdApproveDeliveries.add('dlv_p12_same_acct');
+    fixture.faults.fail503ApproveOnce.set('dlv_p12_same_acct', {
+      commitBefore503: false,
+      entryId: 'know_unused',
+    });
+    await page.getByTestId('work-kc-approve-btn-dlv_p12_same_acct').click();
+    await waitUntil(
+      () => (fixture.faults.heldApproveResolvers.get('dlv_p12_same_acct') || []).length > 0,
+      'Expected same-account POST .../approve to be held',
+    );
+    const storedBeforeSameAcctNav = await page.evaluate(
+      (k) => window.sessionStorage.getItem(k),
+      PENDING_STORAGE_KEY,
+    );
+    assert.ok(
+      storedBeforeSameAcctNav &&
+        storedBeforeSameAcctNav.includes(sameAcctTitle) &&
+        storedBeforeSameAcctNav.includes(sameAcctBody),
+      'Expected sessionStorage to persist same-account pending approval before navigation',
+    );
+
+    // Navigate Work -> Chat (unmounts ProjectKnowledgeCandidatesPanel) while POST is still in flight
+    await page.getByTestId('work-surface-chat').click();
+    await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+
+    // Settle held POST with 503 while on Chat (same account!)
+    await withExpectedHttpStatuses([503], async () => {
+      for (const resolve of (fixture.faults.heldApproveResolvers.get('dlv_p12_same_acct') || []).splice(0)) {
+        resolve();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    // Navigate back Chat -> Work -> prj_p12_auth -> pending retry + private title/body MUST be restored!
+    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
+    await selectWorkProject(page, 'prj_p12_auth');
+    await page.getByTestId('work-kc-uncertain-banner-dlv_p12_same_acct').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p12_same_acct').inputValue(), sameAcctTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p12_same_acct').inputValue(), sameAcctBody);
+
+    // Same-account project switch (prj_p12_auth -> prj_fast_b -> prj_p12_auth) preserves valid retry
+    await selectWorkProject(page, 'prj_fast_b');
+    await page.getByTestId('work-kc-card-dlv_fast_b_1').waitFor({ state: 'visible' });
+    await selectWorkProject(page, 'prj_p12_auth');
+    await page.getByTestId('work-kc-uncertain-banner-dlv_p12_same_acct').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p12_same_acct').inputValue(), sameAcctTitle);
+
+    // Full page.reload() preserves valid retry under the same account
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('work-kc-uncertain-banner-dlv_p12_same_acct').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_p12_same_acct').inputValue(), sameAcctTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_p12_same_acct').inputValue(), sameAcctBody);
+
+    // Cleanly dismiss before testing post-logout isolation
+    await page.getByTestId('work-kc-dismiss-pending-dlv_p12_same_acct').click();
+    await waitUntil(
+      async () =>
+        (await page.getByTestId('work-kc-uncertain-banner-dlv_p12_same_acct').count()) === 0 &&
+        (await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY)) === null,
+      'Dismissing same-account pending action must clear sessionStorage cleanly',
+    );
+
+    // 18b. P1-2 (1440x900): Delayed 503 settlement after real UI Logout MUST NEVER resurrect private title/body
+    if ((await page.getByTestId('work-kc-editor-dlv_p12_logout_503').count()) === 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_p12_logout_503').click();
+      await page.getByTestId('work-kc-editor-dlv_p12_logout_503').waitFor({ state: 'visible' });
+    }
+    const secret503Title = 'PRIVATE_SECRET_AFTER_LOGOUT_TITLE_503';
+    const secret503Body = 'PRIVATE_SECRET_AFTER_LOGOUT_BODY_503_CONFIDENTIAL';
+    await page.getByTestId('work-kc-title-input-dlv_p12_logout_503').fill(secret503Title);
+    await page.getByTestId('work-kc-body-input-dlv_p12_logout_503').fill(secret503Body);
+
+    fixture.faults.holdApproveDeliveries.add('dlv_p12_logout_503');
+    fixture.faults.fail503ApproveOnce.set('dlv_p12_logout_503', {
+      commitBefore503: false,
+      entryId: 'know_unused',
+    });
+    await page.getByTestId('work-kc-approve-btn-dlv_p12_logout_503').click();
+    await waitUntil(
+      () => (fixture.faults.heldApproveResolvers.get('dlv_p12_logout_503') || []).length > 0,
+      'Expected POST .../approve for dlv_p12_logout_503 to be held before logout',
+    );
+    const beforeLogout503Raw = await page.evaluate(
+      (k) => window.sessionStorage.getItem(k),
+      PENDING_STORAGE_KEY,
+    );
+    assert.ok(
+      beforeLogout503Raw &&
+        beforeLogout503Raw.includes(secret503Title) &&
+        beforeLogout503Raw.includes(secret503Body),
+      'Expected pending private draft to be stored in sessionStorage before logout (503 pass)',
+    );
+
+    // Real UI Logout: Work -> Chat -> Settings -> Logout
+    await logoutViaChatSettingsUi(page);
+    assert.equal(fixture.isLoggedIn(), false);
+    assert.equal(
+      await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY),
+      null,
+      'PENDING_STORAGE_KEY must be null immediately after logout (503 pass)',
+    );
+
+    // Release delayed 503 AFTER logout -> wait >= 300ms -> assert ZERO resurrection anywhere in sessionStorage!
+    await withExpectedHttpStatuses([503], async () => {
+      for (const resolve of (fixture.faults.heldApproveResolvers.get('dlv_p12_logout_503') || []).splice(0)) {
+        resolve();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    assert.equal(
+      await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY),
+      null,
+      'Delayed 503 after logout must NEVER resurrect PENDING_STORAGE_KEY',
+    );
+    const storageAfter503Logout = JSON.stringify(await getAllSessionStorageSnapshot(page));
+    assert.equal(
+      storageAfter503Logout.includes(secret503Title),
+      false,
+      `Found leaked private title in sessionStorage after delayed 503 post-logout: ${storageAfter503Logout}`,
+    );
+    assert.equal(
+      storageAfter503Logout.includes(secret503Body),
+      false,
+      `Found leaked private body in sessionStorage after delayed 503 post-logout: ${storageAfter503Logout}`,
+    );
+    assert.equal(
+      storageAfter503Logout.includes('dlv_p12_logout_503'),
+      false,
+      `Found leaked deliveryId in sessionStorage after delayed 503 post-logout: ${storageAfter503Logout}`,
+    );
+
+    // 18c. P1-2 (1024x768): Re-login via real Login UI, repeat with BOTH malformed 200 {} AND
+    //      malformed 200 HTML settling AFTER real UI Logout -> ZERO resurrection in sessionStorage!
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await loginViaUi(page);
+    assert.equal(fixture.isLoggedIn(), true);
+
+    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
+    await selectWorkProject(page, 'prj_p12_auth');
+    await page.getByTestId('work-kc-card-dlv_p12_logout_malformed').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-card-dlv_p12_logout_html').waitFor({ state: 'visible' });
+    await assertNoHorizontalOverflow(page, '1024x768 P1-2 auth project');
+    await assertKnowledgeCandidatesInteractiveNotClipped(page, '1024x768 P1-2 auth project');
+
+    const malformedLogoutCases = [
+      {
+        id: 'dlv_p12_logout_malformed',
+        fault: { kind: 'empty' },
+        title: 'PRIVATE_SECRET_AFTER_LOGOUT_TITLE_200_EMPTY',
+        body: 'PRIVATE_SECRET_AFTER_LOGOUT_BODY_200_EMPTY_CONFIDENTIAL',
+      },
+      {
+        id: 'dlv_p12_logout_html',
+        fault: { kind: 'html' },
+        title: 'PRIVATE_SECRET_AFTER_LOGOUT_TITLE_200_HTML',
+        body: 'PRIVATE_SECRET_AFTER_LOGOUT_BODY_200_HTML_CONFIDENTIAL',
+      },
+    ];
+    for (const tc of malformedLogoutCases) {
+      if ((await page.getByTestId(`work-kc-editor-${tc.id}`).count()) === 0) {
+        await page.getByTestId(`work-kc-toggle-editor-${tc.id}`).click();
+        await page.getByTestId(`work-kc-editor-${tc.id}`).waitFor({ state: 'visible' });
+      }
+      await page.getByTestId(`work-kc-title-input-${tc.id}`).fill(tc.title);
+      await page.getByTestId(`work-kc-body-input-${tc.id}`).fill(tc.body);
+      fixture.faults.holdApproveDeliveries.add(tc.id);
+      fixture.faults.malformed200ApproveOnce.set(tc.id, tc.fault);
+      await page.getByTestId(`work-kc-approve-btn-${tc.id}`).click();
+      await waitUntil(
+        () => (fixture.faults.heldApproveResolvers.get(tc.id) || []).length > 0,
+        `Expected POST .../approve for ${tc.id} to be held before logout`,
+      );
+    }
+
+    const beforeLogoutMalformedRaw = await page.evaluate(
+      (k) => window.sessionStorage.getItem(k),
+      PENDING_STORAGE_KEY,
+    );
+    for (const tc of malformedLogoutCases) {
+      assert.ok(
+        beforeLogoutMalformedRaw &&
+          beforeLogoutMalformedRaw.includes(tc.title) &&
+          beforeLogoutMalformedRaw.includes(tc.body),
+        `Expected sessionStorage to hold ${tc.id} private draft before logout`,
+      );
+    }
+
+    // Real UI Logout at 1024x768
+    await logoutViaChatSettingsUi(page);
+    assert.equal(fixture.isLoggedIn(), false);
+    assert.equal(
+      await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY),
+      null,
+      'PENDING_STORAGE_KEY must be null immediately after logout (malformed 200 pass)',
+    );
+
+    // Release BOTH delayed malformed 200 responses ({} and HTML) AFTER logout
+    for (const tc of malformedLogoutCases) {
+      for (const resolve of (fixture.faults.heldApproveResolvers.get(tc.id) || []).splice(0)) {
+        resolve();
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    assert.equal(
+      await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY),
+      null,
+      'Delayed malformed 200 ({} / HTML) after logout must NEVER resurrect PENDING_STORAGE_KEY',
+    );
+    const storageAfterMalformedLogout = JSON.stringify(await getAllSessionStorageSnapshot(page));
+    for (const tc of malformedLogoutCases) {
+      assert.equal(
+        storageAfterMalformedLogout.includes(tc.title),
+        false,
+        `Leaked ${tc.title} in sessionStorage after malformed 200 post-logout: ${storageAfterMalformedLogout}`,
+      );
+      assert.equal(
+        storageAfterMalformedLogout.includes(tc.body),
+        false,
+        `Leaked ${tc.body} in sessionStorage after malformed 200 post-logout: ${storageAfterMalformedLogout}`,
+      );
+      assert.equal(
+        storageAfterMalformedLogout.includes(tc.id),
+        false,
+        `Leaked ${tc.id} in sessionStorage after malformed 200 post-logout: ${storageAfterMalformedLogout}`,
+      );
+    }
+    console.log(
+      '[pass][FIXTURE] 18. P1-2 same-account retry preservation (Work->Chat, project switch, reload) & post-logout non-resurrection (503 @ 1440x900, malformed 200 {} & HTML @ 1024x768) verified',
     );
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
