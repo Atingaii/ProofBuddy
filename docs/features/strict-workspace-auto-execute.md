@@ -72,11 +72,11 @@ the resolved filesystem object.
 
 The Bridge anchors runtime refreshes to the private runtime root. Chat image
 staging uses a fresh directory beneath the configured workspace. In strict
-mode the Bridge validates the orchestration directory before preparing files.
+mode the Bridge validates the chat or orchestration directory before staging.
 The preparation code opens that directory through the configured workspace
-root. Orchestration uploads, archive contents and proof records are written
-through the opened directory. The original upload and proof paths remain
-available to the native session.
+root for orchestration uploads, archive contents and proof records. File
+preparation and orchestration source checks use the resolved directory. The
+native session keeps its stored working-directory identity for resumption.
 
 The Bridge deliberately uses one filesystem boundary in this profile. Codex is
 started with its `dangerFullAccess`/bypass sandbox setting only *inside* the

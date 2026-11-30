@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -3177,8 +3179,19 @@ func TestOrchestrationStagingRequiresStrictWorkspace(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("staging changed the directory outside the workspace: %v (%v)", entries, err)
 	}
+	workspace, err := canonicalDirectory(cfg.Bridge.CWD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootResult, err := prepareFormalProofHarness(&cfg, payload, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootResult.ProjectDir != workspace || rootResult.RunDir != workspace || !strings.Contains(rootResult.Prompt, workspace+"\n") {
+		t.Fatalf("strict binding root is not a canonical project path: %+v", rootResult)
+	}
 
-	project := filepath.Join(cfg.Bridge.CWD, "project")
+	project := filepath.Join(workspace, "project")
 	if err := os.Mkdir(project, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -3197,6 +3210,66 @@ func TestOrchestrationStagingRequiresStrictWorkspace(t *testing.T) {
 		if err != nil || string(content) != "thy" {
 			t.Fatalf("staged file %s = %q (%v)", path, content, err)
 		}
+	}
+}
+
+func TestFormalProofWorkspaceExtractsTarAndPreservesExistingMode(t *testing.T) {
+	for _, compressed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(compressed), func(t *testing.T) {
+			project := t.TempDir()
+			dir := filepath.Join(project, "main")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			entry := filepath.Join(dir, "check.sh")
+			if err := os.WriteFile(entry, []byte("old"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var raw bytes.Buffer
+			var writer io.Writer = &raw
+			name := "project.tar"
+			var compressor *gzip.Writer
+			if compressed {
+				compressor = gzip.NewWriter(&raw)
+				writer = compressor
+				name += ".gz"
+			}
+			archive := tar.NewWriter(writer)
+			for _, directory := range []string{"./", "./main/"} {
+				if err := archive.WriteHeader(&tar.Header{Name: directory, Typeflag: tar.TypeDir, Mode: 0o700}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const source = "echo ready\n"
+			if err := archive.WriteHeader(&tar.Header{Name: "./main/check.sh", Mode: 0o600, Size: int64(len(source))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(archive, source); err != nil {
+				t.Fatal(err)
+			}
+			if err := archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if compressor != nil {
+				if err := compressor.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := config.Default()
+			cfg.Bridge.CWD, cfg.Bridge.StrictWorkspace = project, true
+			payload := protocol.OrchestrationStartPayload{RunID: "orc_tar", Prompt: "Review the project", Files: []protocol.AttachmentPayload{{Name: name, Size: int64(raw.Len()), Data: base64.StdEncoding.EncodeToString(raw.Bytes())}}}
+			if _, err := prepareFormalProofHarness(&cfg, payload, ""); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(entry)
+			if err != nil || string(body) != source {
+				t.Fatalf("imported file = %q (%v)", body, err)
+			}
+			info, err := os.Stat(entry)
+			if err != nil || info.Mode().Perm() != 0o700 {
+				t.Fatalf("original file mode was lost: %v (%v)", info, err)
+			}
+		})
 	}
 }
 

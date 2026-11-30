@@ -58,6 +58,11 @@ func (m *SessionManager) open(sid, remoteThreadID, cwd, runtime string, out chan
 	if sid == "" {
 		return errors.New("sid is required")
 	}
+	if m.cfg.Bridge.StrictWorkspace {
+		if _, _, err := strictWorkspaceDirectory(m.cfg.Bridge.CWD, cwd); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	if existing := m.sessions[sid]; existing != nil {
 		if existing.runtime != runtime {
@@ -143,7 +148,19 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 		send(out, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{Code: code, Message: err.Error(), RunID: runID, PromptID: promptID}))
 		return
 	}
-	preparedContent, cleanup, err := m.preparePromptContent(sid, content, payload.Attachments)
+	m.mu.Lock()
+	cwd := s.cwd
+	m.mu.Unlock()
+	code := "ATTACHMENT_ERROR"
+	if m.cfg.Bridge.StrictWorkspace {
+		if _, _, err = strictWorkspaceDirectory(m.cfg.Bridge.CWD, cwd); err != nil {
+			code = "WORKSPACE_UNAVAILABLE"
+		}
+	}
+	var cleanup func()
+	if err == nil {
+		content, cleanup, err = m.preparePromptContent(sid, content, payload.Attachments)
+	}
 	if err != nil {
 		cancel()
 		m.mu.Lock()
@@ -152,15 +169,12 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 		s.runID = ""
 		s.promptID = ""
 		m.mu.Unlock()
-		send(out, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{Code: "ATTACHMENT_ERROR", Message: err.Error(), RunID: runID, PromptID: promptID}))
+		send(out, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{Code: code, Message: err.Error(), RunID: runID, PromptID: promptID}))
 		return
 	}
 	defer cleanup()
 
 	approvals := sessionApprovalRequester{manager: m, sid: sid, runID: runID, promptID: promptID}
-	m.mu.Lock()
-	cwd := s.cwd
-	m.mu.Unlock()
 
 	var (
 		result        RunnerResult
@@ -216,7 +230,7 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 	if err == nil {
 		result, err = m.runChatPromptAttempt(ctx, s.runner, sessionRunner, chatPromptAttemptRequest{
 			sid:            sid,
-			content:        preparedContent,
+			content:        content,
 			remoteThreadID: currentThreadID,
 			runID:          runID,
 			promptID:       promptID,

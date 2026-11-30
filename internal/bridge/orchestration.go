@@ -837,6 +837,7 @@ func (m *OrchestrationManager) cancelApprovals(runID string) {
 
 func (m *OrchestrationManager) run(ctx context.Context, payload protocol.OrchestrationStartPayload) {
 	runCWD := m.cwd(payload)
+	projectDir := runCWD
 	var taskRuntime string
 	var sessionState orchestrationSessionState
 	var confirmedBinding *protocol.TaskNativeBinding
@@ -858,10 +859,12 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		m.emit(payload.RunID, event)
 	}
 	if m.cfg.Bridge.StrictWorkspace {
-		if _, _, err := strictWorkspaceDirectory(m.cfg.Bridge.CWD, runCWD); err != nil {
+		_, directory, err := strictWorkspaceDirectory(m.cfg.Bridge.CWD, runCWD)
+		if err != nil {
 			emit(protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
 			return
 		}
+		projectDir = directory
 	}
 	if payload.TaskGraph != nil && len(payload.TaskGraph.Tasks) == 1 {
 		task := payload.TaskGraph.Tasks[0]
@@ -882,7 +885,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	if payload.Template != "" || (payload.ProjectTask != nil && payload.TaskGraph != nil) {
 		defer m.closeNativeSession(payload.RunID)
 	}
-	leanAudit := m.leanSubmissionScope(ctx, payload, runCWD)
+	leanAudit := m.leanSubmissionScope(ctx, payload, projectDir)
 	profile := normalizeOrchestrationProfile(payload.Profile)
 	verificationMode := protocol.NormalizeVerificationMode(payload.VerificationMode)
 	if verificationMode != protocol.VerificationModeAgent {
@@ -891,7 +894,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	}
 	var bootstrapNote string
 	if profile == bridgeprofiles.Formal() {
-		harness, err := prepareFormalProofHarness(m.cfg, payload, runCWD)
+		harness, err := prepareFormalProofHarness(m.cfg, payload, projectDir)
 		if err != nil {
 			emit(protocol.OrchestrationEventPayload{
 				Kind:   "run.error",
@@ -904,7 +907,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		payload.Files = nil
 		bootstrapNote = harness.BootstrapNote
 	} else {
-		preparedPrompt, _, err := PrepareOrchestrationPromptFiles(m.cfg, runCWD, payload.RunID, payload.Prompt, payload.Files)
+		preparedPrompt, _, err := PrepareOrchestrationPromptFiles(m.cfg, projectDir, payload.RunID, payload.Prompt, payload.Files)
 		if err != nil {
 			emit(protocol.OrchestrationEventPayload{
 				Kind:   "run.error",
@@ -1159,10 +1162,10 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		var reviewSource string
 		var projectSource projectSourceSnapshot
 		if taskRuntime == protocol.ChatRuntimeAntigravity {
-			reviewSource = completionSourceDigest(ctx, runCWD)
+			reviewSource = completionSourceDigest(ctx, projectDir)
 		}
 		if payload.ProjectTask != nil && shouldRunAgentVerifier(payload) {
-			projectSource = verifyProjectSource(ctx, runCWD)
+			projectSource = verifyProjectSource(ctx, projectDir)
 		}
 		record, turnStatus, err := m.reviewedRelayTurn(ctx, leanAudit, payload, turnID, role, cli, workerSlot, prompt, &sessionState, runCWD)
 		turnCompletedAt := time.Now()
@@ -1232,7 +1235,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		reviewerBoundary := shouldRunAgentVerifier(payload)
 		shouldRunVerifier := turnStatus == "success" && (reviewerBoundary || (payload.Template == "" && payload.ProjectTask == nil && leanAudit == nil && completionCandidate(payload, record)))
 		if shouldRunVerifier {
-			sourceBefore := verificationSourceDigest(ctx, runCWD, leanAudit)
+			sourceBefore := verificationSourceDigest(ctx, projectDir, leanAudit)
 			sample := completionSample(payload, record, sourceBefore)
 			sample.Plateau = reviewerBoundary && completionPlateau(payload.CompletionHistory, sample)
 			if sample.Plateau {
@@ -1246,7 +1249,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			} else {
 				verdict, verifierAgents = m.evaluateAgentVerifierQuorum(ctx, payload, mode, profile, workerPair, firstCLI, history)
 			}
-			sourceAfter := verificationSourceDigest(ctx, runCWD, leanAudit)
+			sourceAfter := verificationSourceDigest(ctx, projectDir, leanAudit)
 			if (leanAudit != nil && (sourceBefore == "" || sourceAfter == "")) || (sourceBefore != "" && sourceAfter != "" && sourceBefore != sourceAfter) {
 				verdict = protocol.VerifierVerdict{Status: verifierVerdictContinue, Reason: "source changed during independent verification; rerun verification on the final source", Checkers: []protocol.VerifierCheck{verifierCheckContinue("source-integrity", "source changed during verification")}}
 			}
@@ -1293,7 +1296,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			}
 			if verdict.Status == verifierVerdictPass {
 				if payload.ProjectTask != nil && reviewerBoundary && projectSource.head != "" {
-					projectEvidence = projectVerification(payload, projectSource, verifyProjectSource(ctx, runCWD), record.Tools)
+					projectEvidence = projectVerification(payload, projectSource, verifyProjectSource(ctx, projectDir), record.Tools)
 				}
 				terminalReason = "verified-early"
 				break

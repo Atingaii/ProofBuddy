@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,7 +74,7 @@ func prepareFormalProofHarness(cfg *config.Config, payload protocol.Orchestratio
 		return formalProofHarnessResult{}, err
 	}
 	defer root.Close()
-	projectDir := root.Name()
+	projectDir := filepath.Clean(root.Name())
 	notesPath := filepath.Join(".codex-bridge", "proof-notes", safeFileName(payload.RunID)+".md")
 	result := formalProofHarnessResult{
 		RunDir:     projectDir,
@@ -109,7 +110,7 @@ func prepareFormalProofHarness(cfg *config.Config, payload protocol.Orchestratio
 		if err := materializeFormalProofProjectFiles(root, decoded, &result); err != nil {
 			return result, err
 		}
-		result.Assistant = detectProofAssistantForTask(projectDir, exactOrchestrationTaskPrompt(payload))
+		result.Assistant = detectProofAssistantForTask(root.FS(), exactOrchestrationTaskPrompt(payload))
 		if result.Assistant == "" {
 			result.Assistant = "unknown"
 		}
@@ -127,7 +128,7 @@ func prepareFormalProofHarness(cfg *config.Config, payload protocol.Orchestratio
 	} else if !notesExist {
 		return result, errors.New("formal-proof notes disappeared after prompt preparation")
 	}
-	result.Assistant = detectProofAssistantForTask(projectDir, exactOrchestrationTaskPrompt(payload))
+	result.Assistant = detectProofAssistantForTask(root.FS(), exactOrchestrationTaskPrompt(payload))
 	if result.Assistant == "" {
 		result.Assistant = "unknown"
 	}
@@ -210,6 +211,9 @@ func openOrchestrationProject(cfg *config.Config, cwd string) (*os.Root, error) 
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
+	}
+	if relative == "." {
+		return root, nil
 	}
 	defer root.Close()
 	return root.OpenRoot(relative)
@@ -299,7 +303,7 @@ func materializeFormalProofProjectFiles(root *os.Root, files []formalProofHarnes
 			if err != nil {
 				return fmt.Errorf("choose project path for %q: %w", file.Name, err)
 			}
-			if err := writeRootFile(root, target, file.Raw, 0o600); err != nil {
+			if err := copyFormalProofProjectFile(root, target, bytes.NewReader(file.Raw)); err != nil {
 				return fmt.Errorf("write project file %q: %w", file.Name, err)
 			}
 			result.Copied = append(result.Copied, filepath.ToSlash(target))
@@ -361,11 +365,12 @@ func extractFormalProofZip(root *os.Root, raw []byte) ([]string, error) {
 	}
 	var entries []string
 	for _, item := range reader.File {
-		target, err := formalProofArchivePath(item.Name)
+		isDir := item.FileInfo().IsDir()
+		target, err := formalProofArchivePath(item.Name, isDir)
 		if err != nil {
 			return nil, err
 		}
-		if item.FileInfo().IsDir() {
+		if isDir {
 			if err := root.MkdirAll(target, 0o700); err != nil {
 				return nil, err
 			}
@@ -375,7 +380,7 @@ func extractFormalProofZip(root *os.Root, raw []byte) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		err = copyRootFile(root, target, src, 0o600)
+		err = copyFormalProofProjectFile(root, target, src)
 		_ = src.Close()
 		if err != nil {
 			return nil, err
@@ -406,7 +411,7 @@ func extractFormalProofTar(root *os.Root, raw []byte, gz bool) ([]string, error)
 		if err != nil {
 			return nil, err
 		}
-		target, err := formalProofArchivePath(header.Name)
+		target, err := formalProofArchivePath(header.Name, header.Typeflag == tar.TypeDir)
 		if err != nil {
 			return nil, err
 		}
@@ -416,7 +421,7 @@ func extractFormalProofTar(root *os.Root, raw []byte, gz bool) ([]string, error)
 				return nil, err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := copyRootFile(root, target, tr, 0o600); err != nil {
+			if err := copyFormalProofProjectFile(root, target, tr); err != nil {
 				return nil, err
 			}
 			entries = append(entries, filepath.ToSlash(target))
@@ -429,12 +434,24 @@ func extractFormalProofTar(root *os.Root, raw []byte, gz bool) ([]string, error)
 	return entries, nil
 }
 
-func formalProofArchivePath(name string) (string, error) {
+func formalProofArchivePath(name string, isDir bool) (string, error) {
 	clean := filepath.Clean(strings.TrimSpace(name))
-	if clean == "." || !filepath.IsLocal(clean) {
+	if (!isDir && clean == ".") || !filepath.IsLocal(clean) {
 		return "", fmt.Errorf("unsafe archive path %q", name)
 	}
 	return clean, nil
+}
+
+func copyFormalProofProjectFile(root *os.Root, path string, src io.Reader) error {
+	mode := os.FileMode(0o600)
+	info, err := root.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm()
+	}
+	return copyRootFile(root, path, src, mode)
 }
 
 func writeFormalProofNotes(root *os.Root, path string, payload protocol.OrchestrationStartPayload, assistant string, files []formalProofHarnessFile) error {
@@ -589,13 +606,9 @@ func formatFormalProofFollowupBlock(total int, followups []formalProofFollowup) 
 	return b.String()
 }
 
-func detectProofAssistant(projectDir string) string {
-	return detectProofAssistantForTask(projectDir, "")
-}
-
-func detectProofAssistantForTask(projectDir, prompt string) string {
+func detectProofAssistantForTask(project fs.FS, prompt string) string {
 	var hasThy, hasCoq, hasLean, hasLake bool
-	_ = filepath.WalkDir(projectDir, func(path string, d os.DirEntry, err error) error {
+	_ = fs.WalkDir(project, ".", func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}

@@ -27,6 +27,9 @@ func (m *SessionManager) preparePromptContent(sid, content string, attachments [
 		return "", func() {}, errors.New("invalid attachment session")
 	}
 	workspace, err := filepath.Abs(expandHome(baseDir))
+	if m.cfg.Bridge.StrictWorkspace {
+		workspace, err = canonicalDirectory(baseDir)
+	}
 	if err != nil {
 		return "", func() {}, err
 	}
