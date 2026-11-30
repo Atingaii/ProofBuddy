@@ -82,6 +82,8 @@ func run(args []string) error {
 		return runUser(cfg, args)
 	case "enroll":
 		return runEnroll(cfg, args)
+	case "claim-legacy-agent":
+		return runClaimLegacyAgent(cfg, args)
 	case "help", "-h", "--help":
 		printUsage()
 		return nil
@@ -394,6 +396,40 @@ func runEnroll(cfg *config.Config, args []string) error {
 	return nil
 }
 
+func runClaimLegacyAgent(cfg *config.Config, args []string) error {
+	fs := flag.NewFlagSet("claim-legacy-agent", flag.ContinueOnError)
+	machineID := fs.String("machine-id", "", "existing unowned machine ID")
+	username := fs.String("username", "", "existing account username")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	machine, name := strings.TrimSpace(*machineID), strings.TrimSpace(*username)
+	if machine == "" || name == "" || fs.NArg() != 0 {
+		return errors.New("claim-legacy-agent requires --machine-id and --username")
+	}
+	st, err := store.Open(cfg.Hub.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	user, err := st.UserByUsername(ctx, name)
+	if err != nil {
+		return fmt.Errorf("lookup account: %w", err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, machine, user.ID); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return errors.New("machine is not an active unowned legacy machine or has work owned by another account")
+		}
+		return err
+	}
+	fmt.Println("Legacy machine ownership assigned. Reconnect with an enroll token from the selected account.")
+	return nil
+}
+
 func printUsage() {
 	fmt.Println(`ProofBuddy
 Remote browser chat + multi-CLI orchestration for Codex/Claude CLIs on a private machine.
@@ -402,6 +438,8 @@ Hub (public server):
   codex-bridge hub                 Run the public Hub server
   codex-bridge user --username u --password p   Create or update a login user
   codex-bridge enroll [--ttl 24h]  Mint an enroll token for a new endpoint
+  codex-bridge claim-legacy-agent --machine-id id --username u
+                                   Assign an existing legacy machine to its owner
 
 Endpoint (private machine):
   codex-bridge link <token>        Recommended. Start in the background (systemd with

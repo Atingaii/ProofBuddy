@@ -28,6 +28,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, uid str
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load session")
 		return
 	}
+	if _, err := s.store.AgentByIDForUser(r.Context(), session.AgentID, uid, false); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			serverutil.WriteError(w, http.StatusNotFound, "NOT_FOUND", "session machine not found")
+			return
+		}
+		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load session machine")
+		return
+	}
 
 	upgrader := websocket.Upgrader{CheckOrigin: s.checkOrigin}
 	ws, err := upgrader.Upgrade(w, r, nil)

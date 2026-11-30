@@ -84,6 +84,9 @@ Partition the recent session and run lists in the frontend:
 - The Hub checks the Bridge assignment before broadcasting orchestration
   approvals. Chat status frames use the same session ownership check as
   chat output. Unsupported frames are ignored.
+- The Hub limits buffered chat output by response size, aggregate bytes and
+  session count. It discards a Bridge's buffers when interrupted work is
+  settled after the reconnect grace period.
 - Frontend local storage gains `codexBridge.activeSessionByAgent`.
 - Frontend local storage gains `codexBridge.activeOrchestrationRunByAgent`.
 

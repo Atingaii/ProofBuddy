@@ -299,6 +299,45 @@ func TestAgentOwnershipCannotBeReassignedByReconnect(t *testing.T) {
 	}
 }
 
+func TestLegacyMachineOwnerRequiresExplicitClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+	owner, err := st.UpsertUser(ctx, "existing-owner", "long-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.UpsertUser(ctx, "other-account", "long-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := st.UpsertAgent(ctx, "Legacy machine", "legacy-machine", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, owner.ID, legacy.ID, "Existing session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgentForUser(ctx, owner.ID, "Ordinary enrollment", legacy.MachineID, "", "", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ordinary enrollment error = %v", err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, legacy.MachineID, other.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting migration error = %v", err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, legacy.MachineID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	reconnected, err := st.UpsertAgentForUser(ctx, owner.ID, "Reconnected", legacy.MachineID, "", "", nil)
+	if err != nil || reconnected.ID != legacy.ID || reconnected.UserID != owner.ID {
+		t.Fatalf("reconnected machine = %#v, %v", reconnected, err)
+	}
+	persisted, err := st.SessionByID(ctx, session.ID, owner.ID)
+	if err != nil || persisted.AgentID != legacy.ID {
+		t.Fatalf("existing session = %#v, %v", persisted, err)
+	}
+}
+
 func TestStoreRejectsQuotedEmptyPasswords(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)

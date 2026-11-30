@@ -125,7 +125,7 @@ func (s *Server) registerBridge(ctx context.Context, ws *websocket.Conn, reg pro
 		return store.Agent{}, nil, err
 	}
 	if err == nil {
-		if previous.ConnectionMode != enroll.ConnectionMode || (previous.UserID != "" && previous.UserID != enroll.UserID) {
+		if previous.ConnectionMode != enroll.ConnectionMode || previous.UserID != enroll.UserID {
 			return store.Agent{}, nil, store.ErrConflict
 		}
 		if reg.Instance != "" && previous.Instance != "" && previous.Instance != reg.Instance {
@@ -288,6 +288,7 @@ func (s *Server) settleOfflineBridge(ctx context.Context, agentID, reason string
 // settleBridgeInterruptedWork runs with bridgeRecoveryMu held and before the
 // new connection can receive work. Never replay a claimed or running attempt.
 func (s *Server) settleBridgeInterruptedWork(ctx context.Context, agentID, reason string) error {
+	s.clearAssistantBuffersForAgent(agentID)
 	if _, err := s.store.RecoverTaskGraphsForAgent(ctx, agentID, reason); err != nil {
 		return err
 	}
@@ -351,7 +352,7 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 	case protocol.TypeSessionUpdate:
 		payload, err := protocol.Decode[protocol.SessionUpdatePayload](env)
 		if err == nil {
-			s.appendAssistantDelta(env.Sid, payload.Delta, payload.Content)
+			s.appendAssistantDelta(agentID, env.Sid, payload.Delta, payload.Content)
 		}
 		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypePromptComplete:
@@ -481,8 +482,8 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 		}))
 		return
 	}
-	if int64(len(content)) > s.cfg.Hub.MaxAssistantMessageBytes {
-		content = content[:s.cfg.Hub.MaxAssistantMessageBytes] + "\n\n[truncated by hub]"
+	if limit := s.assistantMessageLimit(); int64(len(content)) > limit {
+		content = content[:limit] + assistantTruncationNotice
 	}
 	completed, err := s.store.CompleteActiveChatRun(ctx, env.Sid, active.ID, store.ChatRunCompletion{
 		Content:        content,
@@ -524,38 +525,6 @@ func (s *Server) updateSessionRemoteThreadBySID(ctx context.Context, sid, remote
 		return nil
 	}
 	return s.store.UpdateSessionRemoteThreadByID(ctx, sid, remoteThreadID)
-}
-
-func (s *Server) appendAssistantDelta(sid, delta, content string) {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	if delta != "" {
-		s.buffers[sid] += delta
-		return
-	}
-	if content != "" {
-		s.buffers[sid] = content
-	}
-}
-
-func (s *Server) consumeAssistantBuffer(sid string) string {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	content := s.buffers[sid]
-	delete(s.buffers, sid)
-	return content
-}
-
-func (s *Server) currentAssistantBuffer(sid string) string {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	return s.buffers[sid]
-}
-
-func (s *Server) clearAssistantBuffer(sid string) {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	delete(s.buffers, sid)
 }
 
 func (s *Server) checkOrigin(r *http.Request) bool {

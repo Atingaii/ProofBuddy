@@ -13,24 +13,42 @@ import (
 )
 
 func TestAssistantBufferDeltaAndContentSemantics(t *testing.T) {
-	s := &Server{buffers: make(map[string]string)}
+	cfg := config.Default()
+	s := &Server{cfg: &cfg, buffers: make(map[string]*assistantBuffer)}
 
-	s.appendAssistantDelta("sid", "hel", "")
-	s.appendAssistantDelta("sid", "lo", "")
+	s.appendAssistantDelta("agent", "sid", "hel", "")
+	s.appendAssistantDelta("agent", "sid", "lo", "")
 	if got := s.consumeAssistantBuffer("sid"); got != "hello" {
 		t.Fatalf("delta buffer = %q", got)
 	}
 
-	s.appendAssistantDelta("sid", "draft", "")
-	s.appendAssistantDelta("sid", "", "final")
+	s.appendAssistantDelta("agent", "sid", "draft", "")
+	s.appendAssistantDelta("agent", "sid", "", "final")
 	if got := s.consumeAssistantBuffer("sid"); got != "final" {
 		t.Fatalf("content should replace delta buffer, got %q", got)
 	}
 
-	s.appendAssistantDelta("sid", "", "first")
-	s.appendAssistantDelta("sid", "", "second")
+	s.appendAssistantDelta("agent", "sid", "", "first")
+	s.appendAssistantDelta("agent", "sid", "", "second")
 	if got := s.consumeAssistantBuffer("sid"); got != "second" {
 		t.Fatalf("latest content should win, got %q", got)
+	}
+}
+
+func TestAssistantBufferClipsOutputAndFreesSettledBridgeCapacity(t *testing.T) {
+	cfg := config.Default()
+	cfg.Hub.MaxAssistantMessageBytes = 5
+	s := &Server{cfg: &cfg, buffers: make(map[string]*assistantBuffer)}
+	s.appendAssistantDelta("agent", "sid", "hello", "")
+	s.appendAssistantDelta("agent", "sid", " world", "")
+	if got := s.consumeAssistantBuffer("sid"); got != "hello"+assistantTruncationNotice {
+		t.Fatalf("bounded assistant buffer = %q", got)
+	}
+	s.appendAssistantDelta("agent", "sid", "", "abc")
+	s.appendAssistantDelta("other-agent", "other-sid", "", "xy")
+	s.clearAssistantBuffersForAgent("agent")
+	if s.currentAssistantBuffer("sid") != "" || s.currentAssistantBuffer("other-sid") != "xy" || s.bufferBytes != 2 {
+		t.Fatal("settling the Bridge did not release only its buffer capacity")
 	}
 }
 

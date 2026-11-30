@@ -68,10 +68,11 @@ type Server struct {
 	httpSrv              *http.Server
 	rollouts             rollout.Evaluator
 
-	buffersMu sync.Mutex
-	buffers   map[string]string
-	ownersMu  sync.RWMutex
-	owners    map[string]string
+	buffersMu   sync.Mutex
+	buffers     map[string]*assistantBuffer
+	bufferBytes int64
+	ownersMu    sync.RWMutex
+	owners      map[string]string
 
 	leasesMu sync.Mutex
 	leases   map[string]*browserSessionLease
@@ -98,7 +99,7 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 		signer:                 auth.NewSigner(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenTTL.Duration),
 		rollouts:               rollout.New(cfg.Hub.FeatureRollouts),
 		pool:                   NewPool(),
-		buffers:                make(map[string]string),
+		buffers:                make(map[string]*assistantBuffer),
 		owners:                 make(map[string]string),
 		leases:                 make(map[string]*browserSessionLease),
 		rates:                  make(map[[sha256.Size]byte]rateBucket),

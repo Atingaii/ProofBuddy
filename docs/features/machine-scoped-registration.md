@@ -74,6 +74,14 @@ repair(agent id) -> reuse registered machine id and registration mode
 - 过期令牌、重复操作、注册回应丢失、旧版本回退有明确结果。
 - 老端点、原生会话和修复仍可用。迁移不扩展目录权限，不影响其他活跃 Bridge。
 
+## 旧机器归属迁移
+
+当旧机器没有账号归属时，普通注册不能接管原记录。维护人员先停止该旧 Bridge，
+再从 Hub 所在机器运行 `codex-bridge claim-legacy-agent --machine-id <id> --username <user>`。
+只有现有账号可认领未删除、无归属且没有其他账号原工作记录的机器。认领保留机器和
+Agent ID，原有历史留在原位置。用该账号签发的注册令牌重新连接后，原账号恢复调度。
+若存量工作同时属于不同账号，维护人员先核对归属，再选择分别保留历史的迁移方案。
+
 ## Reviewer Q&A
 
 **为什么不能直接把相同 hostname 合并？** hostname 会重名或变化。存量端点

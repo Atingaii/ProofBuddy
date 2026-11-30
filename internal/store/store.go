@@ -1448,10 +1448,6 @@ func (s *Store) UpsertAgentForUserWithMode(ctx context.Context, userID, name, ma
 		INSERT INTO agents (id, user_id, name, machine_id, hostname, instance, working_dirs_json, connection_mode, last_seen_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(machine_id) DO UPDATE SET
-			user_id = CASE
-				WHEN agents.user_id IS NULL OR agents.user_id = '' THEN excluded.user_id
-				ELSE agents.user_id
-			END,
 			name = excluded.name,
 			hostname = excluded.hostname,
 			instance = excluded.instance,
@@ -1459,7 +1455,7 @@ func (s *Store) UpsertAgentForUserWithMode(ctx context.Context, userID, name, ma
 			deleted_at = NULL,
 			last_seen_at = excluded.last_seen_at
 		WHERE agents.connection_mode = excluded.connection_mode
-		  AND (agents.user_id IS NULL OR agents.user_id = '' OR agents.user_id = excluded.user_id)
+		  AND COALESCE(agents.user_id, '') = COALESCE(excluded.user_id, '')
 	`, id, nullString(userID), name, machineID, hostname, instance, string(workingDirsJSON), mode, now)
 	if err != nil {
 		return Agent{}, err
@@ -1468,10 +1464,42 @@ func (s *Store) UpsertAgentForUserWithMode(ctx context.Context, userID, name, ma
 	if err != nil {
 		return Agent{}, err
 	}
-	if agent.ConnectionMode != mode || (userID != "" && agent.UserID != userID) {
+	if agent.ConnectionMode != mode || agent.UserID != userID {
 		return Agent{}, ErrConflict
 	}
 	return agent, nil
+}
+
+// ClaimLegacyAgent assigns an owner without changing the endpoint identity or
+// moving history. Called only by the Hub operator CLI.
+func (s *Store) ClaimLegacyAgent(ctx context.Context, machineID, userID string) error {
+	if machineID == "" || userID == "" {
+		return ErrUnauthorized
+	}
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE agents SET user_id = :owner
+		WHERE machine_id = :machine AND deleted_at IS NULL AND COALESCE(user_id, '') = '' AND connection_mode = ''
+		  AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM orchestration_runs WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM projects WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM runtime_asset_assignments WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM cli_config_active_presets WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (
+			  SELECT 1 FROM cli_config_preset_credentials c JOIN cli_config_presets p ON p.id = c.preset_id
+			  WHERE c.agent_id = agents.id AND p.user_id <> :owner
+		  )
+	`, sql.Named("owner", userID), sql.Named("machine", machineID))
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) AgentByMachineID(ctx context.Context, machineID string) (Agent, error) {
