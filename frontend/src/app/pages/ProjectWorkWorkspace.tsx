@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Archive,
   ArrowLeft,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -63,6 +64,10 @@ import {
 } from '../components/project-work/ProjectForms';
 import { RequirementDetailPanel } from '../components/project-work/RequirementDetailPanel';
 import { TaskExecutionInspector } from '../components/project-work/TaskExecutionInspector';
+import {
+  ProjectSchedulesPanel,
+  type ScheduleCreateTrigger,
+} from '../components/project-work/ProjectSchedulesPanel';
 import '../components/project-work/project-work.css';
 
 type TaskFilterMode = 'all' | 'linked' | 'standalone' | 'needs_review';
@@ -152,6 +157,8 @@ export function ProjectWorkWorkspace({
   const [loadingOlderVersions, setLoadingOlderVersions] = useState(false);
   const [reqHistoryError, setReqHistoryError] = useState('');
   const [taskRefreshKey, setTaskRefreshKey] = useState(0);
+  const [scheduleRefreshKey, setScheduleRefreshKey] = useState(0);
+  const [scheduleDraftRequest, setScheduleDraftRequest] = useState<ScheduleCreateTrigger | null>(null);
 
   // Single-layer modal dialog state (at most one active at a time)
   const [activeDialog, setActiveDialog] = useState<
@@ -163,6 +170,7 @@ export function ProjectWorkWorkspace({
   const historyReqGenRef = useRef(0);
   const focusedTaskRef = useRef<HTMLElement | null>(null);
   const lastScrolledDeepLinkRef = useRef('');
+  const scheduleDraftNonceRef = useRef(0);
 
   // Ensure a deep-linked task is never hidden behind a stale task or requirement filter.
   useEffect(() => {
@@ -295,11 +303,13 @@ export function ProjectWorkWorkspace({
       setLoadingProject(false);
       setTaskFilter('all');
       setOnlySelectedRequirementTasks(false);
+      setScheduleDraftRequest(null);
       return;
     }
     setProjectDetail((prev) => (prev?.project.id === routeProjectId ? prev : null));
     setTaskFilter('all');
     setOnlySelectedRequirementTasks(false);
+    setScheduleDraftRequest(null);
     const controller = new AbortController();
     void loadProjectDetail(routeProjectId, controller.signal);
     return () => controller.abort();
@@ -616,6 +626,7 @@ export function ProjectWorkWorkspace({
     } catch {
       // Optimistic reconciliation already reflects the persisted revision response.
     }
+    setScheduleRefreshKey((prev) => prev + 1);
   };
 
   const handleCopyCwd = async (cwd: string) => {
@@ -633,6 +644,7 @@ export function ProjectWorkWorkspace({
     void loadSidebarData();
     if (routeProjectId) {
       void loadProjectDetail(routeProjectId);
+      setScheduleRefreshKey((prev) => prev + 1);
       if (routeRequirementId) {
         void loadRequirementHistoryData(routeProjectId, routeRequirementId);
       }
@@ -645,6 +657,7 @@ export function ProjectWorkWorkspace({
   const handleTaskMutated = useCallback(() => {
     if (routeProjectId) {
       void reconcileFreshProjectWork(routeProjectId);
+      setScheduleRefreshKey((prev) => prev + 1);
     }
     void listProjectMachines()
       .then((machineList) => {
@@ -1632,19 +1645,37 @@ export function ProjectWorkWorkspace({
                               </div>
 
                               <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                                <Button
-                                  type="button"
-                                  variant={isFocusedTask ? 'primary' : 'secondary'}
-                                  size="sm"
-                                  className="gap-1.5"
-                                  onClick={() => handleSelectTask(task.id)}
-                                  aria-current={isFocusedTask ? 'true' : undefined}
-                                  data-testid={`work-task-inspect-${task.id}`}
-                                >
-                                  <Play className="h-3 w-3 shrink-0" />
-                                  <span>{et.inspectTaskExecution}</span>
-                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                                </Button>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    type="button"
+                                    variant={isFocusedTask ? 'primary' : 'secondary'}
+                                    size="sm"
+                                    className="gap-1.5"
+                                    onClick={() => handleSelectTask(task.id)}
+                                    aria-current={isFocusedTask ? 'true' : undefined}
+                                    data-testid={`work-task-inspect-${task.id}`}
+                                  >
+                                    <Play className="h-3 w-3 shrink-0" />
+                                    <span>{et.inspectTaskExecution}</span>
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                  </Button>
+                                  {!activeProjectArchived && (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      className="gap-1.5 border border-border text-muted-foreground hover:text-foreground"
+                                      onClick={() => {
+                                        const nonce = ++scheduleDraftNonceRef.current;
+                                        setScheduleDraftRequest({ taskId: task.id, nonce });
+                                      }}
+                                      data-testid={`work-task-schedule-${task.id}`}
+                                    >
+                                      <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                                      <span>{language === 'zh' ? '定时计划' : 'Schedule'}</span>
+                                    </Button>
+                                  )}
+                                </div>
                               </div>
                             </article>
                           );
@@ -1671,6 +1702,35 @@ export function ProjectWorkWorkspace({
                       </div>
                     )}
                   </section>
+
+                  {/* Project Schedules Section */}
+                  <ProjectSchedulesPanel
+                    userId={user.id}
+                    project={activeProject}
+                    archived={activeProjectArchived}
+                    tasks={tasks}
+                    requirementsById={requirementsById}
+                    selectedRequirementId={routeRequirementId}
+                    selectedTaskId={routeTaskId}
+                    hasMoreTasks={Boolean(projectDetail?.nextTaskBeforeId)}
+                    loadingMoreTasks={loadingMoreTasks}
+                    refreshKey={scheduleRefreshKey}
+                    createForTaskRequest={scheduleDraftRequest}
+                    onLoadMoreTasks={() => {
+                      void handleLoadMoreTasks();
+                    }}
+                    onSelectTask={handleSelectTask}
+                    onSelectRequirement={handleSelectRequirement}
+                    onNavigate={navigate}
+                    onRefreshProject={() =>
+                      routeProjectId ? reconcileFreshProjectWork(routeProjectId) : Promise.resolve()
+                    }
+                    onProjectArchivedDetected={() => {
+                      if (routeProjectId) void loadProjectDetail(routeProjectId);
+                    }}
+                    language={language}
+                    wt={wt}
+                  />
                 </>
               )}
             </div>

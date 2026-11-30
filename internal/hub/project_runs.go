@@ -27,6 +27,16 @@ type projectTaskRunRequest struct {
 	requestDigest      string
 }
 
+func (input *projectTaskRunRequest) setRequestDigest() error {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	input.requestDigest = hex.EncodeToString(digest[:])
+	return nil
+}
+
 func (s *Server) handleGetProjectTask(w http.ResponseWriter, r *http.Request, uid string) {
 	detail, err := s.store.ProjectTaskDetail(r.Context(), uid, r.PathValue("projectID"), r.PathValue("taskID"))
 	if err != nil {
@@ -55,13 +65,10 @@ func (s *Server) handleRunProjectTask(w http.ResponseWriter, r *http.Request, ui
 			serverutil.WriteError(w, http.StatusBadRequest, "BAD_PROJECT_TASK_REQUEST_ID", "request id must contain 1 to 128 bytes")
 			return
 		}
-		data, err := json.Marshal(input)
-		if err != nil {
+		if err := input.setRequestDigest(); err != nil {
 			writeProjectExecutionError(w, err)
 			return
 		}
-		digest := sha256.Sum256(data)
-		input.requestDigest = hex.EncodeToString(digest[:])
 	}
 	s.orchestrationInputMu.Lock()
 	defer s.orchestrationInputMu.Unlock()
@@ -163,14 +170,20 @@ func (s *Server) runProjectTask(ctx context.Context, uid, projectID, taskID stri
 			return store.OrchestrationRun{}, false, err
 		}
 		response := &operationValidation{}
+		maxTurns := run.MaxTurns
+		if input.MaxTurns > 0 {
+			maxTurns = input.MaxTurns
+		}
 		start, ok := s.normalizeOrchestrationStart(response, orchestrationStartRequest{ProjectTask: &scope,
 			ExecutionMode: run.ExecutionMode, Template: run.Template, AgentID: run.AgentID, CWD: run.CWD, Prompt: prompt,
 			Mode: run.Mode, WorkerPair: run.WorkerPair, FirstCLI: run.FirstCLI, Profile: run.Profile, VerificationMode: run.VerificationMode,
-			MaxTurns: run.MaxTurns, NativeContextCompaction: run.NativeContextCompaction,
+			MaxTurns: maxTurns, NativeContextCompaction: run.NativeContextCompaction,
 			PlanWorkspace: s.featureEnabled(rollout.FeatureOrchestrationPlanWorkspace, user)})
 		if !ok {
 			return store.OrchestrationRun{}, false, response.failure()
 		}
+		scope.ReservedRunMaxTurns = start.MaxTurns
+		run.MaxTurns = start.MaxTurns
 		if err := s.startOrchestration(ctx, run, start, nil, false, true); err != nil {
 			return store.OrchestrationRun{}, false, err
 		}

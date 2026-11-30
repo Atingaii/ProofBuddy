@@ -27,6 +27,7 @@ type ProjectTaskExecution struct {
 	AssistantRouteID      string
 	RequestID             string
 	RequestDigest         string
+	ReservedRunMaxTurns   int
 }
 
 type ProjectTaskPromptReceipt struct {
@@ -147,6 +148,11 @@ func bindProjectTaskPrompt(ctx context.Context, tx *sql.Tx, event OrchestrationE
 	}
 	if actual.RequirementVersion != expected.RequirementVersion || actual.LastPromptSeq != expected.LastPromptSeq {
 		return ErrConflict
+	}
+	if expected.ReservedRunMaxTurns > 0 && actual.LastPromptSeq == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE orchestration_runs SET max_turns = ? WHERE id = ?`, expected.ReservedRunMaxTurns, event.RunID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO project_task_run_prompts (run_id, prompt_seq, requirement_version) VALUES (?, ?, ?)`, event.RunID, event.Seq, actual.RequirementVersion); err != nil {
 		return err

@@ -1279,6 +1279,11 @@ function createFixtureBackend() {
       return route.fulfill({ status: 200, json: { delivery: structuredClone(delivery) } });
     }
 
+    const projectSchedulesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/schedules$/);
+    if (projectSchedulesMatch && method === 'GET') {
+      return route.fulfill({ json: { schedules: [], nextBeforeId: '' } });
+    }
+
     // --- Default Assistant & Structured Routes endpoints ---
     if (pathname === '/api/assistant' && method === 'GET') {
       if (state.assistantGetFailure) {

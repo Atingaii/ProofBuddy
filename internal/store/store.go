@@ -403,6 +403,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateProjectWork(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateProjectSchedules(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateProjectKnowledge(ctx); err != nil {
 		return err
 	}

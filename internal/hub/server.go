@@ -178,6 +178,12 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	mux.HandleFunc("GET /api/projects/{projectID}/tasks/{taskID}/deliveries", s.withAuth(s.handleListProjectDeliveries))
 	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries", s.withAuth(s.handleSubmitProjectDelivery))
 	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries/{deliveryID}/accept", s.withAuth(s.handleAcceptProjectDelivery))
+	mux.HandleFunc("GET /api/projects/{projectID}/schedules", s.withAuth(s.handleListProjectSchedules))
+	mux.HandleFunc("POST /api/projects/{projectID}/schedules", s.withAuth(s.handleCreateProjectSchedule))
+	mux.HandleFunc("PATCH /api/projects/{projectID}/schedules/{scheduleID}", s.withAuth(s.handleUpdateProjectSchedule))
+	mux.HandleFunc("GET /api/projects/{projectID}/schedules/{scheduleID}/occurrences", s.withAuth(s.handleListProjectScheduleOccurrences))
+	mux.HandleFunc("POST /api/projects/{projectID}/schedules/{scheduleID}/run-now", s.withAuth(s.handleRunProjectSchedule))
+	mux.HandleFunc("POST /api/projects/{projectID}/schedules/{scheduleID}/occurrences/{occurrenceID}/cancel", s.withAuth(s.handleCancelProjectScheduleOccurrence))
 	mux.HandleFunc("GET /api/orchestrations", s.withAuth(s.handleListOrchestrations))
 	mux.HandleFunc("POST /api/orchestrations", s.withAuth(s.handleCreateOrchestration))
 	mux.HandleFunc("GET /api/orchestrations/{runID}", s.withAuth(s.handleGetOrchestration))
@@ -258,6 +264,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// Bridge reconnects can begin as soon as the listener is bound. Do not
 	// terminally recover active work before they get that bounded opportunity.
 	go s.recoverInterruptedRunsAfterGrace(ctx)
+	go s.runProjectSchedules(catalogCtx)
 
 	errc := make(chan error, 1)
 	go func() {
@@ -277,6 +284,7 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
+	stopCatalog()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return s.httpSrv.Shutdown(shutdownCtx)

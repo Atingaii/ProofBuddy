@@ -35,6 +35,9 @@
 | SQLite 升级与回退 | 从 Git `9e53806` 构建旧 ARM64 二进制，使用旧 Hub 和 `echo` Bridge 建立会话并做 SQLite 备份。升级 Hub，回退 Hub，再次升级，最后用旧 Hub 单独打开预升级备份 | 通过。旧 Bridge 重连，同一个 `sid` 持续写入。回退运行仍可读新旧聊天；再次升级保留新建的项目知识；备份仅含升级前历史。此用例以旧聊天及新增资料为主，未包含升级期间活跃的 v2 图 |
 | Assistant 跨项目建议和续接 | 隔离 ARM64 Hub、SQLite、Bridge 与 OpenCode 2.4.3。同步带本机凭据引用的 MCP 地址，通过认证聊天 WebSocket 在两轮中各调用一次 `proofbridge_propose_project_route`，轮间重启 Bridge。模型请求由本地夹具应答，按 [OpenCode Code Mode](https://opencode.ai/docs/tools/#execute) 调用原生工具 | 两个建议分别指向指定项目和任务，保持同一 SID 和原生会话，明确拒绝后没有派发。Go 用例另用两台受控 Bridge 验证只有采纳才派发且重复采纳复用回执 |
 | 任务提交回执与交付候选 | `TestProjectTaskContinuationUsesExplicitRevisionAndSameRun`、`TestProjectRecoversEmptyReservationWithAcceptedPrompt` 和 `TestProjectDeliveryRequiresCurrentVerifiedReviewerCommand` 验证公开 API | 首次启动和续接的重试返回原运行与指令序号。不同内容复用键返回冲突，其他账号无法读取回执，图写入失败会回滚回执。只有持久化的审查回执和成功命令支持的 SHA 成为候选，需求更新后旧证据仍可查且已失效 |
+| 项目定时批次重启补偿 | 编译 ARM64 Hub，使用隔离 SQLite 和受控反向 WebSocket Bridge。启用计划后关闭 Hub，跨过多个时间槽再启动并重连同一机器 | 实际定时循环只派发最近遗漏时间槽。批次回执与任务上的 `runId`、`lastPromptSeq` 一致。原创建请求重放返回同一计划 |
+| 项目计划的授权与原运行 | `TestProjectScheduleAuthorizationAndDispatchRecovery` 和 `TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot` | 验证异账号隔离、创建和立即运行去重、原生槽位续接、空运行轮数上限、已接受回执恢复、暂停与旧需求阻塞。SQLite 故障注入确认写批次失败会回滚计划时钟 |
+| 项目计划桌面与嵌入包 | `USE_EMBEDDED_STATIC=1 npm run test:project-schedules-real-hub`。编译后的 Hub 直接提供生产静态资源，使用隔离 SQLite 和受控反向 WebSocket Bridge | 全部 7 项通过，涵盖跨账号隔离、创建和立即运行重放、编辑冲突恢复、真实调度派发、延后批次取消、归档只读，以及显式采用需求 v2 后在原 `runId` 追加指令 |
 
 两条命令测试使用隔离数据库、目录、临时凭据和运行进程。均已结束。日志和
 原生事件明细只保留在测试机，不入 Git。没有更改线上 Hub 或已有 Bridge。
@@ -73,6 +76,11 @@ GPT‑Terra 复核发现无效聊天链接可能回落到另一条会话，Assis
 显式选择之间的竞争，以及 Assistant 读取失败后的重试。编译后的隔离 Hub 还验证了列表
 上限之外的旧会话可以沿用原 SID 和持久化的原生 ID，跨账号查询返回 `404`。构建保留了
 238 个已跟踪资源，80 个新增资源均可由当前清单追溯。
+
+GPT‑Terra 复核了定时调度后端，触发旧空运行的授权轮数上限回归测试。agy 原生 Swarm
+独立复核了桌面操作，修复迟到的待执行响应覆盖已接受状态，以及后台刷新需求后未重置授权选择。
+浏览器覆盖 1440×900 和 1024×768。最终构建保留了 318 个已跟踪静态文件，80 个新增资源
+均由当前清单引用。定时派发验收使用受控 Bridge，定时入口与真实 CLI 的组合验收仍待完成。
 
 本轮对照了 T3 Code 的本机提供方与跨端线程、Multica 的机器与任务分层、Orca 的会话恢复，
 以及 Eta 将需求、复核与续接放在项目上下文中的工作流。ProofBuddy 已验证从全局待办回到原运行，以及

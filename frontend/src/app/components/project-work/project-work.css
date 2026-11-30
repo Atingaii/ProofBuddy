@@ -258,6 +258,95 @@
   color: var(--destructive);
 }
 
+/* Project Schedule occurrence state badges (light + dark safe) */
+.work-badge-occ-pending {
+  border-color: color-mix(in oklab, #3b82f6 38%, var(--border));
+  background: color-mix(in oklab, #3b82f6 10%, transparent);
+  color: #1d4ed8;
+}
+
+.dark .work-badge-occ-pending {
+  border-color: color-mix(in oklab, #60a5fa 36%, var(--border));
+  background: color-mix(in oklab, #3b82f6 15%, transparent);
+  color: #93c5fd;
+}
+
+.work-badge-occ-deferred {
+  border-color: color-mix(in oklab, #f59e0b 38%, var(--border));
+  background: color-mix(in oklab, #f59e0b 11%, transparent);
+  color: #b45309;
+}
+
+.dark .work-badge-occ-deferred {
+  border-color: color-mix(in oklab, #fbbf24 34%, var(--border));
+  background: color-mix(in oklab, #f59e0b 14%, transparent);
+  color: #fcd34d;
+}
+
+.work-badge-occ-accepted {
+  border-color: color-mix(in oklab, #10b981 32%, var(--border));
+  background: color-mix(in oklab, #10b981 10%, transparent);
+  color: #047857;
+}
+
+.dark .work-badge-occ-accepted {
+  border-color: color-mix(in oklab, #34d399 34%, var(--border));
+  background: color-mix(in oklab, #10b981 14%, transparent);
+  color: #6ee7b7;
+}
+
+.work-badge-occ-blocked {
+  border-color: color-mix(in oklab, var(--destructive) 36%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+}
+
+.work-badge-occ-canceled {
+  border-color: var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+
+.work-schedule-card,
+.work-schedule-occurrence-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.work-schedule-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-width: 0;
+}
+
+.work-schedule-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.work-schedule-preset-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.work-schedule-preset-btn[data-active="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
 .work-alert-green {
   border: 1px solid color-mix(in oklab, #10b981 36%, var(--border));
   background: color-mix(in oklab, #10b981 8%, var(--card));

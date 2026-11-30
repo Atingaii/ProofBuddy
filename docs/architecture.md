@@ -726,6 +726,12 @@ to user-scoped mutation APIs. See
 
 ## Storage
 
+The Hub stores `project_schedules` and `project_schedule_occurrences` in
+SQLite. The due-slot transaction advances the schedule and keeps the pending
+occurrence identity for task receipt recovery. The dispatcher reuses the
+existing project task run and checks the authorized requirement version before
+accepting its instruction. [ADR 044](adr/044-project-automation-occurrences.md)
+
 The Hub also exposes personal automation through the official MCP Go SDK's
 stateless Streamable HTTP adapter at `/mcp`. Per-request bearer verification
 is separate from browser cookies and Bridge enrollment. Both browser and MCP
