@@ -53,6 +53,52 @@ func TestEmptyPromptCompleteFailsRun(t *testing.T) {
 	}
 }
 
+func TestChatCompletionCommitsOnceInTheOwningSession(t *testing.T) {
+	t.Parallel()
+	s, st := newAuthTestServer(t)
+	ctx := context.Background()
+	user, err := st.UserByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.UpsertAgentForUser(ctx, user.ID, "bridge", "machine-session-complete", "host", "inst", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, user.ID, agent.ID, "Complete once")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.CreateRun(ctx, session.ID, "prompt-complete-once")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSession, err := st.CreateSession(ctx, user.ID, agent.ID, "Other session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed, err := st.CompleteActiveChatRun(ctx, otherSession.ID, run.ID, store.ChatRunCompletion{Content: "reply"}); err != nil || completed {
+		t.Fatalf("unmatched session completion = %t, %v", completed, err)
+	}
+	frame := protocol.MustEnvelope(protocol.TypePromptComplete, session.ID, protocol.PromptCompletePayload{
+		RunID: run.ID, PromptID: run.PromptID, Content: "reply", RemoteThreadID: "native-thread",
+	})
+	s.handleBridgeEnvelope(ctx, agent.ID, frame)
+	s.handleBridgeEnvelope(ctx, agent.ID, frame)
+	messages, err := st.ListMessages(ctx, session.ID, 10)
+	if err != nil || len(messages) != 1 || messages[0].Content != "reply" {
+		t.Fatalf("completion messages = %#v, %v", messages, err)
+	}
+	finished, err := st.RunByID(ctx, run.ID)
+	if err != nil || finished.Status != store.RunSucceeded {
+		t.Fatalf("completion run = %#v, %v", finished, err)
+	}
+	current, err := st.SessionByID(ctx, session.ID, user.ID)
+	if err != nil || current.RemoteThreadID != "native-thread" {
+		t.Fatalf("completion thread = %q, %v", current.RemoteThreadID, err)
+	}
+}
+
 func TestBridgeCannotWriteForeignOrDeletedSession(t *testing.T) {
 	t.Parallel()
 

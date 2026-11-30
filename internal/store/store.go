@@ -1897,16 +1897,25 @@ func cleanShareTitle(title string) string {
 }
 
 func (s *Store) AddMessage(ctx context.Context, sessionID, role, content, usageJSON string) (Message, error) {
-	now := time.Now().Unix()
+	msg, err := insertMessage(ctx, s.db, sessionID, role, content, usageJSON, time.Now().Unix())
+	if err != nil {
+		return Message{}, err
+	}
+	_ = s.TouchSession(ctx, sessionID)
+	return msg, nil
+}
+
+func insertMessage(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, sessionID, role, content, usageJSON string, now int64) (Message, error) {
 	msg := Message{ID: NewID("msg"), SessionID: sessionID, Role: role, Content: content, UsageJSON: usageJSON, CreatedAt: now}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO messages (id, session_id, role, content, usage_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, msg.ID, sessionID, role, content, nullString(usageJSON), now)
 	if err != nil {
 		return Message{}, err
 	}
-	_ = s.TouchSession(ctx, sessionID)
 	return msg, nil
 }
 

@@ -171,19 +171,20 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 			return
 		}
 	case protocol.TypeCancel:
-		if active, err := s.store.ActiveRunBySession(r.Context(), session.ID); err == nil && active.ID != "" {
-			payload := protocol.PromptPayload{RunID: active.ID, PromptID: active.PromptID}
-			env = protocol.MustEnvelope(protocol.TypeCancel, session.ID, payload)
-			_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "canceling", "runId": active.ID, "promptId": active.PromptID}))
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		active, err := s.store.ActiveRunBySession(r.Context(), session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return
+		}
+		if err != nil {
 			slog.Error("[hub] active run lookup for cancel failed", "sid", session.ID, "error", err)
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to cancel run"}))
 			return
 		}
+		payload := protocol.PromptPayload{RunID: active.ID, PromptID: active.PromptID}
+		env = protocol.MustEnvelope(protocol.TypeCancel, session.ID, payload)
+		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "canceling", "runId": active.ID, "promptId": active.PromptID}))
 		if err := s.pool.SendToAgent(session.AgentID, env); err != nil {
-			if payload, decErr := protocol.Decode[protocol.PromptPayload](env); decErr == nil && payload.RunID != "" {
-				_ = s.store.UpdateRunStatus(r.Context(), payload.RunID, store.RunCanceled, err.Error(), "")
-			}
+			_ = s.store.FailActiveChatRun(r.Context(), session.ID, active.ID, store.RunCanceled, err.Error(), "")
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))
 			return
 		}

@@ -5,6 +5,47 @@ import (
 	"time"
 )
 
+type ChatRunCompletion struct {
+	Content        string
+	UsageJSON      string
+	RemoteThreadID string
+}
+
+// CompleteActiveChatRun persists a reply only if the matching run is still active
+// in the session. A delayed completion cannot change the transcript or native thread.
+func (s *Store) CompleteActiveChatRun(ctx context.Context, sessionID, runID string, completion ChatRunCompletion) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().Unix()
+	result, err := tx.ExecContext(ctx, `
+		UPDATE runs SET status = ?, error = NULL, usage_json = ?, finished_at = ?, updated_at = ?
+		WHERE id = ? AND session_id = ? AND status IN ('queued','running')
+	`, RunSucceeded, nullString(completion.UsageJSON), now, now, runID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, err
+	}
+	if _, err := insertMessage(ctx, tx, sessionID, "assistant", completion.Content, completion.UsageJSON, now); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions SET remote_thread_id = COALESCE(NULLIF(?, ''), remote_thread_id), updated_at = ? WHERE id = ?
+	`, completion.RemoteThreadID, now, sessionID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // FailActiveChatRun records native usage only for the chat that owned the
 // attempt. Duplicate errors cannot replace a terminal result.
 func (s *Store) FailActiveChatRun(ctx context.Context, sessionID, runID, status, reason, usageJSON string) error {

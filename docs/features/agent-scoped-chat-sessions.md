@@ -77,6 +77,13 @@ Partition the recent session and run lists in the frontend:
   It uses the same owner check as chat history and returns `404` for a foreign
   or missing session.
 - No WebSocket frame change.
+- The Hub accepts chat completion only for the active run belonging to the
+  authenticated Bridge session. It commits the terminal status, assistant
+  message, and native thread binding together. Cancellation selects the run
+  from the owned browser session.
+- The Hub checks the Bridge assignment before broadcasting orchestration
+  approvals. Chat status frames use the same session ownership check as
+  chat output. Unsupported frames are ignored.
 - Frontend local storage gains `codexBridge.activeSessionByAgent`.
 - Frontend local storage gains `codexBridge.activeOrchestrationRunByAgent`.
 
@@ -92,6 +99,8 @@ Partition the recent session and run lists in the frontend:
 8. Wire the exact-session lookup through `internal/hub/server.go:handleGetSession`
    and the workspace's existing chat selection.
 9. Build the frontend static assets and run the full verification set.
+10. Exercise active run completion and cancellation, duplicate completion
+    delivery, and the assigned Bridge approval routing path in Go tests.
 
 ## Exit Gates
 

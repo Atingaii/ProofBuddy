@@ -1730,24 +1730,32 @@ func TestCreateOrchestrationRejectsUnavailableCLIInAutoExecute(t *testing.T) {
 func TestBridgeApprovalRequestRoutesToOrchestrationBrowsers(t *testing.T) {
 	t.Parallel()
 
-	s, _, _, _ := newOrchestrationTestServer(t)
+	s, st, userID, agentID := newOrchestrationTestServer(t)
+	run := createOrchestrationRun(t, st, userID, agentID)
 	conn := &BrowserConn{
-		sid: "orc_route",
+		sid: run.ID,
 		wsSender: wsSender{
 			send: make(chan protocol.Envelope, 2),
 			done: make(chan struct{}),
 		},
 	}
-	s.pool.AddOrchestrationBrowser("orc_route", conn)
-	defer s.pool.RemoveOrchestrationBrowser("orc_route", conn)
+	s.pool.AddOrchestrationBrowser(run.ID, conn)
+	defer s.pool.RemoveOrchestrationBrowser(run.ID, conn)
 
 	req := protocol.ApprovalRequestPayload{
 		RequestID: "apr_orc",
-		RunID:     "orc_route",
+		RunID:     run.ID,
 		TurnID:    "turn_1",
 		Command:   "rm -rf build",
 	}
-	s.handleBridgeEnvelope(context.Background(), "agent_1", protocol.MustEnvelope(protocol.TypeApprovalRequest, "", req))
+	envelope := protocol.MustEnvelope(protocol.TypeApprovalRequest, "", req)
+	s.handleBridgeEnvelope(context.Background(), "unassigned-agent", envelope)
+	select {
+	case <-conn.send:
+		t.Fatal("approval delivered for an unassigned Bridge")
+	default:
+	}
+	s.handleBridgeEnvelope(context.Background(), agentID, envelope)
 
 	select {
 	case env := <-conn.send:
@@ -1758,7 +1766,7 @@ func TestBridgeApprovalRequestRoutesToOrchestrationBrowsers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.RequestID != "apr_orc" || got.RunID != "orc_route" || got.Command != "rm -rf build" {
+		if got.RequestID != "apr_orc" || got.RunID != run.ID || got.Command != req.Command {
 			t.Fatalf("routed approval = %#v", got)
 		}
 	case <-time.After(time.Second):
