@@ -54,6 +54,10 @@
 - Authentication uses the socket peer address. A same-host reverse proxy may
   supply the client address in the final `X-Forwarded-For` entry. The proxy
   must sanitize that value before forwarding. Non-loopback peers cannot set it.
+- Each public entry point has independent address and username budgets.
+  Username accounting is shared across source addresses. Bounded caches
+  replace least recently used entries at capacity. Authenticated actions
+  use their own cache and are independent of public traffic.
 - Chat HTTP endpoints and `/ws/chat` move from administrator-only middleware to
   authenticated middleware. Their existing store calls continue to require the
   JWT `uid`, and session creation first verifies that the selected agent is

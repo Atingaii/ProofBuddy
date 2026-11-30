@@ -37,8 +37,6 @@ const accessCookieName = "cb_access"
 const (
 	loginRateLimitMax   = 8
 	authRateLimitWindow = 10 * time.Minute
-	maxRateBuckets      = 4096
-	rateCleanupInterval = time.Minute
 	maxPasswordBytes    = 256
 )
 
@@ -77,18 +75,13 @@ type Server struct {
 	leasesMu sync.Mutex
 	leases   map[string]*browserSessionLease
 
-	rateMu        sync.Mutex
-	rates         map[[sha256.Size]byte]rateBucket
-	rateCleanupAt time.Time
+	loginRates    publicAuthRateLimits
+	registerRates publicAuthRateLimits
+	actionRates   requestRateLimiter
 	turnstile     turnstileVerifier
 
 	cliConfigMu      sync.Mutex
 	cliConfigPending map[string]cliConfigPendingRequest
-}
-
-type rateBucket struct {
-	count int
-	reset time.Time
 }
 
 func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
@@ -102,7 +95,6 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 		buffers:                make(map[string]*assistantBuffer),
 		owners:                 make(map[string]string),
 		leases:                 make(map[string]*browserSessionLease),
-		rates:                  make(map[[sha256.Size]byte]rateBucket),
 		cliConfigPending:       make(map[string]cliConfigPendingRequest),
 		turnstile:              cloudflareTurnstileVerifier{client: &http.Client{Timeout: 8 * time.Second}, url: turnstileVerifyURL},
 	}
@@ -470,44 +462,6 @@ func (s *Server) writeAuthSession(w http.ResponseWriter, r *http.Request, user s
 
 func normalizeUsername(username string) string {
 	return strings.TrimSpace(username)
-}
-
-func (s *Server) allowAuthAttempt(r *http.Request, scope, username string, maxAttempts int, window time.Duration) bool {
-	ip := authClientIP(r)
-	if scope == "login" || scope == "register" {
-		if !s.takeRateLimit("client-"+scope, ip, "", 10*maxAttempts, window) {
-			return false
-		}
-	}
-	return s.takeRateLimit(scope, ip, strings.ToLower(username), maxAttempts, window)
-}
-
-func (s *Server) takeRateLimit(scope, address, principal string, maxAttempts int, window time.Duration) bool {
-	key := sha256.Sum256([]byte(scope + "\x00" + address + "\x00" + principal))
-	now := time.Now()
-	s.rateMu.Lock()
-	defer s.rateMu.Unlock()
-	if !now.Before(s.rateCleanupAt) {
-		for k, bucket := range s.rates {
-			if !now.Before(bucket.reset) {
-				delete(s.rates, k)
-			}
-		}
-		s.rateCleanupAt = now.Add(rateCleanupInterval)
-	}
-	bucket, exists := s.rates[key]
-	if !exists && len(s.rates) >= maxRateBuckets {
-		return false
-	}
-	if !now.Before(bucket.reset) {
-		bucket = rateBucket{reset: now.Add(window)}
-	}
-	if bucket.count >= maxAttempts {
-		return false
-	}
-	bucket.count++
-	s.rates[key] = bucket
-	return true
 }
 
 func authClientIP(r *http.Request) string {

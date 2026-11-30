@@ -106,17 +106,32 @@ func TestAuthRateLimit(t *testing.T) {
 
 func TestRateLimiterBoundsRetainedBuckets(t *testing.T) {
 	t.Parallel()
-	s, _ := newAuthTestServer(t)
+	var s Server
 	for i := range maxRateBuckets {
-		if !s.takeRateLimit("test", "", fmt.Sprintf("account-%d", i), 2, time.Hour) {
+		if !s.loginRates.users.take(fmt.Sprintf("account-%d", i), 1, time.Hour) {
 			t.Fatalf("bucket %d denied before capacity", i)
 		}
 	}
-	if s.takeRateLimit("test", "", "new-account", 2, time.Hour) || len(s.rates) != maxRateBuckets {
-		t.Fatal("the limiter retained more than its configured capacity")
+	if !s.loginRates.users.take("new-account", 1, time.Hour) || len(s.loginRates.users.entries) != maxRateBuckets {
+		t.Fatal("the bounded login limiter could not admit a new account")
 	}
-	if !s.takeRateLimit("test", "", "account-0", 2, time.Hour) {
-		t.Fatal("an existing bucket lost its remaining allowance")
+	if s.loginRates.users.take(fmt.Sprintf("account-%d", maxRateBuckets-1), 1, time.Hour) {
+		t.Fatal("an active account lost its existing limit")
+	}
+	if !s.claimAutomationMailTest("new-account") || !s.registerRates.users.take("new-account", 1, time.Hour) {
+		t.Fatal("login traffic exhausted a separate limiter")
+	}
+}
+
+func TestLoginRateLimitBindsTheUsernameAcrossAddresses(t *testing.T) {
+	t.Parallel()
+	var s Server
+	for i := 0; i <= loginRateLimitMax; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+		req.RemoteAddr = fmt.Sprintf("192.0.2.%d:41234", i+1)
+		if got, want := s.allowAuthAttempt(req, "login", "fixture-account", loginRateLimitMax, authRateLimitWindow), i < loginRateLimitMax; got != want {
+			t.Fatalf("username budget on request %d = %t, want %t", i, got, want)
+		}
 	}
 }
 
