@@ -70,6 +70,9 @@ context in the same `runID`.
   starts a replacement session with the same deterministic orchestration ID,
   emits a visible warning, and uses the persisted Hub context instead of
   failing the run.
+- `internal/bridge/appserver_runner.go:Prompt` publishes the native session
+  identity before starting a turn. A cancellation at that point returns the
+  original native thread ID with the cancellation result.
 - While a follow-up is active, the frontend must surface `turn.start`,
   `command.start`, and run status events instead of leaving the user message as
   the only visible item.

@@ -69,6 +69,9 @@ func (r *CodexAppServerRunner) Prompt(ctx context.Context, req RunnerRequest, on
 	if req.OnNativeIdentity != nil {
 		req.OnNativeIdentity(threadID, client.resolvedModel)
 	}
+	if err := ctx.Err(); err != nil {
+		return RunnerResult{RemoteThreadID: threadID}, err
+	}
 
 	done := make(chan appServerTurnResult, 1)
 	scope := newAppServerTurnScope(threadID)
