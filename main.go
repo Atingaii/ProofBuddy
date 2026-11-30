@@ -372,6 +372,7 @@ func runEnroll(cfg *config.Config, args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	ttl := fs.Duration("ttl", 24*time.Hour, "token time-to-live")
 	token := fs.String("token", "", "token value, generated when empty")
+	username := fs.String("username", "", "account to own the enrolled machine")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -381,7 +382,8 @@ func runEnroll(cfg *config.Config, args []string) error {
 		return err
 	}
 	defer st.Close()
-	if err := st.Migrate(context.Background()); err != nil {
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
 	value := *token
@@ -389,7 +391,15 @@ func runEnroll(cfg *config.Config, args []string) error {
 		value = store.NewToken("enr")
 	}
 	expiresAt := time.Now().Add(*ttl)
-	if err := st.CreateEnrollToken(context.Background(), value, &expiresAt); err != nil {
+	var userID string
+	if name := strings.TrimSpace(*username); name != "" {
+		user, err := st.UserByUsername(ctx, name)
+		if err != nil {
+			return fmt.Errorf("enrollment account %q: %w", name, err)
+		}
+		userID = user.ID
+	}
+	if err := st.CreateEnrollTokenForUser(ctx, value, userID, "", &expiresAt); err != nil {
 		return err
 	}
 	fmt.Println(value)
@@ -437,7 +447,8 @@ Remote browser chat + multi-CLI orchestration for Codex/Claude CLIs on a private
 Hub (public server):
   codex-bridge hub                 Run the public Hub server
   codex-bridge user --username u --password p   Create or update a login user
-  codex-bridge enroll [--ttl 24h]  Mint an enroll token for a new endpoint
+  codex-bridge enroll --username <user> [--ttl 24h]
+                                  Mint an account-owned enrollment token
   codex-bridge claim-legacy-agent --machine-id id --username u
                                    Assign an existing legacy machine to its owner
 

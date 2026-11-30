@@ -148,6 +148,10 @@ func TestAuthAddressUsesLoopbackProxyOnly(t *testing.T) {
 	if got := authClientIP(req); got != "198.51.100.20" {
 		t.Fatalf("proxied client address = %s", got)
 	}
+	req.Header.Add("X-Forwarded-For", "198.51.100.40")
+	if got := authClientIP(req); got != "198.51.100.40" {
+		t.Fatalf("client address from final proxy field = %s", got)
+	}
 }
 
 func TestShareCredentialsAreMaskedInAccessLogPaths(t *testing.T) {
@@ -159,6 +163,14 @@ func TestShareCredentialsAreMaskedInAccessLogPaths(t *testing.T) {
 	}
 	if got := requestLogPath("/api/sessions"); got != "/api/sessions" {
 		t.Fatalf("ordinary path = %q", got)
+	}
+	for input, expected := range map[string]string{
+		"/./share/fixture-share-id/":     "/share/[REDACTED]",
+		"/api//public/shares/fixture-id": "/api/public/shares/[REDACTED]",
+	} {
+		if got := requestLogPath(input); got != expected {
+			t.Errorf("logged path = %q, want %q", got, expected)
+		}
 	}
 }
 

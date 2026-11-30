@@ -147,7 +147,7 @@ cp configs/dev.yaml.example configs/dev.yaml
 
 # 2. Create a login user and an enroll token
 go run . user --username admin --password 'change-me'
-go run . enroll
+go run . enroll --username admin
 # Put the printed token into configs/dev.yaml under bridge.token
 
 # 3. Run Hub and Bridge (two terminals)
@@ -336,6 +336,13 @@ Set these in `/opt/codex-bridge/configs/prod.yaml` for production:
 Caddy terminates HTTPS and proxies the Hub on `127.0.0.1:8088`. If a CDN
 (e.g. Cloudflare) already points the domain at the host, Caddy still issues and
 serves the certificate to the origin.
+
+The Hub takes the client address for login limits and Turnstile from the last
+`X-Forwarded-For` entry of a loopback proxy. With a CDN in front of Caddy, set
+that entry to the verified visitor address at the final proxy. Only accept a
+CDN's visitor-address header from that CDN's trusted ingress. Use a loopback
+upstream to enable this contract. If the final proxy sends the CDN edge
+address instead, the Hub limits requests per edge address.
 
 ### Recommended endpoint flow (Settings page)
 

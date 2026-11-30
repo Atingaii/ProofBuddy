@@ -53,7 +53,7 @@ func serveManagedDownload(w http.ResponseWriter, r *http.Request, dir, name stri
 func (c *BridgeConn) Send(env protocol.Envelope) error {
 	c.admission.Lock()
 	defer c.admission.Unlock()
-	if c.releasePhase != "" {
+	if c.unowned || c.releasePhase != "" {
 		return ErrAgentOffline
 	}
 	return c.wsSender.Send(env)
@@ -61,7 +61,7 @@ func (c *BridgeConn) Send(env protocol.Envelope) error {
 func (c *BridgeConn) acceptingWork() bool {
 	c.admission.Lock()
 	defer c.admission.Unlock()
-	return c.releasePhase == ""
+	return !c.unowned && c.releasePhase == ""
 }
 
 func (s *Server) handleReleaseHandoff(ctx context.Context, c *BridgeConn, env protocol.Envelope) {

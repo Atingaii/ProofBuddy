@@ -74,13 +74,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, uid str
 			status = "reattached"
 		}
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, sid, map[string]any{"status": status}))
-		if content := s.currentAssistantBuffer(sid); content != "" {
-			active, _ := s.store.ActiveRunBySession(r.Context(), sid)
-			_ = conn.Send(protocol.MustEnvelope(protocol.TypeSessionUpdate, sid, protocol.SessionUpdatePayload{
-				Content:  content,
-				RunID:    active.ID,
-				PromptID: active.PromptID,
-			}))
+		if active, err := s.store.ActiveRunBySession(r.Context(), sid); err == nil {
+			if content := s.currentAssistantBuffer(sid, active.ID); content != "" {
+				_ = conn.Send(protocol.MustEnvelope(protocol.TypeSessionUpdate, sid, protocol.SessionUpdatePayload{
+					Content:  content,
+					RunID:    active.ID,
+					PromptID: active.PromptID,
+				}))
+			}
 		}
 	}
 
@@ -168,7 +169,7 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to save prompt"}))
 			return
 		}
-		s.clearAssistantBuffer(session.ID)
+		s.clearAssistantBuffer(session.ID, "")
 		payload.RunID = run.ID
 		payload.PromptID = run.PromptID
 		env = protocol.MustEnvelope(protocol.TypePrompt, session.ID, payload)
@@ -192,7 +193,9 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 		env = protocol.MustEnvelope(protocol.TypeCancel, session.ID, payload)
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "canceling", "runId": active.ID, "promptId": active.PromptID}))
 		if err := s.pool.SendToAgent(session.AgentID, env); err != nil {
-			_ = s.store.FailActiveChatRun(r.Context(), session.ID, active.ID, store.RunCanceled, err.Error(), "")
+			if s.store.FailActiveChatRun(r.Context(), session.ID, active.ID, store.RunCanceled, err.Error(), "") == nil {
+				s.clearAssistantBuffer(session.ID, active.ID)
+			}
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))
 			return
 		}

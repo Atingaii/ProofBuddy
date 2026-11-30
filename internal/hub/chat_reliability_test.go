@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -120,13 +121,17 @@ func TestBridgeCannotWriteForeignOrDeletedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run, err := st.CreateRun(ctx, session.ID, "owned-output")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	s.handleBridgeEnvelope(ctx, foreign.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{Delta: "foreign"}))
-	if buffered := s.consumeAssistantBuffer(session.ID); buffered != "" {
+	if buffered := s.currentAssistantBuffer(session.ID, run.ID); buffered != "" {
 		t.Fatalf("foreign bridge populated assistant buffer: %q", buffered)
 	}
 	s.handleBridgeEnvelope(ctx, owner.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{Delta: "owned"}))
-	if buffered := s.consumeAssistantBuffer(session.ID); buffered != "owned" {
+	if buffered, _ := s.consumeAssistantBuffer(session.ID, run.ID); buffered != "owned" {
 		t.Fatalf("owner output was not buffered: %q", buffered)
 	}
 	if err := st.DeleteSession(ctx, session.ID, user.ID); err != nil {
@@ -134,8 +139,52 @@ func TestBridgeCannotWriteForeignOrDeletedSession(t *testing.T) {
 	}
 	s.forgetSessionOwner(session.ID)
 	s.handleBridgeEnvelope(ctx, owner.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{Delta: "late"}))
-	if buffered := s.consumeAssistantBuffer(session.ID); buffered != "" {
+	if buffered := s.currentAssistantBuffer(session.ID, run.ID); buffered != "" {
 		t.Fatalf("deleted session accepted late output: %q", buffered)
+	}
+}
+
+func TestChatSettlesOnlyTheMatchingOutputBuffer(t *testing.T) {
+	s, st := newAuthTestServer(t)
+	s.cfg.Hub.MaxAssistantMessageBytes = 22
+	session, first := newAssistantBufferRun(t, st, "buffer-lifecycle")
+	ctx := t.Context()
+	emit := func(kind string, payload any) {
+		s.handleBridgeEnvelope(ctx, session.AgentID, protocol.MustEnvelope(kind, session.ID, payload))
+	}
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: first.ID, Delta: "draft"})
+	emit(protocol.TypeError, protocol.ErrorPayload{RunID: first.ID, Code: "CANCELED"})
+	if row, err := st.RunByID(ctx, first.ID); err != nil || row.Status != store.RunCanceled || s.bufferBytes != 0 {
+		t.Fatalf("Bridge cancellation left run or buffer active: %+v, %d bytes, %v", row, s.bufferBytes, err)
+	}
+
+	second, err := st.CreateRun(ctx, session.ID, "next-output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: first.ID, Delta: "late draft"})
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: second.ID, Delta: "second draft"})
+	emit(protocol.TypeError, protocol.ErrorPayload{RunID: first.ID, Code: "CANCELED"})
+	if got := s.currentAssistantBuffer(session.ID, second.ID); got != "second draft" {
+		t.Fatalf("late events changed the active output: %q", got)
+	}
+	conn := NewBrowserConn(session.ID, nil, 4)
+	s.handleBrowserEnvelope(httptest.NewRequest(http.MethodGet, "/ws/chat", nil), session.UserID, session, conn,
+		protocol.MustEnvelope(protocol.TypeCancel, session.ID, nil))
+	if row, err := st.RunByID(ctx, second.ID); err != nil || row.Status != store.RunCanceled || s.bufferBytes != 0 {
+		t.Fatalf("offline cancellation left run or buffer active: %+v, %d bytes, %v", row, s.bufferBytes, err)
+	}
+
+	third, err := st.CreateRun(ctx, session.ID, "bounded-output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fullPrefix = "0123456789012345678901"
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: third.ID, Delta: fullPrefix + " clipped"})
+	emit(protocol.TypePromptComplete, protocol.PromptCompletePayload{RunID: third.ID})
+	messages, err := st.ListMessages(ctx, session.ID, 10)
+	if err != nil || len(messages) != 1 || messages[0].Content != fullPrefix+assistantTruncationNotice || s.bufferBytes != 0 {
+		t.Fatalf("unexpected stored completion: %+v, %d bytes, %v", messages, s.bufferBytes, err)
 	}
 }
 

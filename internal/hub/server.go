@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -470,12 +471,12 @@ func authClientIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	if peer := net.ParseIP(host); peer != nil && peer.IsLoopback() {
-		forwarded := r.Header.Get("X-Forwarded-For")
-		if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
-			forwarded = forwarded[i+1:]
-		}
-		if client := net.ParseIP(strings.TrimSpace(forwarded)); client != nil {
-			return client.String()
+		if fields := r.Header.Values("X-Forwarded-For"); len(fields) > 0 {
+			forwarded := fields[len(fields)-1]
+			forwarded = forwarded[strings.LastIndexByte(forwarded, ',')+1:]
+			if client := net.ParseIP(strings.TrimSpace(forwarded)); client != nil {
+				return client.String()
+			}
 		}
 	}
 	return host
@@ -1152,7 +1153,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request, uid
 		return
 	}
 	s.forgetSessionOwner(sid)
-	s.clearAssistantBuffer(sid)
+	s.clearAssistantBuffer(sid, "")
 	_ = s.pool.SendToAgent(session.AgentID, protocol.MustEnvelope(protocol.TypeCloseSession, sid, nil))
 	s.pool.BroadcastToBrowsers(sid, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{
 		Code:    "SESSION_DELETED",
@@ -1322,13 +1323,14 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
-func requestLogPath(path string) string {
+func requestLogPath(rawPath string) string {
+	normalized := path.Clean(rawPath)
 	for _, prefix := range []string{"/share/", "/api/public/shares/", "/api/shares/"} {
-		if id, ok := strings.CutPrefix(path, prefix); ok && id != "" {
+		if _, ok := strings.CutPrefix(normalized, prefix); ok {
 			return prefix + "[REDACTED]"
 		}
 	}
-	return path
+	return normalized
 }
 
 func securityHeaders(next http.Handler) http.Handler {

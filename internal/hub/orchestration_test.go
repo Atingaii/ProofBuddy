@@ -2028,6 +2028,42 @@ func TestRecoverInterruptedRunsPreservesReconnectedDurableAttempt(t *testing.T) 
 	}
 }
 
+func TestLegacyBridgeAdmitsWorkOnlyAfterClaimAndReconnect(t *testing.T) {
+	s, st, ownerID, _ := newOrchestrationTestServer(t)
+	ctx := t.Context()
+	reg := protocol.RegisterPayload{MachineID: "legacy-claim-fixture", Capabilities: &protocol.BridgeCapabilities{UsageLedger: true}}
+	legacy, conn, err := s.registerBridge(ctx, nil, reg, store.EnrollToken{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack := <-conn.send; ack.Type != protocol.TypeRegistered {
+		t.Fatalf("legacy registration ack = %q", ack.Type)
+	}
+	operation := protocol.MustEnvelope(protocol.TypeOrchestrationStart, "", nil)
+	if err := s.pool.SendToAgent(legacy.ID, operation); !errors.Is(err, ErrAgentOffline) {
+		t.Fatalf("work admission without an owner = %v", err)
+	}
+	if s.pool.AgentOnline(legacy.ID) || s.pool.AgentSupportsUsageLedger(legacy.ID) {
+		t.Fatal("unowned connection reported work capabilities")
+	}
+	if err := st.ClaimLegacyAgent(ctx, reg.MachineID, ownerID); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ready, err := s.registerBridge(ctx, nil, reg, store.EnrollToken{UserID: ownerID})
+	if err != nil || claimed.ID != legacy.ID || claimed.UserID != ownerID {
+		t.Fatalf("claimed registration = %+v, %v", claimed, err)
+	}
+	if ack := <-ready.send; ack.Type != protocol.TypeRegistered {
+		t.Fatalf("claimed registration ack = %q", ack.Type)
+	}
+	if err := s.pool.SendToAgent(legacy.ID, operation); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-ready.send; got.Type != protocol.TypeOrchestrationStart || !s.pool.AgentSupportsUsageLedger(legacy.ID) {
+		t.Fatalf("claimed connection failed to resume admission: %q", got.Type)
+	}
+}
+
 func TestBridgeReplacementFencesUncertainAttemptAndPreservesReadyGraph(t *testing.T) {
 	s, st, userID, agentID := newOrchestrationTestServer(t)
 	ctx := context.Background()

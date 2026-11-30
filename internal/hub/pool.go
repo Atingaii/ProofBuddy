@@ -91,7 +91,7 @@ func (p *Pool) AgentSupportsUsageLedger(agentID string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	conn := p.agents[agentID]
-	return conn != nil && conn.capabilities != nil && conn.capabilities.UsageLedger
+	return conn != nil && conn.acceptingWork() && conn.capabilities != nil && conn.capabilities.UsageLedger
 }
 
 func (p *Pool) DisconnectAgent(agentID string) {
@@ -370,6 +370,7 @@ type BridgeConn struct {
 	releasePhase string // protected by admission; empty while serving
 
 	agentID      string
+	unowned      bool
 	capabilities *protocol.BridgeCapabilities
 	version      string
 	connectedAt  int64

@@ -214,7 +214,7 @@ Local smoke flow:
 ```bash
 cp configs/dev.yaml.example configs/dev.yaml
 /usr/local/go/bin/go run . user --username admin --password 'change-me'
-/usr/local/go/bin/go run . enroll
+/usr/local/go/bin/go run . enroll --username admin
 /usr/local/go/bin/go run . hub
 /usr/local/go/bin/go run . bridge
 ```

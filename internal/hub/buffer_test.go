@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -9,47 +10,74 @@ import (
 
 	"github.com/tencent/codex-bridge/internal/config"
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/store"
 	"github.com/tencent/codex-bridge/internal/web"
 )
 
 func TestAssistantBufferDeltaAndContentSemantics(t *testing.T) {
-	cfg := config.Default()
-	s := &Server{cfg: &cfg, buffers: make(map[string]*assistantBuffer)}
+	s, st := newAuthTestServer(t)
+	session, run := newAssistantBufferRun(t, st, "buffer-semantics")
+	appendOutput := func(delta, content string) {
+		s.appendAssistantDelta(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: delta, Content: content})
+	}
 
-	s.appendAssistantDelta("agent", "sid", "hel", "")
-	s.appendAssistantDelta("agent", "sid", "lo", "")
-	if got := s.consumeAssistantBuffer("sid"); got != "hello" {
+	appendOutput("hel", "")
+	appendOutput("lo", "")
+	if got, _ := s.consumeAssistantBuffer(session.ID, run.ID); got != "hello" {
 		t.Fatalf("delta buffer = %q", got)
 	}
 
-	s.appendAssistantDelta("agent", "sid", "draft", "")
-	s.appendAssistantDelta("agent", "sid", "", "final")
-	if got := s.consumeAssistantBuffer("sid"); got != "final" {
+	appendOutput("draft", "")
+	appendOutput("", "final")
+	if got, _ := s.consumeAssistantBuffer(session.ID, run.ID); got != "final" {
 		t.Fatalf("content should replace delta buffer, got %q", got)
 	}
 
-	s.appendAssistantDelta("agent", "sid", "", "first")
-	s.appendAssistantDelta("agent", "sid", "", "second")
-	if got := s.consumeAssistantBuffer("sid"); got != "second" {
+	appendOutput("", "first")
+	appendOutput("", "second")
+	if got, _ := s.consumeAssistantBuffer(session.ID, run.ID); got != "second" {
 		t.Fatalf("latest content should win, got %q", got)
 	}
 }
 
 func TestAssistantBufferClipsOutputAndFreesSettledBridgeCapacity(t *testing.T) {
-	cfg := config.Default()
-	cfg.Hub.MaxAssistantMessageBytes = 5
-	s := &Server{cfg: &cfg, buffers: make(map[string]*assistantBuffer)}
-	s.appendAssistantDelta("agent", "sid", "hello", "")
-	s.appendAssistantDelta("agent", "sid", " world", "")
-	if got := s.consumeAssistantBuffer("sid"); got != "hello"+assistantTruncationNotice {
-		t.Fatalf("bounded assistant buffer = %q", got)
+	s, st := newAuthTestServer(t)
+	s.cfg.Hub.MaxAssistantMessageBytes = 5
+	first, firstRun := newAssistantBufferRun(t, st, "buffer-first")
+	second, secondRun := newAssistantBufferRun(t, st, "buffer-second")
+	s.appendAssistantDelta(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{Delta: "hello"})
+	s.appendAssistantDelta(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{Delta: " world"})
+	if got, clipped := s.consumeAssistantBuffer(first.ID, firstRun.ID); got != "hello" || !clipped {
+		t.Fatalf("bounded assistant buffer = %q, truncated = %t", got, clipped)
 	}
-	s.appendAssistantDelta("agent", "sid", "", "abc")
-	s.appendAssistantDelta("other-agent", "other-sid", "", "xy")
-	s.clearAssistantBuffersForAgent("agent")
-	if s.currentAssistantBuffer("sid") != "" || s.currentAssistantBuffer("other-sid") != "xy" || s.bufferBytes != 2 {
+	s.appendAssistantDelta(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{Content: "abc"})
+	s.appendAssistantDelta(t.Context(), second.AgentID, second.ID, protocol.SessionUpdatePayload{Content: "xy"})
+	s.clearAssistantBuffersForAgent(first.AgentID)
+	if s.currentAssistantBuffer(first.ID, firstRun.ID) != "" || s.currentAssistantBuffer(second.ID, secondRun.ID) != "xy" || s.bufferBytes != 2 {
 		t.Fatal("settling the Bridge did not release only its buffer capacity")
 	}
+}
+
+func newAssistantBufferRun(t *testing.T, st *store.Store, key string) (store.Session, store.Run) {
+	t.Helper()
+	ctx := context.Background()
+	user, err := st.UserByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.UpsertAgentForUser(ctx, user.ID, "bridge", key, "host", "inst", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, user.ID, agent.ID, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.CreateRun(ctx, session.ID, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session, run
 }
 
 func TestCheckOriginExactHost(t *testing.T) {

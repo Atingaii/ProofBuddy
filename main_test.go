@@ -1,9 +1,39 @@
 package main
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/tencent/codex-bridge/internal/config"
+	"github.com/tencent/codex-bridge/internal/store"
 )
+
+func TestEnrollCLIUsesTheSelectedAccount(t *testing.T) {
+	cfg := config.Default()
+	cfg.Hub.DBPath = filepath.Join(t.TempDir(), "hub.db")
+	ctx := t.Context()
+	if err := runUser(&cfg, []string{"--username", "owner", "--password", "fixture-password"}); err != nil {
+		t.Fatal(err)
+	}
+	const token = "fixture-local-enrollment"
+	if err := runEnroll(&cfg, []string{"--username", "owner", "--token", token}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.Hub.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.UserByUsername(ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollment, err := st.ConsumeEnrollTokenInfoWithMode(ctx, token, "fixture-machine", "")
+	if err != nil || enrollment.UserID != user.ID {
+		t.Fatalf("enrollment owner = %q, want %q (%v)", enrollment.UserID, user.ID, err)
+	}
+}
 
 func TestIsQuotedEmptyPassword(t *testing.T) {
 	tests := []struct {

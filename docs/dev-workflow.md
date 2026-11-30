@@ -145,7 +145,7 @@ cp configs/dev.yaml.example configs/dev.yaml
 # edit configs/dev.yaml: auth.jwt_secret must be 32+ bytes
 
 /usr/local/go/bin/go run . user --username admin --password 'change-me'
-/usr/local/go/bin/go run . enroll
+/usr/local/go/bin/go run . enroll --username admin
 # copy the printed token to bridge.token in configs/dev.yaml
 
 /usr/local/go/bin/go run . hub

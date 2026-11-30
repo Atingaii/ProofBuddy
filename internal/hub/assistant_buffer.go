@@ -1,6 +1,11 @@
 package hub
 
-import "strings"
+import (
+	"context"
+	"strings"
+
+	"github.com/tencent/codex-bridge/internal/protocol"
+)
 
 const (
 	defaultAssistantMessageBytes = 4 << 20
@@ -11,6 +16,7 @@ const (
 
 type assistantBuffer struct {
 	agentID   string
+	runID     string
 	content   strings.Builder
 	truncated bool
 }
@@ -22,10 +28,10 @@ func (s *Server) assistantMessageLimit() int64 {
 	return defaultAssistantMessageBytes
 }
 
-func (s *Server) appendAssistantDelta(agentID, sid, delta, content string) {
-	part := delta
+func (s *Server) appendAssistantDelta(ctx context.Context, agentID, sid string, payload protocol.SessionUpdatePayload) {
+	part := payload.Delta
 	if part == "" {
-		part = content
+		part = payload.Content
 	}
 	if part == "" {
 		return
@@ -33,13 +39,20 @@ func (s *Server) appendAssistantDelta(agentID, sid, delta, content string) {
 	s.buffersMu.Lock()
 	defer s.buffersMu.Unlock()
 	buffer := s.buffers[sid]
-	if buffer == nil {
+	if buffer == nil || (payload.RunID != "" && buffer.runID != payload.RunID) {
+		active, err := s.store.ActiveRunBySession(ctx, sid)
+		if err != nil || (payload.RunID != "" && active.ID != payload.RunID) || (payload.PromptID != "" && active.PromptID != payload.PromptID) {
+			return
+		}
+		if buffer != nil {
+			s.dropAssistantBuffer(sid, buffer)
+		}
 		if len(s.buffers) >= maxAssistantBufferedSessions || s.bufferBytes >= maxAssistantBufferBytes {
 			return
 		}
-		buffer = &assistantBuffer{agentID: agentID}
+		buffer = &assistantBuffer{agentID: agentID, runID: active.ID}
 		s.buffers[sid] = buffer
-	} else if delta == "" {
+	} else if payload.Delta == "" {
 		s.bufferBytes -= int64(buffer.content.Len())
 		buffer.content.Reset()
 		buffer.truncated = false
@@ -55,33 +68,30 @@ func (s *Server) appendAssistantDelta(agentID, sid, delta, content string) {
 	}
 }
 
-func (s *Server) consumeAssistantBuffer(sid string) string {
+func (s *Server) consumeAssistantBuffer(sid, runID string) (string, bool) {
 	s.buffersMu.Lock()
 	defer s.buffersMu.Unlock()
 	buffer := s.buffers[sid]
-	if buffer == nil {
-		return ""
+	if buffer == nil || buffer.runID != runID {
+		return "", false
 	}
 	s.dropAssistantBuffer(sid, buffer)
-	if buffer.truncated {
-		return buffer.content.String() + assistantTruncationNotice
-	}
-	return buffer.content.String()
+	return buffer.content.String(), buffer.truncated
 }
 
-func (s *Server) currentAssistantBuffer(sid string) string {
+func (s *Server) currentAssistantBuffer(sid, runID string) string {
 	s.buffersMu.Lock()
 	defer s.buffersMu.Unlock()
-	if buffer := s.buffers[sid]; buffer != nil {
+	if buffer := s.buffers[sid]; buffer != nil && buffer.runID == runID {
 		return buffer.content.String()
 	}
 	return ""
 }
 
-func (s *Server) clearAssistantBuffer(sid string) {
+func (s *Server) clearAssistantBuffer(sid, runID string) {
 	s.buffersMu.Lock()
 	defer s.buffersMu.Unlock()
-	if buffer := s.buffers[sid]; buffer != nil {
+	if buffer := s.buffers[sid]; buffer != nil && (runID == "" || buffer.runID == runID) {
 		s.dropAssistantBuffer(sid, buffer)
 	}
 }

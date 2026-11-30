@@ -82,6 +82,10 @@ repair(agent id) -> reuse registered machine id and registration mode
 Agent ID，原有历史留在原位置。用该账号签发的注册令牌重新连接后，原账号恢复调度。
 若存量工作同时属于不同账号，维护人员先核对归属，再选择分别保留历史的迁移方案。
 
+无归属的旧连接只维持登记和连通性。Hub 在 Bridge 的工作发送队列检查归属，认领
+并重新连接后才会恢复编排、转发审批或请求端点用量。账号在 Hub 上仍可读取自己的历史。
+从命令行新建可执行端点时，使用 `codex-bridge enroll --username <user>`。
+
 ## Reviewer Q&A
 
 **为什么不能直接把相同 hostname 合并？** hostname 会重名或变化。存量端点

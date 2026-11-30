@@ -712,6 +712,9 @@ func (s *Server) failUnresumableTask(ctx context.Context, run store.Orchestratio
 }
 
 func (s *Server) dispatchReadyTaskGraphsForAgent(ctx context.Context, agentID string) {
+	if !s.pool.AgentOnline(agentID) {
+		return
+	}
 	graphs, err := s.store.ReadyTaskGraphsForAgent(ctx, agentID)
 	if err != nil {
 		slog.Error("[hub] list reconnect-ready task graphs failed", "agent_id", agentID, "error", err)
