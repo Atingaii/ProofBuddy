@@ -186,6 +186,7 @@ export function Workspace({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [scrollHydrationTick, setScrollHydrationTick] = useState(0);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [rememberedLookup, setRememberedLookup] = useState<{ agentId: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
@@ -200,6 +201,8 @@ export function Workspace({
   const scrollThrottleLastWriteAtRef = useRef(0);
   const scrollThrottlePendingRef = useRef<{ sessionId: string; snapshot: TranscriptScrollSnapshot } | null>(null);
   const loggingOutRef = useRef(false);
+  const mountedRef = useRef(false);
+  const creatingSessionRef = useRef(false);
   const itemsCountRef = useRef(0);
   itemsCountRef.current = items.length;
   const activeSessionIdRef = useRef('');
@@ -273,6 +276,10 @@ export function Workspace({
   }, []);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId) || null;
+  const awaitingTranscript = Boolean(activeSessionId && hydratedScrollSessionIdRef.current !== activeSessionId);
+  const wrongAgent = Boolean(activeSession && activeSession.agentId !== selectedAgentId);
+  const composerBlocked = isDeepLinkBlocking || awaitingTranscript || wrongAgent ||
+    (!activeSessionId && (refreshingAll || rememberedLookup?.agentId === selectedAgentId));
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) || null;
   const activeSessionAgent = useMemo(
     () => agents.find((agent) => agent.id === activeSession?.agentId) || selectedAgent,
@@ -994,16 +1001,16 @@ export function Workspace({
   }, [closeWS, handleEnvelope, loadMessages, loadRuns, refreshUsageFirstPageIfApplicable, t.connected, t.connecting, t.connectionError, t.disconnected]);
 
   const selectLoadedSession = useCallback(async (session: Session) => {
-    if (!isOwnedByAccount(session, user.id)) {
+    if (!mountedRef.current || loggingOutRef.current || !isOwnedByAccount(session, user.id)) {
       return;
     }
     flushActiveScrollSnapshot();
     cancelRestoreReleaseFrame();
     const seq = ++sessionLoadSeqRef.current;
     sessionLoadInFlightSeqRef.current = seq;
-    const isCurrentLoad = () => seq === sessionLoadSeqRef.current && activeSessionIdRef.current === session.id;
+    const isCurrentLoad = () => mountedRef.current && !loggingOutRef.current &&
+      seq === sessionLoadSeqRef.current && activeSessionIdRef.current === session.id;
     closeWS();
-    rememberChatSession(user.id, session.agentId, session.id);
     const savedScroll = readTranscriptScroll(user.id, chatScrollTargetKey(session.id));
     pendingScrollRestoreRef.current = { sessionId: session.id, snapshot: savedScroll };
     hydratedScrollSessionIdRef.current = '';
@@ -1032,6 +1039,7 @@ export function Workspace({
     try {
       await Promise.all([loadMessages(session.id, seq), loadRuns(session.id, seq)]);
       if (!isCurrentLoad()) return;
+      rememberChatSession(user.id, session.agentId, session.id);
       hydratedScrollSessionIdRef.current = session.id;
       setScrollHydrationTick((n) => n + 1);
       connectWS(session.id, false, seq);
@@ -1106,6 +1114,7 @@ export function Workspace({
     const startSessionSeq = sessionLoadSeqRef.current;
     const startAgentEpoch = agentSelectionEpochRef.current;
     const isCurrentLookup = () =>
+      mountedRef.current && !loggingOutRef.current &&
       lookupSeq === deepLinkRequestSeqRef.current &&
       requestedSidRef.current === sid &&
       exitedDeepLinkSidRef.current !== sid &&
@@ -1135,7 +1144,7 @@ export function Workspace({
         selectedAgentIdRef.current = session.agentId;
         setSelectedAgentId(session.agentId);
       }
-      if (activeSessionIdRef.current === session.id) {
+      if (activeSessionIdRef.current === session.id && hydratedScrollSessionIdRef.current === session.id) {
         rememberChatSession(user.id, session.agentId, session.id);
         if (session.remoteThreadId) {
           setThread(session.remoteThreadId);
@@ -1145,8 +1154,10 @@ export function Workspace({
       try {
         await selectLoadedSession(session);
       } catch (err) {
-        if (activeSessionIdRef.current === session.id) {
-          appendSystem(err instanceof Error ? err.message : deepLinkCopyRef.current.connectionError);
+        if (activeSessionIdRef.current === session.id && requestedSidRef.current === sid) {
+          updateDeepLinkState(isDefinitiveInvalidationError(err)
+            ? { kind: 'not_found', sid, message: deepLinkCopyRef.current.unavailableBody }
+            : { kind: 'error', sid, message: err instanceof Error ? err.message : deepLinkCopyRef.current.connectionError });
         }
       }
     };
@@ -1280,9 +1291,23 @@ export function Workspace({
     navigate(`/?${query}`, { replace: true });
   }, [navigate]);
 
-  const switchAgentSession = useCallback(async (agentId: string, availableSessions?: Session[]) => {
+  const pinRecoveredSession = useCallback((session: Session) => {
+    pinnedLinkedSessionRef.current = session;
+    const sessions = upsertSessionInList(sessionsRef.current, session);
+    sessionsRef.current = sessions;
+    setSessions(sessions);
+  }, []);
+
+  const switchAgentSession = useCallback(async (
+    agentId: string,
+    availableSessions?: Session[],
+    verifyRemembered = true,
+  ) => {
     const selectionEpoch = agentSelectionEpochRef.current;
-    const isCurrentSelection = () => selectionEpoch === agentSelectionEpochRef.current && selectedAgentIdRef.current === agentId;
+    const sessionSeq = sessionLoadSeqRef.current;
+    const isCurrentSelection = () => mountedRef.current && !loggingOutRef.current &&
+      selectionEpoch === agentSelectionEpochRef.current && sessionSeq === sessionLoadSeqRef.current &&
+      selectedAgentIdRef.current === agentId;
     if (!isCurrentSelection()) return;
     if (!agentId) {
       clearActiveChat();
@@ -1295,9 +1320,24 @@ export function Workspace({
     const scoped = list.filter((session) => session.agentId === agentId);
     const continuity = readChatContinuity(user.id);
     const remembered = continuity.sessionByAgent[agentId];
-    if (remembered && !list.some((session) => session.id === remembered)) {
-      openRememberedSessionLink(remembered);
-      return;
+    if (verifyRemembered && remembered && !scoped.some((session) => session.id === remembered)) {
+      const lookup = { agentId };
+      setRememberedLookup(lookup);
+      const detail = await fetchSessionDetail(remembered);
+      if (mountedRef.current) setRememberedLookup((current) => current === lookup ? null : current);
+      const explicitSid = requestedSidRef.current;
+      if (!isCurrentSelection() || (explicitSid && explicitSid !== exitedDeepLinkSidRef.current)) return;
+      if (detail.kind === 'found' && detail.session.agentId === agentId) {
+        pinRecoveredSession(detail.session);
+        await selectLoadedSession(detail.session);
+        return;
+      }
+      if (detail.kind === 'error') {
+        if (activeSessionIdRef.current === remembered) appendSystem(detail.message);
+        else openRememberedSessionLink(remembered);
+        return;
+      }
+      if (detail.kind === 'not_found') forgetChatSession(user.id, remembered);
     }
     const next = scoped.find((session) => session.id === remembered) || scoped[0];
     if (!isCurrentSelection()) return;
@@ -1312,9 +1352,10 @@ export function Workspace({
         rememberChatAgentSelection(user.id, agentId, { clearActiveSession: true });
       }
     }
-  }, [clearActiveChat, openRememberedSessionLink, selectLoadedSession, user.id]);
+  }, [appendSystem, clearActiveChat, fetchSessionDetail, openRememberedSessionLink, pinRecoveredSession, selectLoadedSession, user.id]);
 
   const refreshAll = useCallback(async () => {
+    if (!mountedRef.current || loggingOutRef.current) return;
     if (refreshAllInFlightRef.current) return refreshAllInFlightRef.current;
     let switchTask: Promise<void> | null = null;
     const task = (async () => {
@@ -1331,6 +1372,7 @@ export function Workspace({
           void resolveDeepLink(pendingSid, { sessionsPromise });
         }
         const [loadedAgents, loadedSessions] = await Promise.all([agentsPromise, sessionsPromise]);
+        if (!mountedRef.current || loggingOutRef.current || creatingSessionRef.current) return;
         const currentPendingSid = requestedSidRef.current;
         if (currentPendingSid && exitedDeepLinkSidRef.current !== currentPendingSid) {
           return;
@@ -1352,17 +1394,16 @@ export function Workspace({
           if (rememberedSid && !loadedSessions.some((session) => session.id === rememberedSid)) {
             const detail = await fetchSessionDetail(rememberedSid);
             if (
+              !mountedRef.current || loggingOutRef.current || creatingSessionRef.current ||
               agentSelectionEpochRef.current !== startAgentEpoch ||
               sessionLoadSeqRef.current !== startSessionSeq ||
               (requestedSidRef.current && requestedSidRef.current !== exitedDeepLinkSidRef.current)
             ) {
               return;
             }
-            if (detail.kind === 'found') {
+            if (detail.kind === 'found' && loadedAgents.some((agent) => agent.id === detail.session.agentId)) {
               offListSession = detail.session;
-              pinnedLinkedSessionRef.current = offListSession;
-              sessionsRef.current = upsertSessionInList(sessionsRef.current, offListSession);
-              setSessions(sessionsRef.current);
+              pinRecoveredSession(offListSession);
             } else if (detail.kind === 'not_found') {
               if (rememberedSid === activeSessionIdRef.current) {
                 cancelPendingScrollSave();
@@ -1370,8 +1411,9 @@ export function Workspace({
                 hydratedScrollSessionIdRef.current = '';
               }
               forgetChatSession(user.id, rememberedSid);
-            } else {
-              openRememberedSessionLink(rememberedSid);
+            } else if (detail.kind === 'error') {
+              if (activeSessionIdRef.current === rememberedSid) appendSystem(detail.message);
+              else openRememberedSessionLink(rememberedSid);
               return;
             }
           }
@@ -1383,7 +1425,8 @@ export function Workspace({
               selectedAgentIdRef.current = recovered.agentId;
               setSelectedAgentId(recovered.agentId);
             }
-            if (activeSessionIdRef.current !== recovered.session.id) {
+            if (activeSessionIdRef.current !== recovered.session.id ||
+              (hydratedScrollSessionIdRef.current !== recovered.session.id && !sessionLoadInFlightSeqRef.current)) {
               // Start session activation synchronously before clearing refreshAllInFlightRef so
               // activeSessionIdRef.current is already set before the sync effect can run,
               // without locking the Refresh button behind a slow or superseded /messages fetch.
@@ -1396,7 +1439,7 @@ export function Workspace({
             selectedAgentIdRef.current = agentId;
             setSelectedAgentId(agentId);
           }
-          switchTask = switchAgentSession(agentId, loadedSessions);
+          switchTask = switchAgentSession(agentId, loadedSessions, false);
           return;
         }
         const agentId = preferredAgentID(loadedAgents, savedAgentId);
@@ -1420,13 +1463,13 @@ export function Workspace({
         switchTask = switchAgentSession(agentId, loadedSessions);
       } finally {
         refreshAllInFlightRef.current = null;
-        setRefreshingAll(false);
+        if (mountedRef.current) setRefreshingAll(false);
       }
     })();
     refreshAllInFlightRef.current = task;
     await task;
     if (switchTask) await switchTask;
-  }, [cancelPendingScrollSave, fetchSessionDetail, loadAgents, loadSessions, openRememberedSessionLink, resolveDeepLink, selectLoadedSession, switchAgentSession, user.id]);
+  }, [appendSystem, cancelPendingScrollSave, fetchSessionDetail, loadAgents, loadSessions, openRememberedSessionLink, pinRecoveredSession, resolveDeepLink, selectLoadedSession, switchAgentSession, user.id]);
 
   const clearDeepLink = useCallback(() => {
     const clearedSid = requestedSidRef.current;
@@ -1451,7 +1494,9 @@ export function Workspace({
   }, []);
 
   useLayoutEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       flushActiveScrollSnapshotRef.current();
     };
   }, []);
@@ -1615,12 +1660,16 @@ export function Workspace({
   }, [activeSessionId, cancelRestoreReleaseFrame, isDeepLinkBlocking, items, scrollHydrationTick, scrollMessagesToBottom]);
 
   const createSession = async (title = t.newSession, runtime: '' | ChatRuntime = ''): Promise<Session | null> => {
+    if (creatingSessionRef.current) return null;
     exitDeepLink();
     const agent = selectedAgent;
     if (!agent) {
       appendSystem(t.noBridgeConnected);
       return null;
     }
+    const selectionEpoch = ++agentSelectionEpochRef.current;
+    const sessionSeq = sessionLoadSeqRef.current;
+    creatingSessionRef.current = true;
     setCreateRuntimeError('');
     try {
       const body = buildCreateSessionBody({ agentId: agent.id, title, runtime });
@@ -1628,14 +1677,17 @@ export function Workspace({
         method: 'POST',
         body: JSON.stringify(body),
       });
+      if (!mountedRef.current || loggingOutRef.current) return null;
       sessionsRequestSeqRef.current += 1;
       const nextSessions = [data.session, ...sessionsRef.current.filter((session) => session.id !== data.session.id)];
       sessionsRef.current = nextSessions;
       setSessions(nextSessions);
+      if (selectionEpoch !== agentSelectionEpochRef.current || sessionSeq !== sessionLoadSeqRef.current) return null;
       setPendingRuntime('');
       await selectLoadedSession(data.session);
       return data.session;
     } catch (err) {
+      if (!mountedRef.current || loggingOutRef.current) return null;
       if (isChatRuntimeUnavailableError(err)) {
         const requestedRuntime = normalizeSessionRuntime(runtime);
         setCreateRuntimeError(
@@ -1649,6 +1701,8 @@ export function Workspace({
         return null;
       }
       throw err;
+    } finally {
+      creatingSessionRef.current = false;
     }
   };
 
@@ -1767,7 +1821,7 @@ export function Workspace({
       }
     }
 
-    if (!agentsLoadedRef.current || !sessionsLoadedRef.current || refreshAllInFlightRef.current) return;
+    if (!agentsLoadedRef.current || !sessionsLoadedRef.current || refreshAllInFlightRef.current || creatingSessionRef.current) return;
     if (!selectedAgent?.id) {
       if (activeSessionIdRef.current || wsRef.current) clearActiveChat();
       return;
@@ -1855,6 +1909,7 @@ export function Workspace({
           await selectLoadedSession(sameAgent[0]);
         } else {
           clearActiveChat({ preserveScroll: false });
+          rememberChatAgentSelection(user.id, session.agentId, { clearActiveSession: true });
         }
       }
     } catch (err) {
@@ -1881,7 +1936,7 @@ export function Workspace({
   };
 
   const addImages = async (files: FileList | null) => {
-    if (!files?.length || isDeepLinkBlockingNow()) return;
+    if (!files?.length || composerBlocked || isDeepLinkBlockingNow()) return;
     const next = await Promise.all(Array.from(files).map(readImageAttachment));
     setAttachments((current) => [...current, ...next].slice(0, 4));
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -1896,7 +1951,7 @@ export function Workspace({
   };
 
   const sendPrompt = async () => {
-    if (isDeepLinkBlockingNow()) return;
+    if (composerBlocked || isDeepLinkBlockingNow() || creatingSessionRef.current) return;
     const text = inputVal.trim();
     if ((!text && !attachments.length) || isGenerating) return;
     if (activeSessionId && showRuntimeUnavailableBanner) return;
@@ -2603,7 +2658,7 @@ export function Workspace({
             <textarea
               className="w-full bg-transparent border-0 resize-none p-2 sm:p-3 text-sm focus:outline-none focus:ring-0 min-h-[44px] sm:min-h-[60px] max-h-[300px] elegant-scrollbar"
               placeholder={t.askCodex}
-              value={inputVal}
+              value={awaitingTranscript ? '' : inputVal}
               onChange={(e) => setInputVal(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -2611,7 +2666,7 @@ export function Workspace({
                   sendPrompt().catch((err) => appendSystem(err.message));
                 }
               }}
-              disabled={isGenerating || isDeepLinkBlocking}
+              disabled={isGenerating || composerBlocked}
             />
             {attachments.length > 0 && (
               <div className="flex gap-2 px-3 pb-2 overflow-x-auto elegant-scrollbar">
@@ -2647,7 +2702,7 @@ export function Workspace({
                   type="button"
                   className="h-8 w-8 text-muted-foreground rounded-lg"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={isGenerating || isDeepLinkBlocking}
+                  disabled={isGenerating || composerBlocked}
                   aria-label={t.uploadImages}
                 >
                   <ImagePlus className="h-4 w-4" />
@@ -2665,7 +2720,7 @@ export function Workspace({
                     size="sm"
                     type="submit"
                     className="h-8 px-3 rounded-lg gap-1.5 text-xs font-medium"
-                    disabled={isDeepLinkBlocking || (!inputVal.trim() && !attachments.length) || (Boolean(activeSessionId) && showRuntimeUnavailableBanner)}
+                    disabled={composerBlocked || (!inputVal.trim() && !attachments.length) || (Boolean(activeSessionId) && showRuntimeUnavailableBanner)}
                   >
                     {t.send}
                     <Send className="h-3.5 w-3.5" />

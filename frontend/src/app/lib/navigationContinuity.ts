@@ -287,7 +287,7 @@ export function clearAccountNavigationContinuity(userId: string): void {
   });
 
   const legacyOwner = normalizeId(readRawStorage(NAV_CONTINUITY_LEGACY_OWNER_KEY));
-  if (legacyOwner === normalizedUserId) {
+  if (!legacyOwner || legacyOwner === normalizedUserId) {
     for (const legacyKey of LEGACY_CONTINUITY_KEYS) {
       removeRawStorage(legacyKey);
     }

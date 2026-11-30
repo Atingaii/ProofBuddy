@@ -48,6 +48,7 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(false);
   const retryAuthRef = useRef<() => void>(() => undefined);
   const authGeneration = useRef(0);
+  const accountId = useRef<string | null>(null);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     try { return localStorage.getItem('codexBridge.theme') !== 'light'; } catch { return true; }
   });
@@ -71,6 +72,36 @@ export default function App() {
     document.documentElement.lang = isDesignArticleRoute || language === 'zh' ? 'zh-CN' : 'en';
     try { localStorage.setItem('codexBridge.language', language); } catch { /* Preferences are optional. */ }
   }, [language, isDesignArticleRoute]);
+
+  const navigate = useCallback((nextPath: string, options: { replace?: boolean } = {}) => {
+    const parsed = new URL(nextPath, window.location.origin);
+    const normalizedTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const currentTarget = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentTarget !== normalizedTarget) {
+      if (options.replace) {
+        window.history.replaceState({}, '', normalizedTarget);
+      } else {
+        window.history.pushState({}, '', normalizedTarget);
+      }
+    }
+    setRouteUrl(`${parsed.pathname}${parsed.search}`);
+  }, []);
+
+  const applyAccount = useCallback((account: UserAccount | null) => {
+    const previousId = accountId.current;
+    if (previousId && previousId !== account?.id) {
+      try { clearUserInputStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
+      try { clearPendingTaskRunStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
+      try { clearPendingScheduleStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
+      try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
+      clearAccountOrchestrationDrafts(previousId);
+      clearAccountChatDrafts(previousId);
+      clearAccountNavigationContinuity(previousId);
+      navigate('/', { replace: true });
+    }
+    accountId.current = account?.id ?? null;
+    setUser(account);
+  }, [navigate]);
 
   useEffect(() => {
     const generation = ++authGeneration.current;
@@ -104,14 +135,14 @@ export default function App() {
         if (!data.user?.id) throw new Error('Invalid session response');
         retryable = false;
         setAuthError('');
-        setUser(data.user);
+        applyAccount(data.user);
         setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0);
       }).catch(err => {
         if (!isCurrent()) return;
         if (err instanceof ApiError && err.status === 401) {
           retryable = false;
           setAuthError('');
-          setUser(null);
+          applyAccount(null);
           setNativeUserInputProtocolVersion(0);
         } else {
           retryable = true;
@@ -143,7 +174,7 @@ export default function App() {
       window.removeEventListener('offline', recover);
       document.removeEventListener('visibilitychange', recover);
     };
-  }, [isHelpRoute, isShareRoute, isUpdatesRoute, isDesignArticleRoute]);
+  }, [applyAccount, isHelpRoute, isShareRoute, isUpdatesRoute, isDesignArticleRoute]);
 
   useEffect(() => {
     const handlePop = () => setRouteUrl(window.location.pathname + window.location.search);
@@ -158,53 +189,21 @@ export default function App() {
     }
   }, [booting, path, user]);
 
-  const navigate = useCallback((nextPath: string, options: { replace?: boolean } = {}) => {
-    const parsed = new URL(nextPath, window.location.origin);
-    const normalizedTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    const currentTarget = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    if (currentTarget !== normalizedTarget) {
-      if (options.replace) {
-        window.history.replaceState({}, '', normalizedTarget);
-      } else {
-        window.history.pushState({}, '', normalizedTarget);
-      }
-    }
-    setRouteUrl(`${parsed.pathname}${parsed.search}`);
-  }, []);
-
   const onLogin = useCallback((account: UserAccount) => {
     const generation = ++authGeneration.current;
-    if (user && user.id !== account.id) {
-      try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
-      try { clearPendingTaskRunStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
-      try { clearPendingScheduleStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
-      try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
-      clearAccountOrchestrationDrafts(user.id);
-      clearAccountChatDrafts(user.id);
-      clearAccountNavigationContinuity(user.id);
-    }
     setAuthError('');
-    setUser(account);
+    applyAccount(account);
     setNativeUserInputProtocolVersion(0);
     void api<{ nativeUserInputProtocolVersion?: number }>('/api/me')
       .then((data) => { if (generation === authGeneration.current) setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0); })
       .catch(() => { if (generation === authGeneration.current) setNativeUserInputProtocolVersion(0); });
-  }, [user]);
+  }, [applyAccount]);
 
   const onLogout = useCallback(() => {
     authGeneration.current += 1;
-    if (user) {
-      try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
-      try { clearPendingTaskRunStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
-      try { clearPendingScheduleStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
-      try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
-      clearAccountOrchestrationDrafts(user.id);
-      clearAccountChatDrafts(user.id);
-      clearAccountNavigationContinuity(user.id);
-    }
     setNativeUserInputProtocolVersion(0);
-    setUser(null);
-  }, [user]);
+    applyAccount(null);
+  }, [applyAccount]);
 
   if (booting) {
     return (

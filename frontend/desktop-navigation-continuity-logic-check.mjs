@@ -360,6 +360,18 @@ function createMockContainer({
   assert.equal(nav.readChatContinuity('user-b').sessionId, 'sess-b2');
 }
 
+{
+  const storage = createMockStorage();
+  installStorage(storage);
+  storage.setItem('codexBridge.selectedAgentId', 'agent-a');
+  storage.setItem('codexBridge.activeSessionByAgent', JSON.stringify({ 'agent-a': 'sess-a1' }));
+  storage.setItem('codexBridge.activeOrchestrationRunId', 'run-a1');
+
+  nav.clearAccountNavigationContinuity('user-a');
+  assert.equal(nav.readChatContinuity('user-b').sessionId, '');
+  assert.equal(nav.readOrchestrationContinuity('user-b').runId, '');
+}
+
 // ---------------------------------------------------------------------------
 // 5. Storage unavailable / SecurityError / QuotaExceededError in-memory fallback
 // ---------------------------------------------------------------------------

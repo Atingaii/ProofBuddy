@@ -1196,8 +1196,8 @@ try {
     assert.equal(opened[0].closed, false, '(c) clean A2 WS was torn down by stale response or refresh');
   }
 
-  // (d) Live sendPrompt while reload's initial /messages & /runs are STILL delayed:
-  //     delayed initial fetch must NEVER overwrite live sent prompt, activeRun, or live WS!
+  // (d) Restore the current SID and draft only after the initial reads finish.
+  //     Then send on that SID using its single hydrated socket.
   {
     await page.locator('[data-session-id="sess-usage"] button').first().click();
     await page.getByText('Lemma 1 verified cleanly.', { exact: true }).waitFor({ state: 'visible' });
@@ -1212,7 +1212,7 @@ try {
       gate: slowMsgGate,
       onHit: () => { slowMsgHit = true; },
       messages: [
-        { id: 'old-before-live-send', sessionId: 'sess-usage', role: 'user', content: 'OLD_HISTORY_BEFORE_LIVE_SEND', createdAt: 1700000100 },
+        { id: 'before-live-send', sessionId: 'sess-usage', role: 'user', content: 'HISTORY_BEFORE_LIVE_SEND', createdAt: 1700000100 },
       ],
     });
     enqueueRunsGate('sess-usage', {
@@ -1224,26 +1224,24 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitUntil(() => slowMsgHit && slowRunHit, '(d) slow reload /messages & /runs gates not hit');
 
-    // Send a live prompt BEFORE the delayed initial reload /messages & /runs resolve
     const reloadChatInput = page.locator('textarea:visible').first();
-    await reloadChatInput.fill('Live prompt sent during delayed reload');
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await page.getByText('Live prompt sent during delayed reload', { exact: true }).waitFor({ state: 'visible' });
-    await waitUntil(() => sentPrompts.length > promptsStart, '(d) live prompt frame was not sent over WS');
-    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await reloadChatInput.isDisabled(), true, '(d) delayed reload must block composing');
+    assert.equal(await reloadChatInput.inputValue(), '', '(d) stored draft must wait for history');
+    assert.equal(wsConnections.length, wsStart, '(d) reload must not open a socket while both reads are pending');
 
-    // Now release the delayed initial reload responses
     slowMsgGate.release();
     slowRunGate.release();
-    await page.waitForTimeout(150);
-
-    await page.getByText('Live prompt sent during delayed reload', { exact: true }).waitFor({ state: 'visible' });
-    assert.equal(await page.getByText('OLD_HISTORY_BEFORE_LIVE_SEND').count(), 0, '(d) delayed reload /messages clobbered live sent prompt');
-    assert.ok(await page.getByRole('button', { name: 'Stop', exact: true }).isVisible(), '(d) delayed reload /runs cleared live activeRun');
+    await page.getByText('HISTORY_BEFORE_LIVE_SEND', { exact: true }).waitFor({ state: 'visible' });
+    await waitUntil(() => wsConnections.length > wsStart, '(d) reload did not connect the verified SID');
+    await reloadChatInput.fill('Live prompt sent after delayed reload');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByText('Live prompt sent after delayed reload', { exact: true }).waitFor({ state: 'visible' });
+    await waitUntil(() => sentPrompts.length > promptsStart, '(d) live prompt frame was not sent over WS');
+    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'visible' });
     const opened = wsConnections.slice(wsStart);
-    assert.equal(opened.length, 1, `(d) delayed reload opened duplicate WS over live sendPrompt WS: ${JSON.stringify(opened)}`);
+    assert.equal(opened.length, 1, `(d) reload and send must share one socket: ${JSON.stringify(opened)}`);
     assert.equal(opened[0].sid, 'sess-usage');
-    assert.equal(opened[0].closed, false, '(d) live sendPrompt WS was torn down by delayed reload');
+    assert.equal(opened[0].closed, false, '(d) the active Chat socket must stay open during the turn');
 
     // Finish the live turn cleanly and restore remembered sess-agy for section 4
     socketsBySid.get('sess-usage').send(

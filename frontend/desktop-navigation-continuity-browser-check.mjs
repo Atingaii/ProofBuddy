@@ -2066,6 +2066,114 @@ async function runCompactDesktopSuite(browser, baseURL) {
   }
 }
 
+async function runRecoveryRegression(browser, baseURL, viewport) {
+  const context = await browser.newContext({ viewport });
+  const page = await context.newPage();
+  const fixture = createFixtureBackend();
+  const pageErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.addInitScript(() => localStorage.setItem('codexBridge.language', 'en'));
+  await page.route('**/api/**', (route) => fixture.handleApi(route));
+  await page.routeWebSocket('**/ws/**', (socket) => fixture.handleWebSocket(socket));
+
+  const work = page.getByTestId('work-workspace');
+  const login = async (username) => {
+    await page.locator('#username').fill(username);
+    await page.locator('#password').fill('fixture-password');
+    await page.locator('form button[type="submit"]').click();
+  };
+  const logout = async (settingsButton) => {
+    await settingsButton.click();
+    await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Logout' }).click();
+    await page.locator('#password').waitFor();
+    assert.equal(page.url(), `${baseURL}/`, 'logout must clear private route state');
+  };
+
+  try {
+    await page.goto(`${baseURL}/?sid=sess-a2`);
+    await waitForChatReady(page, 'sess-a2');
+    await fillChatDraft(page, 'Restored only after Chat history');
+    await scrollContainerToAnchorIndex(page, CHAT_SCROLL_SELECTOR, 7, 14);
+    const before = await readScrollMetrics(page, CHAT_SCROLL_SELECTOR);
+    await page.getByTestId('sidebar-work-btn').click();
+    await work.waitFor();
+    const listStarted = createGate();
+    const releaseList = createGate();
+    await page.route('**/api/sessions', async (route) => {
+      listStarted.release();
+      await releaseList.promise;
+      await route.fallback();
+    }, { times: 1 });
+    const socketCount = fixture.wsConnections.length;
+    await page.getByTestId('work-surface-chat').click();
+    await listStarted.promise;
+    await page.getByTestId('sidebar-work-btn').click();
+    await work.waitFor();
+    const completedListRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions');
+    releaseList.release();
+    await completedListRead;
+    await waitForTwoFrames(page);
+    assert.equal(new URL(page.url()).pathname, '/work', 'a departed Chat must not change the current route');
+    assert.equal(fixture.wsConnections.length, socketCount, 'a departed Chat must not connect a socket');
+    const historyStarted = createGate();
+    const releaseHistory = createGate();
+    await page.route('**/api/sessions/sess-a2/messages', async (route) => {
+      historyStarted.release();
+      await releaseHistory.promise;
+      await route.fallback();
+    }, { times: 1 });
+    await page.getByTestId('work-surface-chat').click();
+    await historyStarted.promise;
+    const composer = page.locator('main form textarea');
+    assert.equal(await composer.isDisabled(), true);
+    assert.equal(await composer.inputValue(), '');
+    releaseHistory.release();
+    await waitForChatReady(page, 'sess-a2', 'Restored only after Chat history');
+    await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, before, 'leaving during refresh preserves the saved chat');
+
+    // A legacy Hub may omit the remembered session from both supported reads.
+    await page.getByTestId('sidebar-work-btn').click();
+    await work.waitFor();
+    fixture.deleteSession('sess-a2');
+    await page.route('**/api/sessions/sess-a2', (route) => route.fulfill({ status: 405 }));
+    await page.getByTestId('work-surface-chat').click();
+    await waitForChatReady(page, 'sess-a1');
+    assert.equal(page.url(), `${baseURL}/`, 'legacy lookup must retain normal Chat navigation');
+    await page.unroute('**/api/sessions/sess-a2');
+    fixture.restoreSession('sess-a2');
+
+    await page.goto(`${baseURL}/orchestrate/runs/run-a2`);
+    await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two');
+    await page.getByTestId('orchestration-work-btn').click();
+    await work.waitFor();
+    await page.route('**/api/orchestrations/run-a2', (route) => route.fulfill({ status: 503, json: { message: 'Unavailable' } }), { times: 1 });
+    await page.getByTestId('work-surface-orchestration').click();
+    const unresolved = page.getByTestId('orchestration-deeplink-unresolved');
+    await unresolved.waitFor();
+    assert.equal(await unresolved.getAttribute('data-requested-run-id'), 'run-a2');
+    assert.equal(await page.locator('#orchestration-configuration textarea:visible').count(), 0);
+    await page.getByTestId('orchestration-deeplink-retry-btn').click();
+    await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two');
+
+    await logout(page.locator('#orchestration-history button', { hasText: 'Settings' }));
+    await login('bob');
+    await waitForChatReady(page, 'sess-b1');
+    assert.ok(!fixture.httpRequests.some((request) => request.userId === 'user-b' && request.pathname.startsWith('/api/orchestrations/run-a2')));
+
+    await page.goto(`${baseURL}/?sid=sess-b1`);
+    await waitForChatReady(page, 'sess-b1');
+    await logout(page.locator('button', { hasText: 'Settings' }).first());
+    await login('alice');
+    await waitForChatReady(page, 'sess-a1');
+    assert.ok(!fixture.httpRequests.some((request) => request.userId === 'user-a' && request.pathname.startsWith('/api/sessions/sess-b1')));
+    await assertZeroMutationsAndPromptFrames(fixture, `Recovery regressions at ${viewport.width}x${viewport.height}`);
+    assert.deepEqual(pageErrors, []);
+    console.log(`  [Recovery] ${viewport.width}x${viewport.height} PASS (late reads, legacy Hub, retry and logout routes)`);
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   let tempDir = '';
   let server;
@@ -2088,6 +2196,8 @@ async function main() {
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     });
 
+    await runRecoveryRegression(browser, server.url, { width: 1440, height: 900 });
+    await runRecoveryRegression(browser, server.url, { width: 1024, height: 768 });
     await runFullDesktopSuite(browser, server.url);
     await runCompactDesktopSuite(browser, server.url);
 

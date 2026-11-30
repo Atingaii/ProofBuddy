@@ -1777,6 +1777,24 @@ async function main() {
     assert.equal(otherRouteAccept.status, 404);
     console.log('[pass][REAL HUB+SQLITE] 11. Cross-account isolation verified (qaother gets null/empty/404 on qaowner resources)');
 
+    const ownerRunPath = `/orchestrate/runs/${originalRunId}`;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.goto(`${baseURL}${ownerRunPath}`);
+      await page.locator('#orchestration-history button', { hasText: 'Settings' }).click();
+      await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Logout' }).click();
+      await page.locator('#password').waitFor();
+    });
+    assert.equal(page.url(), `${baseURL}/`);
+    const postLogoutRequests = [];
+    page.on('request', (request) => postLogoutRequests.push(new URL(request.url()).pathname));
+    await page.locator('#username').fill('qaother');
+    await page.locator('#password').fill(otherPass);
+    await page.locator('form button[type="submit"]').click();
+    await page.locator('main form textarea').waitFor();
+    assert.equal(page.url(), `${baseURL}/`);
+    assert.ok(!postLogoutRequests.some((pathname) => pathname.startsWith(`/api/orchestrations/${originalRunId}`)));
+    console.log('[pass][REAL HUB+SQLITE] 12. Signing into a second account after logout opens Chat without reading the previous run');
+
     const unexpectedHttp = observedNonOkResponses.filter((item) => {
       if (item.status === 401 && item.method === 'GET' && item.pathname === '/api/me') return false;
       if (item.status === 409 && item.method === 'GET' && /\/cli-config\/presets$/.test(item.pathname)) return false;
