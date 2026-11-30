@@ -8,10 +8,12 @@ export function ApprovalCard({
   item,
   t,
   onDecision,
+  anchorId,
 }: {
   item: { approval: ApprovalRequest; status?: ApprovalStatus };
   t: UIText;
   onDecision: (requestId: string, decision: 'accept' | 'decline' | 'cancel') => void;
+  anchorId?: string;
 }) {
   const pending = !item.status || item.status === 'pending';
   const statusText =
@@ -23,7 +25,10 @@ export function ApprovalCard({
   const detail = [item.approval.command, item.approval.cwd, item.approval.reason].filter(Boolean).join('\n');
 
   return (
-    <div className="w-full max-w-4xl mx-auto rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-3">
+    <div
+      data-transcript-anchor-id={anchorId || item.approval.requestId}
+      className="w-full max-w-4xl mx-auto rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-3"
+    >
       <div className="flex items-start gap-3">
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300">
           <ShieldQuestion className="h-4 w-4" />

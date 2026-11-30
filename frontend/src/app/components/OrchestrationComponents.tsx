@@ -38,6 +38,7 @@ export function RunConclusionCard({ conclusion, status, t }: { conclusion: NonNu
   const refs = [...new Set(conclusion.evidenceRefs || [])];
   return <section
     id={orchestrationConclusionAnchor}
+    data-transcript-anchor-id="run-conclusion"
     tabIndex={-1}
     className={cn('mx-auto mt-5 w-full min-w-0 max-w-4xl scroll-mt-4 rounded-lg border-2 p-3 shadow-sm focus-visible:outline-2 focus-visible:outline-ring sm:p-5', positive ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-destructive/45 bg-destructive/10')}
   >
@@ -343,9 +344,13 @@ export function OrchestrationTimelineGroupItem({
   if (group.type === 'standalone') {
     return (
       <>
-        {conversation.map((item) => item.type === 'event'
-          ? <OrchestrationEventItem key={item.key} item={item.event} t={t} />
-          : <ApprovalCard key={item.key} item={item.approval} t={t} onDecision={onApprovalDecision} />)}
+        {conversation.map((item) => (
+          <div key={item.key} data-transcript-anchor-id={item.key}>
+            {item.type === 'event'
+              ? <OrchestrationEventItem item={item.event} t={t} />
+              : <ApprovalCard item={item.approval} t={t} onDecision={onApprovalDecision} />}
+          </div>
+        ))}
         {activityDetails}
       </>
     );
@@ -364,7 +369,10 @@ export function OrchestrationTimelineGroupItem({
 
   return (
     <div className="space-y-2" data-worker-slot={group.workerSlot || undefined} data-cli={group.cli || undefined}>
-      <div className="mx-auto flex w-full max-w-4xl items-center rounded-lg hover:bg-muted/35 focus-within:ring-1 focus-within:ring-ring">
+      <div
+        data-transcript-anchor-id={`group:${group.key}`}
+        className="mx-auto flex w-full max-w-4xl items-center rounded-lg hover:bg-muted/35 focus-within:ring-1 focus-within:ring-ring"
+      >
         <button
           type="button"
           onClick={onToggle}
@@ -418,7 +426,7 @@ export function OrchestrationTimelineGroupItem({
       {!isCollapsed && (
         <div className="space-y-3">
           {conversation.map((item) => (
-              <div key={item.key} id={orchestrationTimelineItemAnchorID(item.key)} className="scroll-mt-4">
+              <div key={item.key} id={orchestrationTimelineItemAnchorID(item.key)} data-transcript-anchor-id={item.key} className="scroll-mt-4">
                 {item.type === 'event'
                   ? <OrchestrationEventItem item={item.event} t={t} inTurn />
                   : <ApprovalCard item={item.approval} t={t} onDecision={onApprovalDecision} />}

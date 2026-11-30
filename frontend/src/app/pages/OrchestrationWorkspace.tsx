@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ExecutionConfigurationCard, type OrchestrationExecutionConfiguration } from '../components/ExecutionConfigurationCard';
 import {
   Activity,
@@ -45,7 +45,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import {
   ANTIGRAVITY_WORKER_SLOT,
   COLLABORATION_TEMPLATE_THREE_RUNTIMES,
@@ -60,6 +60,23 @@ import {
 import { beginStatsRequest, StatsTimeoutError } from '../lib/statsRequest';
 import { createRunReadRequests } from '../lib/runReadRequests';
 import { useOrchestrationDraft } from '../lib/orchestrationDrafts';
+import {
+  forgetOrchestrationRun,
+  isDefinitiveInvalidationError,
+  isOwnedByAccount,
+  listOrchestrationRecoveryCandidates,
+  orchestrationScrollTargetKey,
+  readInitialOrchestrationAgentId,
+  readTranscriptScroll,
+  rememberOrchestrationNewDraft,
+  rememberOrchestrationRun,
+  writeTranscriptScroll,
+  type TranscriptScrollSnapshot,
+} from '../lib/navigationContinuity';
+import {
+  applyTranscriptScrollSnapshot,
+  captureTranscriptScrollSnapshot,
+} from '../lib/transcriptScroll';
 import type {
   Agent,
   ApprovalItemState,
@@ -104,7 +121,6 @@ import type { UserInputCollection } from '../lib/userInput';
 import { Button, Input } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
-  activeOrchestrationRunStorageKey,
   activeOrchestrationStatus,
   terminalOrchestrationStatus,
   applyOrchestrationEventToRun,
@@ -132,8 +148,6 @@ import {
   orchestrationWorkerLabel,
   preferredAgentID,
   readUploadAttachment,
-  forgetActiveOrchestrationRunForAgent,
-  rememberActiveOrchestrationRunForAgent,
   sessionDateLabel,
   formatDuration,
   startWSHeartbeat,
@@ -157,17 +171,6 @@ const compactDesktopQuery = '(min-width: 1024px) and (max-width: 1279px)';
 const shortMobileQuery = '(max-height: 500px) and (pointer: coarse), (max-width: 767px) and (max-height: 500px)';
 
 type RunHistoryPage = { key: string; ids: string[]; nextCursor: string; loading: boolean; error: boolean };
-
-function readWorkspaceSelection(key: string) {
-  try { return localStorage.getItem(key) || ''; } catch { return ''; }
-}
-
-function saveWorkspaceSelection(key: string, value: string) {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch { /* Selection and sending must work without browser storage. */ }
-}
 
 function runHistoryParams(agentId: string, filters: { q: string; status: string; archived: string }) {
   const params = new URLSearchParams({ agentId, archived: filters.archived, limit: '50' });
@@ -277,7 +280,7 @@ export function OrchestrationWorkspace({
   };
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
-  const [selectedAgentId, setSelectedAgentId] = useState(() => readWorkspaceSelection('codexBridge.selectedAgentId'));
+  const [selectedAgentId, setSelectedAgentId] = useState(() => readInitialOrchestrationAgentId(user.id));
   const [runs, setRuns] = useState<OrchestrationRun[]>([]);
   const [executionConfigurations, setExecutionConfigurations] = useState<Record<string, OrchestrationExecutionConfiguration | null>>({});
   const [historySearch, setHistorySearch] = useState('');
@@ -383,8 +386,26 @@ export function OrchestrationWorkspace({
   const orchestrationBootedRef = useRef(false);
   const agentSelectionEpochRef = useRef(0);
   const draftingRunRef = useRef(false);
+  const restoringRememberedRunRef = useRef(false);
+  const [restoringRememberedRun, setRestoringRememberedRun] = useState(false);
+  const [scrollHydrationTick, setScrollHydrationTick] = useState(0);
+  const hydratedScrollRunIdRef = useRef('');
+  const pendingScrollRestoreRef = useRef<{ runId: string; snapshot: TranscriptScrollSnapshot | null } | null>(null);
+  const restoringScrollRef = useRef(false);
+  const lastCapturedScrollRef = useRef<{ runId: string; snapshot: TranscriptScrollSnapshot } | null>(null);
+  const pendingScrollWriteRef = useRef<{ runId: string; snapshot: TranscriptScrollSnapshot } | null>(null);
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const scrollLastSavedAtRef = useRef(0);
+  const scrollingToBottomRef = useRef<{ lastScrollTop: number; expiresAt: number } | null>(null);
+  const loggingOutRef = useRef(false);
   const pathRunId = useMemo(() => orchestrationRunIdFromPath(path), [path]);
-  const selectionBlocked = Boolean(activeRunId || pathRunId) && (!runLoad.ready || runLoad.runId !== activeRunId || Boolean(pathRunId && pathRunId !== activeRunId));
+  const prevPathRunIdRef = useRef(pathRunId);
+  const selectionBlocked = Boolean(activeRunId || pathRunId || restoringRememberedRun) && (
+    !runLoad.ready ||
+    runLoad.runId !== activeRunId ||
+    Boolean(pathRunId && pathRunId !== activeRunId) ||
+    restoringRememberedRun
+  );
   const draftTarget = activeRunId || pathRunId ? `run:${encodeURIComponent(activeRunId || pathRunId)}` : `new:${encodeURIComponent(selectedAgentId)}`;
   const { text: prompt, setText: setPrompt, clearSubmitted: clearSubmittedPrompt, persistenceFailed: draftPersistenceFailed } = useOrchestrationDraft(user.id, draftTarget);
   const draftTargetRef = useRef(draftTarget);
@@ -541,7 +562,7 @@ export function OrchestrationWorkspace({
 
   const loadAgents = useCallback(async () => {
     const data = await api<{ agents: Agent[] }>('/api/agents');
-    const nextAgents = data.agents || [];
+    const nextAgents = (data.agents || []).filter((agent) => isOwnedByAccount(agent, user.id));
     setAgents(nextAgents);
     setAgentsLoaded(true);
     setSelectedAgentId((current) => {
@@ -549,19 +570,18 @@ export function OrchestrationWorkspace({
         ? current
         : preferredAgentID(nextAgents, current);
       selectedAgentIdRef.current = next;
-      saveWorkspaceSelection('codexBridge.selectedAgentId', next);
       return next;
     });
     return nextAgents;
-  }, []);
+  }, [user.id]);
 
   const refreshAgentsQuietly = useCallback(async () => {
     const data = await api<{ agents: Agent[] }>('/api/agents');
-    const nextAgents = data.agents || [];
+    const nextAgents = (data.agents || []).filter((agent) => isOwnedByAccount(agent, user.id));
     setAgents(nextAgents);
     setAgentsLoaded(true);
     return nextAgents;
-  }, []);
+  }, [user.id]);
 
   const loadRuns = useCallback(async (append = false) => {
     const agentId = selectedAgentIdRef.current;
@@ -583,7 +603,8 @@ export function OrchestrationWorkspace({
     try {
       const data = await api<{ runs: OrchestrationRun[]; nextCursor?: string }>(`/api/orchestrations?${params.toString()}`, { signal: controller.signal });
       if (!isCurrent()) return [];
-      const incoming = Array.isArray(data.runs) ? data.runs.filter(isOrchestrationRun) : [];
+      const incoming = (Array.isArray(data.runs) ? data.runs.filter(isOrchestrationRun) : [])
+        .filter((run) => isOwnedByAccount(run, user.id));
       setRuns((current) => {
         const merged = new Map(current.map((run) => [run.id, run]));
         incoming.forEach((run) => merged.set(run.id, run));
@@ -601,7 +622,7 @@ export function OrchestrationWorkspace({
       }
       return [];
     } finally { window.clearTimeout(timer); }
-  }, []);
+  }, [user.id]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setHistoryQuery(historySearch.trim()), 250);
@@ -615,11 +636,13 @@ export function OrchestrationWorkspace({
 
   const loadRun = useCallback(async (runId: string) => {
     const data = await runReads.read<{ run: OrchestrationRun; executionConfiguration?: OrchestrationExecutionConfiguration }>(`/api/orchestrations/${encodeURIComponent(runId)}`);
-    if (!isOrchestrationRun(data.run)) throw new Error(t.failedLoadOrchestration);
+    if (!isOrchestrationRun(data.run) || !isOwnedByAccount(data.run, user.id)) {
+      throw new ApiError(t.failedLoadOrchestration, 404, 'NOT_FOUND');
+    }
     setRuns((current) => upsertOrchestrationRun(current, { ...data.run, archivedAt: data.run.archivedAt || 0 }));
     setExecutionConfigurations((current) => ({ ...current, [data.run.id]: data.executionConfiguration || null }));
     return data.run;
-  }, [runReads, t.failedLoadOrchestration]);
+  }, [runReads, t.failedLoadOrchestration, user.id]);
 
   const loadRunEvents = useCallback(async (runId: string, replace = false, mode: 'latest' | 'after' | 'before' = 'latest') => {
     const generation = runReads.generation;
@@ -686,6 +709,114 @@ export function OrchestrationWorkspace({
     return promise;
   }, [runReads]);
 
+  const cancelScheduledScrollSave = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    pendingScrollWriteRef.current = null;
+  }, []);
+
+  const persistScrollSnapshot = useCallback((runId: string, snapshot: TranscriptScrollSnapshot) => {
+    const targetKey = orchestrationScrollTargetKey(runId);
+    if (!targetKey) return;
+    writeTranscriptScroll(user.id, targetKey, snapshot);
+    lastCapturedScrollRef.current = { runId, snapshot };
+    scrollLastSavedAtRef.current = Date.now();
+  }, [user.id]);
+
+  const persistBottomScrollForActiveRun = useCallback((targetRunId?: string) => {
+    const runId = targetRunId || activeRunIdRef.current;
+    if (!runId) return;
+    const container = scrollRef.current;
+    const scrollHeight = container && Number.isFinite(container.scrollHeight) ? Math.max(0, container.scrollHeight) : 0;
+    const clientHeight = container && Number.isFinite(container.clientHeight) ? Math.max(0, container.clientHeight) : 0;
+    const scrollTop = Math.max(0, scrollHeight - clientHeight);
+    cancelScheduledScrollSave();
+    persistScrollSnapshot(runId, {
+      mode: 'bottom',
+      scrollTop,
+      scrollHeight,
+      clientHeight,
+      updatedAt: Date.now(),
+    });
+  }, [cancelScheduledScrollSave, persistScrollSnapshot]);
+
+  const scheduleScrollSnapshotSave = useCallback((runId: string, snapshot: TranscriptScrollSnapshot) => {
+    lastCapturedScrollRef.current = { runId, snapshot };
+    const now = Date.now();
+    const elapsed = now - scrollLastSavedAtRef.current;
+    if (elapsed >= 100) {
+      cancelScheduledScrollSave();
+      persistScrollSnapshot(runId, snapshot);
+      return;
+    }
+    pendingScrollWriteRef.current = { runId, snapshot };
+    if (scrollSaveTimerRef.current === null) {
+      scrollSaveTimerRef.current = window.setTimeout(() => {
+        scrollSaveTimerRef.current = null;
+        const queued = pendingScrollWriteRef.current;
+        pendingScrollWriteRef.current = null;
+        if (!queued || loggingOutRef.current) return;
+        persistScrollSnapshot(queued.runId, queued.snapshot);
+      }, Math.max(0, 100 - elapsed));
+    }
+  }, [cancelScheduledScrollSave, persistScrollSnapshot]);
+
+  const flushActiveRunScrollSnapshot = useCallback(() => {
+    const queued = pendingScrollWriteRef.current;
+    cancelScheduledScrollSave();
+    if (loggingOutRef.current) return;
+
+    const runId = activeRunIdRef.current;
+    if (
+      !runId ||
+      hydratedScrollRunIdRef.current !== runId ||
+      !runReadyRef.current ||
+      pendingScrollRestoreRef.current?.runId === runId ||
+      restoringScrollRef.current
+    ) {
+      return;
+    }
+
+    if (scrollingToBottomRef.current && Date.now() <= scrollingToBottomRef.current.expiresAt) {
+      persistBottomScrollForActiveRun(runId);
+      return;
+    }
+
+    const container = scrollRef.current;
+    const liveSnapshot = container ? captureTranscriptScrollSnapshot(container) : null;
+    if (liveSnapshot) {
+      persistScrollSnapshot(runId, liveSnapshot);
+      return;
+    }
+    if (queued && queued.runId === runId) {
+      persistScrollSnapshot(runId, queued.snapshot);
+      return;
+    }
+    if (lastCapturedScrollRef.current?.runId === runId) {
+      persistScrollSnapshot(runId, lastCapturedScrollRef.current.snapshot);
+    }
+  }, [cancelScheduledScrollSave, persistBottomScrollForActiveRun, persistScrollSnapshot]);
+
+  useEffect(() => {
+    const handlePageUnload = () => {
+      flushActiveRunScrollSnapshot();
+    };
+    window.addEventListener('pagehide', handlePageUnload);
+    window.addEventListener('beforeunload', handlePageUnload);
+    return () => {
+      window.removeEventListener('pagehide', handlePageUnload);
+      window.removeEventListener('beforeunload', handlePageUnload);
+    };
+  }, [flushActiveRunScrollSnapshot]);
+
+  useLayoutEffect(() => {
+    return () => {
+      flushActiveRunScrollSnapshot();
+    };
+  }, [flushActiveRunScrollSnapshot]);
+
   const loadOlderEvents = useCallback(async () => {
     const runId = activeRunIdRef.current;
     if (!runId || loadingOlderEvents || olderEventsLoadInFlightRef.current || !historyBoundaryByRun[runId]?.hasMoreBefore) return;
@@ -695,6 +826,7 @@ export function OrchestrationWorkspace({
     const previousScrollHeight = container?.scrollHeight || 0;
     const previousScrollTop = container?.scrollTop || 0;
     setLoadingOlderEvents(true);
+    scrollingToBottomRef.current = null;
     stickToBottomRef.current = false;
     try {
       await loadRunEvents(runId, false, 'before');
@@ -703,7 +835,24 @@ export function OrchestrationWorkspace({
         const nextContainer = scrollRef.current;
         if (!nextContainer || activeRunIdRef.current !== runId || epoch !== selectionEpochRef.current) return;
         const delta = nextContainer.scrollHeight - previousScrollHeight;
-        nextContainer.scrollTop = previousScrollTop + Math.max(0, delta);
+        const prevBehavior = nextContainer.style.scrollBehavior;
+        nextContainer.style.scrollBehavior = 'auto';
+        try {
+          nextContainer.scrollTop = previousScrollTop + Math.max(0, delta);
+        } finally {
+          nextContainer.style.scrollBehavior = prevBehavior;
+        }
+        if (
+          hydratedScrollRunIdRef.current === runId &&
+          runReadyRef.current &&
+          !pendingScrollRestoreRef.current
+        ) {
+          const snapshot = captureTranscriptScrollSnapshot(nextContainer);
+          if (snapshot) {
+            cancelScheduledScrollSave();
+            persistScrollSnapshot(runId, snapshot);
+          }
+        }
       });
     } catch (err) {
       if (epoch === selectionEpochRef.current) setError(err instanceof Error ? err.message : t.failedLoadOrchestration);
@@ -713,26 +862,75 @@ export function OrchestrationWorkspace({
         setLoadingOlderEvents(false);
       }
     }
-  }, [historyBoundaryByRun, loadRunEvents, loadingOlderEvents, t.failedLoadOrchestration]);
+  }, [cancelScheduledScrollSave, historyBoundaryByRun, loadRunEvents, loadingOlderEvents, persistScrollSnapshot, t.failedLoadOrchestration]);
 
   const scrollTimelineToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = scrollRef.current;
     if (!container) return;
-    container.scrollTo({ top: container.scrollHeight, behavior });
+    if (behavior === 'auto') {
+      scrollingToBottomRef.current = null;
+      const prevBehavior = container.style.scrollBehavior;
+      container.style.scrollBehavior = 'auto';
+      try {
+        container.scrollTop = container.scrollHeight;
+      } finally {
+        container.style.scrollBehavior = prevBehavior;
+      }
+    } else {
+      scrollingToBottomRef.current = isNearBottom(container)
+        ? null
+        : { lastScrollTop: container.scrollTop, expiresAt: Date.now() + 1200 };
+      container.scrollTo({ top: container.scrollHeight, behavior });
+    }
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
-  }, []);
+    const runId = activeRunIdRef.current;
+    if (
+      runId &&
+      hydratedScrollRunIdRef.current === runId &&
+      runReadyRef.current &&
+      !pendingScrollRestoreRef.current
+    ) {
+      persistBottomScrollForActiveRun(runId);
+    }
+  }, [persistBottomScrollForActiveRun]);
 
   const updateTimelineScrollState = useCallback(() => {
+    if (restoringScrollRef.current) return;
     const container = scrollRef.current;
     if (!container) {
       setShowScrollBottom(false);
       return;
     }
+    if (scrollingToBottomRef.current) {
+      if (Date.now() > scrollingToBottomRef.current.expiresAt || isNearBottom(container)) {
+        scrollingToBottomRef.current = null;
+      } else if (container.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
+        scrollingToBottomRef.current = null;
+      } else {
+        scrollingToBottomRef.current.lastScrollTop = container.scrollTop;
+        stickToBottomRef.current = true;
+        setShowScrollBottom(false);
+        return;
+      }
+    }
     const nearBottom = isNearBottom(container);
     stickToBottomRef.current = nearBottom;
     setShowScrollBottom(timelineItems.length > 0 && !nearBottom);
-  }, [timelineItems.length]);
+    const runId = activeRunIdRef.current;
+    if (
+      !runId ||
+      hydratedScrollRunIdRef.current !== runId ||
+      !runReadyRef.current ||
+      pendingScrollRestoreRef.current
+    ) {
+      return;
+    }
+    const snapshot = captureTranscriptScrollSnapshot(container);
+    if (snapshot) {
+      scheduleScrollSnapshotSave(runId, snapshot);
+    }
+  }, [scheduleScrollSnapshotSave, timelineItems.length]);
 
   const clearReconnect = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -858,7 +1056,17 @@ export function OrchestrationWorkspace({
     }
   }, [clearReconnect]);
 
-  const clearActiveOrchestration = useCallback(() => {
+  const clearActiveOrchestration = useCallback((options: { persistNewDraft?: boolean; agentId?: string; skipScrollFlush?: boolean } = {}) => {
+    if (!options.skipScrollFlush) {
+      flushActiveRunScrollSnapshot();
+    } else {
+      cancelScheduledScrollSave();
+    }
+    scrollingToBottomRef.current = null;
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
+    restoringScrollRef.current = false;
+    lastCapturedScrollRef.current = null;
     selectionEpochRef.current += 1;
     runReads.cancel();
     runReadyRef.current = false;
@@ -869,7 +1077,9 @@ export function OrchestrationWorkspace({
     desiredRunIdRef.current = '';
     setActiveRunId('');
     setSelectedTemplate('');
-    saveWorkspaceSelection(activeOrchestrationRunStorageKey, '');
+    if (options.persistNewDraft !== false) {
+      rememberOrchestrationNewDraft(user.id, options.agentId ?? selectedAgentIdRef.current);
+    }
     setEvents([]);
     setApprovals([]);
     restoreUserInputs('');
@@ -880,7 +1090,7 @@ export function OrchestrationWorkspace({
     if (window.location.pathname.startsWith('/orchestrate/runs/')) {
       navigate('/orchestrate', { replace: true });
     }
-  }, [closeWS, navigate, restoreUserInputs, runReads, t.idle]);
+  }, [cancelScheduledScrollSave, closeWS, flushActiveRunScrollSnapshot, navigate, restoreUserInputs, runReads, t.idle, user.id]);
 
   const applyEvent = useCallback((event: OrchestrationEvent) => {
     const nextEvent = { ...event, timelineOrder: typeof event.timelineOrder === 'number' ? event.timelineOrder : ++timelineOrderRef.current };
@@ -1109,7 +1319,10 @@ export function OrchestrationWorkspace({
     };
   }, [applyEvent, clearReconnect, closeWS, loadRun, loadRunEvents, startWSHeartbeat, nativeInputEnabled, language, updateUserInputs, t.connected, t.connecting, t.connectionError, t.disconnected, t.idle]);
 
-  const activateRun = useCallback(async (run: OrchestrationRun, options: { syncURL?: boolean; replaceURL?: boolean } = {}) => {
+  const activateRun = useCallback(async (
+    run: OrchestrationRun,
+    options: { syncURL?: boolean; replaceURL?: boolean; followLatest?: boolean } = {},
+  ) => {
     if (desiredRunIdRef.current && desiredRunIdRef.current !== run.id) return;
     const urlRunID = orchestrationRunIdFromPath(window.location.pathname);
     if (urlRunID && urlRunID !== run.id) return;
@@ -1123,12 +1336,10 @@ export function OrchestrationWorkspace({
     setActiveRunId(run.id);
     setLoadingOlderEvents(false);
     setRuns((current) => upsertOrchestrationRun(current, run));
-    saveWorkspaceSelection(activeOrchestrationRunStorageKey, run.id);
+    rememberOrchestrationRun(user.id, runAgentId, run.id);
     if (runAgentId) {
       selectedAgentIdRef.current = runAgentId;
       setSelectedAgentId(runAgentId);
-      saveWorkspaceSelection('codexBridge.selectedAgentId', runAgentId);
-      try { rememberActiveOrchestrationRunForAgent(runAgentId, run.id); } catch { /* Selection still works. */ }
     }
     setEvents((current) => current.filter((event) => event.runId === run.id));
     setApprovals((current) => current.filter((item) => item.approval.runId === run.id));
@@ -1157,7 +1368,18 @@ export function OrchestrationWorkspace({
       setCwd(run.cwd || '');
       setMaxTurns(run.maxTurns || 4);
     }
-    stickToBottomRef.current = true;
+    scrollingToBottomRef.current = null;
+    if (options.followLatest) {
+      persistBottomScrollForActiveRun(run.id);
+      pendingScrollRestoreRef.current = { runId: run.id, snapshot: null };
+      hydratedScrollRunIdRef.current = run.id;
+      stickToBottomRef.current = true;
+    } else {
+      const savedScroll = readTranscriptScroll(user.id, orchestrationScrollTargetKey(run.id));
+      pendingScrollRestoreRef.current = { runId: run.id, snapshot: savedScroll };
+      hydratedScrollRunIdRef.current = run.id;
+      stickToBottomRef.current = !savedScroll || savedScroll.mode === 'bottom';
+    }
     setShowScrollBottom(false);
     if (options.syncURL !== false) {
       navigate(orchestrationRunPath(run.id), { replace: options.replaceURL });
@@ -1165,10 +1387,24 @@ export function OrchestrationWorkspace({
     if (epoch !== selectionEpochRef.current || activeRunIdRef.current !== run.id || desiredRunIdRef.current !== run.id) return;
     runReadyRef.current = true;
     setRunLoad({ runId: run.id, loading: false, ready: true, error: '' });
+    setScrollHydrationTick((n) => n + 1);
     connectRun(run.id, !activeOrchestrationStatus(run.status));
-  }, [connectRun, navigate, restoreUserInputs]);
+  }, [connectRun, navigate, persistBottomScrollForActiveRun, restoreUserInputs, user.id]);
 
-  const selectRun = useCallback(async (runId: string, options: { syncURL?: boolean; replaceURL?: boolean } = {}) => {
+  const selectRun = useCallback(async (
+    runId: string,
+    options: { syncURL?: boolean; replaceURL?: boolean; followLatest?: boolean } = {},
+  ) => {
+    if (!options.followLatest || activeRunIdRef.current !== runId) {
+      flushActiveRunScrollSnapshot();
+    } else {
+      cancelScheduledScrollSave();
+    }
+    scrollingToBottomRef.current = null;
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
+    restoringScrollRef.current = false;
+    lastCapturedScrollRef.current = null;
     const epoch = ++selectionEpochRef.current;
     olderEventsLoadInFlightRef.current = false;
     setLoadingOlderEvents(false);
@@ -1185,6 +1421,7 @@ export function OrchestrationWorkspace({
     }
     timelineOrderRef.current = 0;
     activeRunIdRef.current = runId;
+    activeRunAgentIdRef.current = '';
     setActiveRunId(runId);
     setEvents((current) => current.filter((event) => event.runId === runId));
     setApprovals((current) => current.filter((item) => item.approval.runId === runId));
@@ -1196,11 +1433,13 @@ export function OrchestrationWorkspace({
     } catch (err) {
       if (epoch !== selectionEpochRef.current) return;
       runReads.cancel();
+      setEvents([]);
+      setApprovals([]);
       setRunLoad({ runId, loading: false, ready: false, error: err instanceof StatsTimeoutError
         ? (language === 'zh' ? '对话加载超时，请重试。' : 'Conversation request timed out. Please retry.')
         : err instanceof Error ? err.message : t.failedLoadOrchestration });
     }
-  }, [activateRun, closeWS, language, loadRun, loadRunEvents, navigate, restoreUserInputs, runReads, t.failedLoadOrchestration]);
+  }, [activateRun, cancelScheduledScrollSave, closeWS, flushActiveRunScrollSnapshot, language, loadRun, loadRunEvents, navigate, restoreUserInputs, runReads, t.failedLoadOrchestration]);
 
   const respondOrchestrationApproval = useCallback((requestId: string, decision: 'accept' | 'decline' | 'cancel') => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || receiptOnlySocketRef.current || !activeRunIdRef.current) return;
@@ -1277,27 +1516,79 @@ export function OrchestrationWorkspace({
       const isCurrentRefresh = () => refreshEpoch === agentSelectionEpochRef.current && selectionEpoch === selectionEpochRef.current;
       setRefreshingOrchestration(true);
       try {
-        const requestedRunId = orchestrationRunIdFromPath(window.location.pathname);
         const loadedAgents = await loadAgents();
         if (!isCurrentRefresh()) return;
+        const requestedRunId = orchestrationRunIdFromPath(window.location.pathname);
         if (requestedRunId) {
           if (orchestrationRunIdFromPath(window.location.pathname) !== requestedRunId) return;
           // selectRun owns detail + first history; the path effect may already have started it.
           if (activeRunIdRef.current !== requestedRunId) await selectRun(requestedRunId, { syncURL: false });
           return;
         }
-        const savedAgentId = readWorkspaceSelection('codexBridge.selectedAgentId') || selectedAgentIdRef.current;
+        if (draftingRunRef.current) {
+          const savedAgentId = selectedAgentIdRef.current || readInitialOrchestrationAgentId(user.id);
+          const agentId = preferredAgentID(loadedAgents, savedAgentId);
+          selectedAgentIdRef.current = agentId;
+          setSelectedAgentId(agentId);
+          await loadRuns();
+          return;
+        }
+        if (activeRunIdRef.current && activeRunAgentIdRef.current) {
+          return;
+        }
+        const candidates = listOrchestrationRecoveryCandidates(user.id);
+        if (candidates.length > 0) {
+          restoringRememberedRunRef.current = true;
+          setRestoringRememberedRun(true);
+          try {
+            for (const candidateId of candidates) {
+              if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+              try {
+                const verifiedRun = await loadRun(candidateId);
+                if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+                desiredRunIdRef.current = verifiedRun.id;
+                activeRunIdRef.current = verifiedRun.id;
+                await loadRunEvents(verifiedRun.id, true, 'latest');
+                if (
+                  !isCurrentRefresh() ||
+                  draftingRunRef.current ||
+                  activeRunIdRef.current !== verifiedRun.id ||
+                  desiredRunIdRef.current !== verifiedRun.id ||
+                  orchestrationRunIdFromPath(window.location.pathname)
+                ) {
+                  return;
+                }
+                terminalInputRecoveryRef.current = { runId: verifiedRun.id, attempts: 0, complete: false };
+                restoringRememberedRunRef.current = false;
+                setRestoringRememberedRun(false);
+                await activateRun(verifiedRun, { syncURL: true, replaceURL: true });
+                return;
+              } catch (err) {
+                if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+                activeRunIdRef.current = '';
+                desiredRunIdRef.current = '';
+                runReads.cancel();
+                if (isDefinitiveInvalidationError(err)) {
+                  forgetOrchestrationRun(user.id, candidateId);
+                  continue;
+                }
+                break;
+              }
+            }
+          } finally {
+            restoringRememberedRunRef.current = false;
+            setRestoringRememberedRun(false);
+          }
+        }
+        if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+        const savedAgentId = readInitialOrchestrationAgentId(user.id) || selectedAgentIdRef.current;
         const agentId = preferredAgentID(loadedAgents, savedAgentId);
         selectedAgentIdRef.current = agentId;
         setSelectedAgentId(agentId);
-        saveWorkspaceSelection('codexBridge.selectedAgentId', agentId);
         await loadRuns();
-        if (!isCurrentRefresh() || selectedAgentIdRef.current !== agentId) return;
-        if (draftingRunRef.current) return;
-        if (activeRunIdRef.current && activeRunAgentIdRef.current === agentId) {
-          return;
-        }
-        clearActiveOrchestration();
+        if (!isCurrentRefresh() || selectedAgentIdRef.current !== agentId || draftingRunRef.current) return;
+        if (activeRunIdRef.current && activeRunAgentIdRef.current === agentId) return;
+        clearActiveOrchestration({ persistNewDraft: false });
       } catch (err) {
         if (isCurrentRefresh()) throw err;
       } finally {
@@ -1308,7 +1599,16 @@ export function OrchestrationWorkspace({
     })();
     refreshOrchestrationInFlightRef.current = task;
     return task;
-  }, [clearActiveOrchestration, loadAgents, loadRuns, selectRun]);
+  }, [activateRun, clearActiveOrchestration, loadAgents, loadRun, loadRunEvents, loadRuns, runReads, selectRun, user.id]);
+
+  const dismissUnresolvedDeepLink = useCallback(() => {
+    draftingRunRef.current = false;
+    navigate('/orchestrate', { replace: true });
+    clearActiveOrchestration({ persistNewDraft: false, skipScrollFlush: true });
+    void refreshOrchestration().catch((err) => {
+      setError(err instanceof Error ? err.message : t.failedLoadOrchestration);
+    });
+  }, [clearActiveOrchestration, navigate, refreshOrchestration, t.failedLoadOrchestration]);
 
   const refreshVisibleOrchestrationData = useCallback(async (refreshHistory = true) => {
     const runId = orchestrationRunIdFromPath(window.location.pathname) || activeRunIdRef.current;
@@ -1321,14 +1621,14 @@ export function OrchestrationWorkspace({
         runId ? runReads.read<{ run: OrchestrationRun }>(`/api/orchestrations/${encodeURIComponent(runId)}`) : Promise.resolve(null),
         runId ? loadRunEvents(runId, false, 'after') : Promise.resolve([]),
       ]);
-      setAgents(nextAgents.agents || []);
+      setAgents((nextAgents.agents || []).filter((agent) => isOwnedByAccount(agent, user.id)));
       setAgentsLoaded(true);
-      const currentRun = refreshedRun && isOrchestrationRun(refreshedRun.run) ? refreshedRun.run : null;
+      const currentRun = refreshedRun && isOrchestrationRun(refreshedRun.run) && isOwnedByAccount(refreshedRun.run, user.id) ? refreshedRun.run : null;
       if (currentRun) setRuns((current) => upsertOrchestrationRun(current, { ...currentRun, archivedAt: currentRun.archivedAt || 0 }));
     } finally {
       setRefreshingOrchestration(false);
     }
-  }, [loadRunEvents, loadRuns, runReads]);
+  }, [loadRunEvents, loadRuns, runReads, user.id]);
 
   useEffect(() => {
     let stopped = false;
@@ -1373,9 +1673,25 @@ export function OrchestrationWorkspace({
   }, []);
 
   useEffect(() => {
-    if (!orchestrationBootedRef.current || !pathRunId || pathRunId === activeRunIdRef.current) return;
-    selectRun(pathRunId, { syncURL: false }).catch((err) => setError(err instanceof Error ? err.message : t.failedLoadOrchestration));
-  }, [pathRunId, selectRun, t.failedLoadOrchestration]);
+    const prevPathRunId = prevPathRunIdRef.current;
+    prevPathRunIdRef.current = pathRunId;
+    if (!orchestrationBootedRef.current) return;
+    if (pathRunId) {
+      if (pathRunId !== activeRunIdRef.current) {
+        selectRun(pathRunId, { syncURL: false }).catch((err) => setError(err instanceof Error ? err.message : t.failedLoadOrchestration));
+      }
+      return;
+    }
+    if (
+      prevPathRunId &&
+      activeRunIdRef.current &&
+      !refreshOrchestrationInFlightRef.current &&
+      !restoringRememberedRunRef.current
+    ) {
+      draftingRunRef.current = true;
+      clearActiveOrchestration({ persistNewDraft: false });
+    }
+  }, [clearActiveOrchestration, pathRunId, selectRun, t.failedLoadOrchestration]);
 
   useEffect(() => {
     let stopped = false;
@@ -1487,8 +1803,9 @@ export function OrchestrationWorkspace({
   useEffect(() => {
     // Before the first /api/agents response lands, selectedAgent is always
     // empty; clearing then would wipe the remembered run and strip a deep-link
-    // URL on every page load.
-    if (!agentsLoaded) return;
+    // URL on every page load. Also never abort an in-flight bootstrap or
+    // remembered-run restoration.
+    if (!agentsLoaded || refreshOrchestrationInFlightRef.current || restoringRememberedRunRef.current) return;
     // A deep-linked run is an explicit selection. Agent synchronization can
     // update endpoint metadata, but must never replace the URL-selected run
     // with the browser's remembered run for another endpoint.
@@ -1501,12 +1818,12 @@ export function OrchestrationWorkspace({
     if (draftingRunRef.current) return;
     if (!selectedAgent?.id) {
       if (activeRunIdRef.current && activeRunAgentIdRef.current === selectedAgentIdRef.current) return;
-      clearActiveOrchestration();
+      if (activeRunIdRef.current) clearActiveOrchestration({ persistNewDraft: false });
       return;
     }
     const currentRun = runs.find((run) => run.id === activeRunIdRef.current);
     if (currentRun?.agentId === selectedAgent.id) return;
-    clearActiveOrchestration();
+    if (activeRunIdRef.current) clearActiveOrchestration({ persistNewDraft: false });
   }, [agentsLoaded, clearActiveOrchestration, pathRunId, runs, selectRun, selectedAgent?.id, t.failedLoadOrchestration]);
 
   useEffect(() => {
@@ -1573,17 +1890,48 @@ export function OrchestrationWorkspace({
   }, [isRunning]);
 
   useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
+    let innerFrameId: number | null = null;
+    const outerFrameId = window.requestAnimationFrame(() => {
       const container = scrollRef.current;
       if (!container) return;
+      if (
+        !activeRunId ||
+        !runLoad.ready ||
+        runLoad.runId !== activeRunId ||
+        restoringRememberedRun ||
+        Boolean(pathRunId && pathRunId !== activeRunId) ||
+        hydratedScrollRunIdRef.current !== activeRunId
+      ) {
+        return;
+      }
+      const pending = pendingScrollRestoreRef.current;
+      if (pending && pending.runId === activeRunId) {
+        pendingScrollRestoreRef.current = null;
+        scrollingToBottomRef.current = null;
+        restoringScrollRef.current = true;
+        const result = applyTranscriptScrollSnapshot(container, pending.snapshot, timelineItems.length > 0);
+        stickToBottomRef.current = result.stickToBottom;
+        setShowScrollBottom(result.showScrollBottom);
+        innerFrameId = window.requestAnimationFrame(() => {
+          innerFrameId = null;
+          restoringScrollRef.current = false;
+        });
+        return;
+      }
       if (stickToBottomRef.current) {
         scrollTimelineToBottom('auto');
         return;
       }
       setShowScrollBottom(timelineItems.length > 0 && !isNearBottom(container));
     });
-    return () => window.cancelAnimationFrame(id);
-  }, [activeRunId, scrollTimelineToBottom, timelineItems]);
+    return () => {
+      window.cancelAnimationFrame(outerFrameId);
+      if (innerFrameId !== null) {
+        window.cancelAnimationFrame(innerFrameId);
+        restoringScrollRef.current = false;
+      }
+    };
+  }, [activeRunId, pathRunId, restoringRememberedRun, runLoad.ready, runLoad.runId, scrollHydrationTick, scrollTimelineToBottom, timelineItems]);
 
   useEffect(() => {
     if (!agentsLoaded || activeRun || !selectedTemplate) return;
@@ -1680,6 +2028,7 @@ export function OrchestrationWorkspace({
         body: JSON.stringify(body),
       });
       if (!isOrchestrationRun(data.run)) throw new Error(t.failedLoadOrchestration);
+      if (!isOwnedByAccount(data.run, user.id)) throw new ApiError(t.failedLoadOrchestration, 404, 'NOT_FOUND');
       setRuns((current) => upsertOrchestrationRun(current, { ...data.run, archivedAt: data.run.archivedAt || 0 }));
       const cleared = clearSubmittedPrompt();
       void loadRuns();
@@ -1687,7 +2036,7 @@ export function OrchestrationWorkspace({
         setFiles((current) => current.filter((file) => !submittedFileIds.has(file.id)));
         // Keep newer text in the new-run composer. A delayed response must not
         // change a selection made after this request was submitted.
-        if (activeRun || cleared) await selectRun(data.run.id);
+        if (activeRun || cleared) await selectRun(data.run.id, { followLatest: true });
       }
     } catch (err) {
       if (draftTargetRef.current === submittedTarget) setError(err instanceof Error ? err.message : t.failedStartOrchestration);
@@ -1733,9 +2082,9 @@ export function OrchestrationWorkspace({
         saveUserInputStorage(sessionStorage, user.id, loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== run.id));
       } catch { /* A deleted run cannot accept further answers even if storage is unavailable. */ }
       setRuns((current) => current.filter((item) => item.id !== run.id));
-      try { forgetActiveOrchestrationRunForAgent(run.agentId, run.id); } catch { /* Deletion succeeded. */ }
+      forgetOrchestrationRun(user.id, run.id, run.agentId);
       void loadRuns();
-      if (activeRunIdRef.current === run.id) clearActiveOrchestration();
+      if (activeRunIdRef.current === run.id) clearActiveOrchestration({ persistNewDraft: false, skipScrollFlush: true });
     } catch (err) {
       setError(err instanceof Error ? `${t.failedDeleteRun}: ${err.message}` : t.failedDeleteRun);
     } finally {
@@ -1752,6 +2101,7 @@ export function OrchestrationWorkspace({
         method: 'PATCH', body: JSON.stringify(changes),
       });
       if (!isOrchestrationRun(data.run)) throw new Error(t.failedLoadOrchestration);
+      if (!isOwnedByAccount(data.run, user.id)) throw new ApiError(t.failedLoadOrchestration, 404, 'NOT_FOUND');
       setRuns((current) => upsertOrchestrationRun(current, { ...data.run, archivedAt: data.run.archivedAt || 0 }));
       if (changes.title !== undefined) setEditingRun(null);
       await loadRuns();
@@ -1781,6 +2131,10 @@ export function OrchestrationWorkspace({
     closeWS();
     try { clearUserInputStorage(sessionStorage, user.id); } catch { /* Logout still revokes the session. */ }
     await api('/api/logout', { method: 'POST', body: '{}' });
+    loggingOutRef.current = true;
+    cancelScheduledScrollSave();
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
     onLogout();
   };
 
@@ -1788,7 +2142,7 @@ export function OrchestrationWorkspace({
     agentSelectionEpochRef.current += 1;
     selectedAgentIdRef.current = agentId;
     setSelectedAgentId(agentId);
-    saveWorkspaceSelection('codexBridge.selectedAgentId', agentId);
+    rememberOrchestrationNewDraft(user.id, agentId);
     if (draftingRunRef.current) return;
     clearActiveOrchestration();
   };
@@ -2073,6 +2427,7 @@ export function OrchestrationWorkspace({
 
   const jumpToTimelineItem = (groupKey: string, targetID: string) => {
     setCollapsedTimelineGroups((current) => ({ ...current, [groupKey]: false }));
+    scrollingToBottomRef.current = null;
     stickToBottomRef.current = false;
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -2299,6 +2654,7 @@ export function OrchestrationWorkspace({
                 const target = document.getElementById(orchestrationConclusionAnchor);
                 const container = scrollRef.current;
                 if (!target || !container) return;
+                scrollingToBottomRef.current = null;
                 stickToBottomRef.current = false;
                 target.focus({ preventScroll: true });
                 container.scrollTo({ top: container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12 });
@@ -2629,10 +2985,33 @@ export function OrchestrationWorkspace({
                   {outcome === 'delivered' ? t.nativeAnswerDeliveredClosed : t.nativeClosedUnconfirmed}
                 </div>;
               })}
-              {runLoad.loading || (pathRunId && !activeRunId) ? (
+              {runLoad.loading || restoringRememberedRun || (pathRunId && !activeRunId) ? (
                 <div role="status" aria-label={language === 'zh' ? '正在加载对话…' : 'Loading conversation…'} className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" />{language === 'zh' ? '正在加载对话…' : 'Loading conversation…'}</div>
               ) : runLoad.error ? (
-                <div role="alert" className="flex items-center justify-center gap-3 p-6 text-sm text-destructive"><span>{runLoad.error}</span><Button variant="secondary" size="sm" onClick={() => void selectRun(runLoad.runId)}>{t.retry}</Button></div>
+                <div
+                  role="alert"
+                  data-testid="orchestration-deeplink-unresolved"
+                  data-requested-run-id={runLoad.runId}
+                  className="flex flex-wrap items-center justify-center gap-3 p-6 text-sm text-destructive"
+                >
+                  <span>{runLoad.error}</span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="orchestration-deeplink-retry-btn"
+                    onClick={() => void selectRun(runLoad.runId)}
+                  >
+                    {t.retry}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="orchestration-deeplink-clear-btn"
+                    onClick={dismissUnresolvedDeepLink}
+                  >
+                    {language === 'zh' ? '返回协作工作台' : 'Back to Orchestration'}
+                  </Button>
+                </div>
               ) : !timelineItems.length && !visibleUserInputs.length && !terminalUserInputs.length && !hasOlderEvents && !finalConclusion ? (
                 <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
                   <div className="h-12 w-12 rounded-2xl bg-primary/5 border border-border flex items-center justify-center">

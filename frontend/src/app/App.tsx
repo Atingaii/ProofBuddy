@@ -8,6 +8,10 @@ import { clearPendingScheduleStorage } from './lib/projectSchedules';
 import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidates';
 import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
 import { clearAccountChatDrafts } from './lib/chatDrafts';
+import {
+  clearAccountNavigationContinuity,
+  readRememberedOrchestrationRunId,
+} from './lib/navigationContinuity';
 import type { UserAccount } from './lib/types';
 import { initialLanguage, uiText, type Language } from './lib/i18n';
 
@@ -177,6 +181,7 @@ export default function App() {
       try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
       clearAccountChatDrafts(user.id);
+      clearAccountNavigationContinuity(user.id);
     }
     setAuthError('');
     setUser(account);
@@ -195,6 +200,7 @@ export default function App() {
       try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
       clearAccountChatDrafts(user.id);
+      clearAccountNavigationContinuity(user.id);
     }
     setNativeUserInputProtocolVersion(0);
     setUser(null);
@@ -245,7 +251,7 @@ export default function App() {
         const searchPart = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : window.location.search;
         runId = new URLSearchParams(searchPart).get('run') || '';
         if (!runId) {
-          try { runId = localStorage.getItem('codexBridge.activeOrchestrationRunId') || ''; } catch { /* The remembered run is optional. */ }
+          runId = readRememberedOrchestrationRunId(user.id);
         }
       }
       page = <OrchestrationStatsPage t={t} navigate={navigate} runId={runId} />;

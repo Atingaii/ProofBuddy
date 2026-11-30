@@ -185,6 +185,7 @@ export type OrchestrationRun = {
   executionMode?: 'bounded' | 'dynamic';
   template?: string;
   id: string;
+  userId?: string;
   agentId: string;
   title: string;
   mode: 'collaboration' | 'debate';
