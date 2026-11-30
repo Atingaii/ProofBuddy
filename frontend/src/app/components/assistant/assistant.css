@@ -269,6 +269,15 @@
   color: var(--muted-foreground);
 }
 
+/* Global project dispatch policy strip paused tint (light + dark safe) */
+.asst-policy-strip-paused {
+  background: color-mix(in oklab, #f59e0b 7%, var(--card));
+}
+
+.dark .asst-policy-strip-paused {
+  background: color-mix(in oklab, #f59e0b 11%, var(--card));
+}
+
 /* Status dots */
 .asst-dot {
   width: 7px;
@@ -325,6 +334,15 @@
 
   .assistant-mobile-tabs {
     padding: 4px 10px !important;
+  }
+
+  .assistant-dispatch-policy {
+    padding: 5px 12px !important;
+    gap: 4px !important;
+  }
+
+  .assistant-dispatch-policy-scope {
+    display: none;
   }
 
   .assistant-identity-strip {

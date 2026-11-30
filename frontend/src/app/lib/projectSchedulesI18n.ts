@@ -8,6 +8,7 @@ import {
 
 export type ProjectScheduleReasonKey =
   | 'CANCELED_BY_OWNER'
+  | 'PROJECT_DISPATCH_PAUSED'
   | 'PROJECT_SCHEDULE_REVISION_CHANGED'
   | 'PROJECT_TASK_REVISION_CHANGED'
   | 'PROJECT_TASK_CHANGED'
@@ -28,6 +29,7 @@ export type ProjectScheduleReasonKey =
 
 export type ProjectScheduleErrorKey =
   | 'BAD_PROJECT_SCHEDULE'
+  | 'PROJECT_DISPATCH_PAUSED'
   | 'PROJECT_SCHEDULE_REVISION_CHANGED'
   | 'PROJECT_SCHEDULE_PAUSED'
   | 'PROJECT_SCHEDULE_OCCURRENCE_CLOSED'
@@ -66,6 +68,11 @@ const en = {
   archivedReadOnlyTitle: 'Project is archived — schedules are read-only',
   archivedReadOnlyDescription:
     'Creating, editing, enabling, running now, and canceling occurrences are disabled. Existing schedules and occurrence history remain readable.',
+  workspaceDispatchPausedTitle: 'Global project dispatch is paused',
+  workspaceDispatchPausedDescription:
+    'Scheduled due scans are suspended (and will coalesce into at most one due occurrence after resume) and new run-now requests return PROJECT_DISPATCH_PAUSED. Exact retries of interrupted run-now requests, schedule editing, occurrence history, canceling pending occurrences, already accepted tasks, manual task runs, and ordinary Assistant chat remain usable.',
+  workspaceDispatchManageInAssistant: 'Manage in Assistant',
+  workspaceDispatchPolicyRevPrefix: 'policy rev',
 
   // Status badges & metadata labels
   statusEnabled: 'Enabled',
@@ -208,6 +215,8 @@ const en = {
   // Exhaustive backend occurrence reason descriptions (never use "Agent" in user copy)
   reasons: {
     CANCELED_BY_OWNER: 'Canceled by you before the occurrence was dispatched.',
+    PROJECT_DISPATCH_PAUSED:
+      'Paused because global project dispatch is currently paused in Assistant. Scheduled dispatch will resume automatically once project dispatch is resumed.',
     PROJECT_SCHEDULE_REVISION_CHANGED:
       'Suppressed because the schedule was paused or edited to a newer revision before dispatch.',
     PROJECT_TASK_REVISION_CHANGED:
@@ -248,6 +257,8 @@ const en = {
   errors: {
     BAD_PROJECT_SCHEDULE:
       'Invalid schedule settings. Check the required request key, revision, task, interval, and turn limit (1–12).',
+    PROJECT_DISPATCH_PAUSED:
+      'Global project dispatch is paused in Assistant. New run-now requests are blocked until you resume project dispatch (exact retries of an interrupted run-now request, schedule editing, history, and canceling pending occurrences remain usable).',
     PROJECT_SCHEDULE_REVISION_CHANGED:
       'This schedule was updated or paused elsewhere. Load the latest schedule before saving or running again.',
     PROJECT_SCHEDULE_PAUSED:
@@ -314,6 +325,11 @@ const zh: ProjectSchedulesText = {
   archivedReadOnlyTitle: '项目已归档 — 定时计划处于只读状态',
   archivedReadOnlyDescription:
     '已禁止创建、编辑、启用、立即运行与取消待执行批次。已有计划配置与批次历史仍可完整回看。',
+  workspaceDispatchPausedTitle: '全局项目派发已暂停',
+  workspaceDispatchPausedDescription:
+    '定时计划到期扫描已挂起（恢复后最多合并为一次到期批次），新的立即运行请求会返回 PROJECT_DISPATCH_PAUSED。中断后立即运行请求的原键精确重试、定时计划编辑、批次历史查看、取消待执行批次、已接受任务、手动任务运行与普通助手对话仍保持可用。',
+  workspaceDispatchManageInAssistant: '前往助手管理',
+  workspaceDispatchPolicyRevPrefix: '策略修订',
 
   // Status badges & metadata labels
   statusEnabled: '已启用',
@@ -448,6 +464,8 @@ const zh: ProjectSchedulesText = {
   // Exhaustive backend occurrence reason descriptions (never use "Agent" in user copy)
   reasons: {
     CANCELED_BY_OWNER: '已由你在派发前主动取消。',
+    PROJECT_DISPATCH_PAUSED:
+      '因助手中的全局项目派发策略当前处于暂停状态而暂缓派发。在助手中恢复项目派发后将自动继续。',
     PROJECT_SCHEDULE_REVISION_CHANGED: '因计划在派发前被暂停或编辑至新修订号，该待执行批次已自动抑制。',
     PROJECT_TASK_REVISION_CHANGED:
       '任务需求版本已在计划授权后变更，批次被阻塞，且计划已自动暂停等待你复核并重新授权。',
@@ -476,6 +494,8 @@ const zh: ProjectSchedulesText = {
   errors: {
     BAD_PROJECT_SCHEDULE:
       '定时计划参数无效，请检查请求键、修订号、目标任务、重复间隔与轮次上限（1–12）。',
+    PROJECT_DISPATCH_PAUSED:
+      '助手中的全局项目派发当前已暂停。在恢复项目派发前，新的立即运行请求会被拒绝（中断后立即运行请求的原键精确重试、定时计划编辑、历史查看与取消待执行批次仍可正常使用）。',
     PROJECT_SCHEDULE_REVISION_CHANGED:
       '该定时计划已在别处更新或自动暂停。请先加载最新计划后再保存或触发运行。',
     PROJECT_SCHEDULE_PAUSED: '该定时计划当前处于暂停状态，请先显式启用后再请求立即运行。',

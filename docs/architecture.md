@@ -732,6 +732,16 @@ occurrence identity for task receipt recovery. The dispatcher reuses the
 existing project task run and checks the authorized requirement version before
 accepting its instruction. [ADR 044](adr/044-project-automation-occurrences.md)
 
+Each account can pause new project schedule dispatch. The Hub orders policy
+changes with acceptance of scheduled instructions. Existing receipts can still
+be reconciled, and other accounts continue dispatching.
+[ADR 046](adr/046-workspace-project-dispatch-policy.md)
+
+The Hub lists knowledge candidates from owned, accepted project deliveries.
+`project_delivery_knowledge_decisions` records the source delivery, decision
+and resulting knowledge entry. Approval and the first approved knowledge
+version are written in one SQLite transaction. [ADR 045](adr/045-delivery-knowledge-candidates.md)
+
 The Hub also exposes personal automation through the official MCP Go SDK's
 stateless Streamable HTTP adapter at `/mcp`. Per-request bearer verification
 is separate from browser cookies and Bridge enrollment. Both browser and MCP

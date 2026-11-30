@@ -68,6 +68,7 @@ import {
   ProjectSchedulesPanel,
   type ScheduleCreateTrigger,
 } from '../components/project-work/ProjectSchedulesPanel';
+import { ProjectKnowledgeCandidatesPanel } from '../components/project-work/ProjectKnowledgeCandidatesPanel';
 import '../components/project-work/project-work.css';
 
 type TaskFilterMode = 'all' | 'linked' | 'standalone' | 'needs_review';
@@ -158,6 +159,7 @@ export function ProjectWorkWorkspace({
   const [reqHistoryError, setReqHistoryError] = useState('');
   const [taskRefreshKey, setTaskRefreshKey] = useState(0);
   const [scheduleRefreshKey, setScheduleRefreshKey] = useState(0);
+  const [knowledgeCandidateRefreshKey, setKnowledgeCandidateRefreshKey] = useState(0);
   const [scheduleDraftRequest, setScheduleDraftRequest] = useState<ScheduleCreateTrigger | null>(null);
 
   // Single-layer modal dialog state (at most one active at a time)
@@ -463,14 +465,17 @@ export function ProjectWorkWorkspace({
     navigate(buildProjectWorkPath(routeProjectId, requirementId));
   };
 
-  const handleSelectTask = (taskId: string) => {
+  const handleSelectTask = (taskId: string, deliveryId?: string) => {
     if (!routeProjectId) return;
     setMobileDrawerOpen(false);
+    const explicitDeliveryId = deliveryId?.trim();
+    const targetDeliveryId =
+      explicitDeliveryId || (taskId === routeTaskId && routeDeliveryId ? routeDeliveryId : '');
     navigate(
       buildProjectTaskWorkPath(
         routeProjectId,
         taskId,
-        taskId === routeTaskId && routeDeliveryId ? { deliveryId: routeDeliveryId } : undefined,
+        targetDeliveryId ? { deliveryId: targetDeliveryId } : undefined,
       ),
     );
   };
@@ -504,6 +509,7 @@ export function ProjectWorkWorkspace({
     setProjectDetail((prev) =>
       prev && prev.project.id === updated.id ? { ...prev, project: updated } : prev,
     );
+    setKnowledgeCandidateRefreshKey((prev) => prev + 1);
   };
 
   const handleRequirementCreated = (result: {
@@ -627,6 +633,7 @@ export function ProjectWorkWorkspace({
       // Optimistic reconciliation already reflects the persisted revision response.
     }
     setScheduleRefreshKey((prev) => prev + 1);
+    setKnowledgeCandidateRefreshKey((prev) => prev + 1);
   };
 
   const handleCopyCwd = async (cwd: string) => {
@@ -645,6 +652,7 @@ export function ProjectWorkWorkspace({
     if (routeProjectId) {
       void loadProjectDetail(routeProjectId);
       setScheduleRefreshKey((prev) => prev + 1);
+      setKnowledgeCandidateRefreshKey((prev) => prev + 1);
       if (routeRequirementId) {
         void loadRequirementHistoryData(routeProjectId, routeRequirementId);
       }
@@ -658,6 +666,7 @@ export function ProjectWorkWorkspace({
     if (routeProjectId) {
       void reconcileFreshProjectWork(routeProjectId);
       setScheduleRefreshKey((prev) => prev + 1);
+      setKnowledgeCandidateRefreshKey((prev) => prev + 1);
     }
     void listProjectMachines()
       .then((machineList) => {
@@ -1719,6 +1728,28 @@ export function ProjectWorkWorkspace({
                     onLoadMoreTasks={() => {
                       void handleLoadMoreTasks();
                     }}
+                    onSelectTask={handleSelectTask}
+                    onSelectRequirement={handleSelectRequirement}
+                    onNavigate={navigate}
+                    onRefreshProject={() =>
+                      routeProjectId ? reconcileFreshProjectWork(routeProjectId) : Promise.resolve()
+                    }
+                    onProjectArchivedDetected={() => {
+                      if (routeProjectId) void loadProjectDetail(routeProjectId);
+                    }}
+                    language={language}
+                    wt={wt}
+                  />
+
+                  {/* Delivery Knowledge Candidates Section */}
+                  <ProjectKnowledgeCandidatesPanel
+                    userId={user.id}
+                    project={activeProject}
+                    archived={activeProjectArchived}
+                    requirementsById={requirementsById}
+                    selectedRequirementId={routeRequirementId}
+                    selectedTaskId={routeTaskId}
+                    refreshKey={knowledgeCandidateRefreshKey}
                     onSelectTask={handleSelectTask}
                     onSelectRequirement={handleSelectRequirement}
                     onNavigate={navigate}

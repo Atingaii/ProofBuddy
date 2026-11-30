@@ -83,6 +83,7 @@ import {
   AssistantRoutesPanel,
   taskExecutionKey,
 } from '../components/assistant/AssistantRoutesPanel';
+import { AssistantDispatchPolicyControl } from '../components/assistant/AssistantDispatchPolicyControl';
 import { Button } from '../components/ui';
 import '../components/assistant/assistant.css';
 
@@ -136,6 +137,7 @@ function upsertAssistantMessage(items: ChatItem[], id: string, content: string):
 }
 
 export function AssistantWorkspace({
+  user,
   isDarkMode,
   setIsDarkMode,
   language,
@@ -168,6 +170,7 @@ export function AssistantWorkspace({
   const [nextRoutesBeforeId, setNextRoutesBeforeId] = useState('');
   const [taskDetailsByKey, setTaskDetailsByKey] = useState<Record<string, ProjectTaskExecutionDetail>>({});
   const [taskHydrationNonce, setTaskHydrationNonce] = useState(0);
+  const [dispatchPolicyRefreshNonce, setDispatchPolicyRefreshNonce] = useState(0);
 
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -881,6 +884,7 @@ export function AssistantWorkspace({
   // Actions
   const handleRefresh = useCallback(() => {
     setTaskHydrationNonce((n) => n + 1);
+    setDispatchPolicyRefreshNonce((n) => n + 1);
     void loadWorkspaceData(undefined, false);
     const sid = activeSessionIdRef.current;
     if (sid) {
@@ -1254,8 +1258,14 @@ export function AssistantWorkspace({
 
       {/* Main Split Columns */}
       <div className="assistant-body-columns" data-mobile-view={mobileView}>
-        {/* Left / Primary Pane: Load Error OR Unbound Setup OR Bound Identity + Real Chat */}
+        {/* Left / Primary Pane: Global Project Dispatch Policy + Load Error OR Unbound Setup OR Bound Identity + Real Chat */}
         <main className="assistant-main-pane">
+          <AssistantDispatchPolicyControl
+            userId={user.id}
+            language={language}
+            refreshNonce={dispatchPolicyRefreshNonce}
+          />
+
           {assistantLoadError && assistantLoadState !== 'unknown' && (
             <div className="shrink-0 px-4 pt-3">
               <div

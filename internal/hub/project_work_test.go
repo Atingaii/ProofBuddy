@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -117,7 +118,15 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	createKnowledge("Stable guide", "stable approved source", true)
+	stableKnowledge, err := st.SaveProjectKnowledge(ctx, uid, project.ID, "", 0, store.ProjectKnowledgeVersion{
+		Title: "Stable guide", Body: "stable approved source", SourceRequirementID: req.ID, SourceVersion: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApproveProjectKnowledge(ctx, uid, project.ID, stableKnowledge.ID, 1); err != nil {
+		t.Fatal(err)
+	}
 	changedKnowledge := createKnowledge("Changed guide", "previous approved source", true)
 	withdrawnKnowledge := createKnowledge("Withdrawal example", "previously active example", true)
 	createKnowledge("Long Unicode guide", strings.Repeat("说明", 210)+"outside knowledge budget", true)
@@ -233,9 +242,28 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 		!strings.Contains(second.ProjectInputContext, `"outsideCurrentSnapshot":["`+withdrawnKnowledge.ID+`"]`) {
 		t.Fatal("continued native lane did not receive the changed sources and withdrawal without repeating unchanged bodies")
 	}
+	_, inputJSON, _ := strings.Cut(second.ProjectInputContext, "\n")
+	var continuedSnapshot store.ProjectContextSnapshot
+	if err := json.Unmarshal([]byte(inputJSON), &continuedSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	var staleFound bool
+	for _, source := range continuedSnapshot.Content.Knowledge {
+		if source.EntryID == stableKnowledge.ID {
+			staleFound = source.SourceStale && source.SourceVersion == 1 && source.Body == ""
+		}
+	}
+	if !staleFound {
+		t.Fatalf("continued lane did not receive the source freshness change: %#v", continuedSnapshot.Content.Knowledge)
+	}
 	history := getJSON(t, s, uid, fmt.Sprintf("%s/context?promptSeq=%d", taskPath, first.PromptSeq), http.StatusOK)["snapshot"].(map[string]any)
 	if history["digest"] != firstSnapshot["digest"] || history["content"].(map[string]any)["requirementVersion"] != float64(1) {
 		t.Fatal("previous instruction's approved snapshot changed")
+	}
+	for _, source := range history["content"].(map[string]any)["knowledge"].([]any) {
+		if source.(map[string]any)["sourceStale"] != nil {
+			t.Fatalf("historical snapshot was recomputed at the latest revision: %#v", source)
+		}
 	}
 	view := getJSON(t, s, uid, taskPath, http.StatusOK)["task"].(map[string]any)
 	if view["runId"] != runID || view["runRequirementVersion"] != float64(2) || view["lastPromptSeq"] != float64(second.PromptSeq) {
@@ -410,9 +438,59 @@ func TestProjectDeliveryRequiresCurrentVerifiedReviewerCommand(t *testing.T) {
 		t.Fatalf("frozen delivery = %#v, repeated = %#v", delivery, repeated)
 	}
 	acceptPath := deliveryPath + "/" + deliveryID + "/accept"
+	projectPath := "/api/projects/" + project.ID
+	knowledgeCandidates := projectPath + "/knowledge-candidates"
+	knowledgeCandidate := knowledgeCandidates + "/" + deliveryID
+	approval := map[string]any{"title": "Review checklist", "body": "Verify README before approval."}
+	if pending := getJSON(t, s, uid, knowledgeCandidates, http.StatusOK)["candidates"].([]any); len(pending) != 0 {
+		t.Fatalf("unaccepted delivery appeared as a knowledge candidate: %#v", pending)
+	}
+	authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/approve", approval, http.StatusNotFound)
 	accepted := authedJSON(t, s, uid, http.MethodPost, acceptPath, nil, http.StatusOK)["delivery"].(map[string]any)
 	if accepted["acceptedAt"] == nil {
 		t.Fatalf("acceptance was not recorded: %#v", accepted)
+	}
+	items := getJSON(t, s, uid, knowledgeCandidates, http.StatusOK)["candidates"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("accepted delivery produced %d knowledge candidates", len(items))
+	}
+	captured := items[0].(map[string]any)
+	if captured["deliveryId"] != deliveryID || captured["runId"] != runID || captured["gitHead"] != head ||
+		captured["evidenceSeq"] != delivery["evidenceSeq"] || captured["state"] != "pending" || captured["current"] != true {
+		t.Fatalf("wrong candidate evidence: %#v", captured)
+	}
+	if seeded := getJSON(t, s, uid, projectPath+"/knowledge?q=checklist", http.StatusOK)["entries"].([]any); len(seeded) != 0 {
+		t.Fatalf("pending candidate affected known knowledge: %#v", seeded)
+	}
+	other, err := st.UpsertUser(ctx, "candidate-observer", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	getJSON(t, s, other.ID, knowledgeCandidates, http.StatusNotFound)
+	authedJSON(t, s, other.ID, http.MethodPost, knowledgeCandidate+"/approve", approval, http.StatusNotFound)
+	authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/approve", map[string]any{"title": "Incomplete"}, http.StatusBadRequest)
+	authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/approve", map[string]any{"title": "Checklist", "body": "Check README", "entryId": "ignored"}, http.StatusBadRequest)
+	var nullDecision *struct{}
+	authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/reject", nullDecision, http.StatusBadRequest)
+	decision := authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/approve", approval, http.StatusOK)["candidate"].(map[string]any)
+	entryID, _ := decision["entryId"].(string)
+	if decision["state"] != "approved" || decision["decidedAt"] == nil || entryID == "" {
+		t.Fatalf("approval lacked receipt or knowledge entry: %#v", decision)
+	}
+	replay := authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/approve", approval, http.StatusOK)["candidate"].(map[string]any)
+	if replay["entryId"] != entryID || replay["decidedAt"] != decision["decidedAt"] {
+		t.Fatalf("approval replay changed receipt: %#v", replay)
+	}
+	conflict := authedJSON(t, s, uid, http.MethodPost, knowledgeCandidate+"/reject", map[string]any{}, http.StatusConflict)
+	if conflict["code"] != "KNOWLEDGE_CANDIDATE_DECIDED" {
+		t.Fatalf("decision conflict response: %#v", conflict)
+	}
+	if current := conflict["candidate"].(map[string]any); current["state"] != "approved" || current["entryId"] != entryID {
+		t.Fatalf("decision conflict lost the committed candidate: %#v", current)
+	}
+	entries := getJSON(t, s, uid, projectPath+"/knowledge?q=checklist", http.StatusOK)["entries"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["id"] != entryID {
+		t.Fatalf("approved entry not returned uniquely in search: %#v", entries)
 	}
 	if _, err := st.ReviseRequirement(ctx, uid, project.ID, 1, store.RequirementRevision{RequirementID: requirement.ID, Specification: "README with examples", Reason: "New acceptance criteria", AffectedTaskIDs: []string{task.ID}}); err != nil {
 		t.Fatal(err)

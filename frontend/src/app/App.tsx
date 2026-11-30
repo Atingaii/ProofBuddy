@@ -5,6 +5,7 @@ import { beginStatsRequest, StatsTimeoutError } from './lib/statsRequest';
 import { clearUserInputStorage } from './lib/userInput';
 import { clearPendingTaskRunStorage } from './lib/projectTaskExecution';
 import { clearPendingScheduleStorage } from './lib/projectSchedules';
+import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidates';
 import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
 import { clearAccountChatDrafts } from './lib/chatDrafts';
 import type { UserAccount } from './lib/types';
@@ -173,6 +174,7 @@ export default function App() {
       try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
       try { clearPendingTaskRunStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
       try { clearPendingScheduleStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
+      try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
       clearAccountChatDrafts(user.id);
     }
@@ -190,6 +192,7 @@ export default function App() {
       try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
       try { clearPendingTaskRunStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
       try { clearPendingScheduleStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
+      try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
       clearAccountChatDrafts(user.id);
     }

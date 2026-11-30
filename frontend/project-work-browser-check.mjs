@@ -440,6 +440,9 @@ function createFixtureBackend() {
     if (pathname === '/api/assistant' && method === 'GET') {
       return route.fulfill({ json: { assistant: null } });
     }
+    if (pathname === '/api/assistant/dispatch-policy' && method === 'GET') {
+      return route.fulfill({ json: { policy: { paused: false, revision: 1 } } });
+    }
     if (pathname === '/api/assistant/routes' && method === 'GET') {
       return route.fulfill({ json: { routes: [], nextBeforeId: '' } });
     }
@@ -757,6 +760,11 @@ function createFixtureBackend() {
         });
       }
       return route.fulfill({ json: { deliveries: [], nextBeforeId: '' } });
+    }
+
+    const listKnowledgeCandidatesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/knowledge-candidates$/);
+    if (listKnowledgeCandidatesMatch && method === 'GET') {
+      return route.fulfill({ json: { candidates: [], nextBeforeId: '' } });
     }
 
     const getProjectMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);

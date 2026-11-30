@@ -26,7 +26,7 @@ var automationTools = []automationToolDefinition{
 	{"list_endpoints", "Find your connected machines, workspaces and actual execution capabilities.", "online cli", "", false},
 	{"list_projects", "List your own ProofBuddy projects with an optional beforeId from the previous result.", "beforeId", "", false},
 	{"get_project", "Read an owned project and its current task and requirement versions. Optionally include the latest text for a requirement in that project.", "projectId requirementId requirementBeforeId taskBeforeId", "projectId", false},
-	{"search_project_knowledge", "Search the current approved knowledge of one owned project. Results contain source versions. Drafts and withdrawn items are excluded.", "projectId query beforeId", "projectId query", false},
+	{"search_project_knowledge", "Search active approved knowledge of one owned project. Results contain source versions. Use entries marked sourceStale as historical evidence.", "projectId query beforeId", "projectId query", false},
 	{"propose_project_route", "Save a proposal to route a user instruction to an existing project task. The user can review it before execution.", "requestId projectId taskId requirementVersion prompt", "requestId projectId taskId requirementVersion prompt", true},
 	{"list_model_options", "List your saved model presets, native-login options and supported worker pairs for an owned endpoint.", "endpointId cli", "endpointId", false},
 	{"list_execution_presets", "List your named orchestration configurations; no credentials are returned.", "", "", false},

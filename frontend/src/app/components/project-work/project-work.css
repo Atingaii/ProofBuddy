@@ -347,6 +347,121 @@
   color: var(--primary-foreground);
 }
 
+/* Delivery Knowledge Candidate badges, cards & provenance citations (light + dark safe) */
+.work-badge-kc-pending-current {
+  border-color: color-mix(in oklab, #2563eb 38%, var(--border));
+  background: color-mix(in oklab, #3b82f6 10%, transparent);
+  color: #1d4ed8;
+}
+
+.dark .work-badge-kc-pending-current {
+  border-color: color-mix(in oklab, #60a5fa 36%, var(--border));
+  background: color-mix(in oklab, #3b82f6 15%, transparent);
+  color: #93c5fd;
+}
+
+.work-badge-kc-pending-stale {
+  border-color: color-mix(in oklab, #f59e0b 40%, var(--border));
+  background: color-mix(in oklab, #f59e0b 11%, transparent);
+  color: #b45309;
+}
+
+.dark .work-badge-kc-pending-stale {
+  border-color: color-mix(in oklab, #fbbf24 35%, var(--border));
+  background: color-mix(in oklab, #f59e0b 14%, transparent);
+  color: #fcd34d;
+}
+
+.work-badge-kc-approved {
+  border-color: color-mix(in oklab, #10b981 34%, var(--border));
+  background: color-mix(in oklab, #10b981 10%, transparent);
+  color: #047857;
+}
+
+.dark .work-badge-kc-approved {
+  border-color: color-mix(in oklab, #34d399 34%, var(--border));
+  background: color-mix(in oklab, #10b981 14%, transparent);
+  color: #6ee7b7;
+}
+
+.work-badge-kc-rejected {
+  border-color: var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+
+.work-badge-kc-proposal {
+  border-style: dashed;
+  border-color: color-mix(in oklab, #6366f1 42%, var(--border));
+  background: color-mix(in oklab, #6366f1 9%, transparent);
+  color: #4338ca;
+  white-space: normal;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dark .work-badge-kc-proposal {
+  border-color: color-mix(in oklab, #818cf8 42%, var(--border));
+  background: color-mix(in oklab, #6366f1 15%, transparent);
+  color: #c7d2fe;
+}
+
+.work-alert-proposal {
+  border: 1px dashed color-mix(in oklab, #6366f1 40%, var(--border));
+  background: color-mix(in oklab, #6366f1 6%, var(--card));
+  color: #3730a3;
+}
+
+.dark .work-alert-proposal {
+  border-color: color-mix(in oklab, #818cf8 38%, var(--border));
+  background: color-mix(in oklab, #6366f1 12%, var(--card));
+  color: #c7d2fe;
+}
+
+.work-kc-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.work-kc-card .work-badge-delivery {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.work-kc-citations {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--muted) 42%, var(--card));
+  min-width: 0;
+}
+
+.work-kc-citation-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.work-kc-citation-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.work-kc-preserved-draft {
+  border: 1px dashed color-mix(in oklab, #f59e0b 45%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, #f59e0b 5%, var(--background));
+  min-width: 0;
+}
+
+.dark .work-kc-preserved-draft {
+  border-color: color-mix(in oklab, #fbbf24 40%, var(--border));
+  background: color-mix(in oklab, #f59e0b 9%, var(--background));
+}
+
 .work-alert-green {
   border: 1px solid color-mix(in oklab, #10b981 36%, var(--border));
   background: color-mix(in oklab, #10b981 8%, var(--card));
@@ -400,6 +515,7 @@
 .work-code-wrap {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-all;
 }

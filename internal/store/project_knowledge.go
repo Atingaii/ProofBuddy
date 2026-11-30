@@ -22,13 +22,16 @@ type ProjectKnowledgeVersion struct {
 	Body                string `json:"body"`
 	SourceRequirementID string `json:"sourceRequirementId,omitempty"`
 	SourceVersion       int    `json:"sourceVersion,omitempty"`
+	SourceStale         bool   `json:"sourceStale,omitempty"`
 	Withdrawn           bool   `json:"withdrawn"`
 	CreatedAt           int64  `json:"createdAt"`
 	ApprovedAt          int64  `json:"approvedAt,omitempty"`
 }
 
 const knowledgeColumns = `v.entry_id, v.version, v.title, v.body, COALESCE(v.source_requirement_id,''),
-	COALESCE(v.source_version,0), v.withdrawn, v.created_at, v.approved_at`
+	COALESCE(v.source_version,0), COALESCE(src.current_version > v.source_version,0), v.withdrawn, v.created_at, v.approved_at`
+
+const knowledgeSourceJoin = ` LEFT JOIN project_requirements src ON src.id = v.source_requirement_id`
 
 func (s *Store) migrateProjectKnowledge(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -54,6 +57,13 @@ func (s *Store) migrateProjectKnowledge(ctx context.Context) error {
 			PRIMARY KEY (run_id, prompt_seq),
 			FOREIGN KEY (run_id, prompt_seq) REFERENCES project_task_run_prompts(run_id, prompt_seq) ON DELETE CASCADE
 		)`,
+		`CREATE TABLE IF NOT EXISTS project_delivery_knowledge_decisions (
+			delivery_id TEXT PRIMARY KEY REFERENCES project_task_deliveries(id) ON DELETE CASCADE,
+			state TEXT NOT NULL CHECK (state IN ('approved', 'rejected')),
+			entry_id TEXT REFERENCES project_knowledge(id) ON DELETE CASCADE,
+			decided_at INTEGER NOT NULL,
+			CHECK ((state = 'approved' AND entry_id IS NOT NULL) OR (state = 'rejected' AND entry_id IS NULL))
+		)`,
 	} {
 		if _, err := tx.ExecContext(ctx, ddl); err != nil {
 			return err
@@ -64,7 +74,7 @@ func (s *Store) migrateProjectKnowledge(ctx context.Context) error {
 
 func (v *ProjectKnowledgeVersion) fields() []any {
 	return []any{&v.EntryID, &v.Version, &v.Title, &v.Body, &v.SourceRequirementID, &v.SourceVersion,
-		&v.Withdrawn, &v.CreatedAt, &v.ApprovedAt}
+		&v.SourceStale, &v.Withdrawn, &v.CreatedAt, &v.ApprovedAt}
 }
 
 func scanProjectKnowledge(row interface{ Scan(...any) error }) (ProjectKnowledge, error) {
@@ -89,7 +99,7 @@ func (s *Store) ListProjectKnowledge(ctx context.Context, uid, projectID, before
 	rows, err := s.db.QueryContext(ctx, `SELECT k.id, k.project_id, k.latest_version, k.approved_version, `+knowledgeColumns+`
 		FROM project_knowledge k JOIN projects p ON p.id = k.project_id
 		JOIN project_knowledge_versions v ON v.entry_id = k.id AND v.version =
-			CASE WHEN ? = '' THEN k.latest_version ELSE k.approved_version END
+			CASE WHEN ? = '' THEN k.latest_version ELSE k.approved_version END`+knowledgeSourceJoin+`
 		WHERE p.user_id = ? AND k.project_id = ? AND (? = '' OR k.id < ?)
 		AND (? = '' OR (v.withdrawn = 0 AND (instr(lower(v.title), lower(?)) > 0 OR instr(lower(v.body), lower(?)) > 0)))
 		ORDER BY k.id DESC LIMIT ?`, query, uid, projectID, beforeID, beforeID, query, query, query, ProjectPageSize+1)
@@ -106,7 +116,7 @@ func (s *Store) ListProjectKnowledgeVersions(ctx context.Context, uid, projectID
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+knowledgeColumns+` FROM project_knowledge_versions v
+	rows, err := s.db.QueryContext(ctx, `SELECT `+knowledgeColumns+` FROM project_knowledge_versions v`+knowledgeSourceJoin+`
 		WHERE v.entry_id = ? AND (? = 0 OR v.version < ?) ORDER BY v.version DESC LIMIT ?`, entryID, beforeVersion, beforeVersion, ProjectPageSize+1)
 	return readProjectRows(rows, err, scanKnowledgeVersion)
 }
@@ -120,51 +130,77 @@ func (s *Store) SaveProjectKnowledge(ctx context.Context, uid, projectID, entryI
 	if err := activeProject(ctx, tx, uid, projectID); err != nil {
 		return ProjectKnowledge{}, err
 	}
+	version.SourceStale = false
 	if version.SourceRequirementID != "" {
-		var found int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM requirement_revisions v JOIN project_requirements r ON r.id = v.requirement_id
-			WHERE r.project_id = ? AND v.requirement_id = ? AND v.version = ?`, projectID, version.SourceRequirementID, version.SourceVersion).Scan(&found)
+		var latestVersion int
+		err := tx.QueryRowContext(ctx, `SELECT r.current_version FROM requirement_revisions v JOIN project_requirements r ON r.id = v.requirement_id
+			WHERE r.project_id = ? AND v.requirement_id = ? AND v.version = ?`, projectID, version.SourceRequirementID, version.SourceVersion).Scan(&latestVersion)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ProjectKnowledge{}, ErrNotFound
 		}
 		if err != nil {
 			return ProjectKnowledge{}, err
 		}
+		version.SourceStale = latestVersion > version.SourceVersion
 	}
-	item := ProjectKnowledge{ID: entryID, ProjectID: projectID}
 	if entryID == "" {
 		if expectedVersion != 0 || version.Withdrawn {
 			return ProjectKnowledge{}, ErrConflict
 		}
-		item.ID, item.LatestVersion = NewID("know"), 1
-		_, err = tx.ExecContext(ctx, `INSERT INTO project_knowledge (id, project_id, latest_version) VALUES (?, ?, 1)`, item.ID, projectID)
-	} else {
-		err = tx.QueryRowContext(ctx, `SELECT latest_version, approved_version FROM project_knowledge WHERE id = ? AND project_id = ?`, entryID, projectID).
-			Scan(&item.LatestVersion, &item.ApprovedVersion)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ProjectKnowledge{}, ErrNotFound
-		}
+		version.CreatedAt, version.ApprovedAt = time.Now().Unix(), 0
+		item, err := createProjectKnowledge(ctx, tx, projectID, version)
 		if err != nil {
 			return ProjectKnowledge{}, err
 		}
-		if expectedVersion != item.LatestVersion || (version.Withdrawn && item.ApprovedVersion == 0) {
-			return ProjectKnowledge{}, ErrConflict
-		}
-		item.LatestVersion++
-		_, err = tx.ExecContext(ctx, `UPDATE project_knowledge SET latest_version = ? WHERE id = ?`, item.LatestVersion, item.ID)
+		return item, tx.Commit()
+	}
+	item := ProjectKnowledge{ID: entryID, ProjectID: projectID}
+	err = tx.QueryRowContext(ctx, `SELECT latest_version, approved_version FROM project_knowledge WHERE id = ? AND project_id = ?`, entryID, projectID).
+		Scan(&item.LatestVersion, &item.ApprovedVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProjectKnowledge{}, ErrNotFound
 	}
 	if err != nil {
 		return ProjectKnowledge{}, err
 	}
+	if expectedVersion != item.LatestVersion || (version.Withdrawn && item.ApprovedVersion == 0) {
+		return ProjectKnowledge{}, ErrConflict
+	}
+	item.LatestVersion++
+	if _, err := tx.ExecContext(ctx, `UPDATE project_knowledge SET latest_version = ? WHERE id = ?`, item.LatestVersion, item.ID); err != nil {
+		return ProjectKnowledge{}, err
+	}
 	version.EntryID, version.Version, version.CreatedAt, version.ApprovedAt = item.ID, item.LatestVersion, time.Now().Unix(), 0
-	if _, err := tx.ExecContext(ctx, `INSERT INTO project_knowledge_versions
-		(entry_id, version, title, body, source_requirement_id, source_version, withdrawn, created_at)
-		VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), ?, ?)`, version.EntryID, version.Version, version.Title, version.Body,
-		version.SourceRequirementID, version.SourceVersion, version.Withdrawn, version.CreatedAt); err != nil {
+	if err := insertProjectKnowledgeVersion(ctx, tx, version); err != nil {
 		return ProjectKnowledge{}, err
 	}
 	item.Revision = version
 	return item, tx.Commit()
+}
+
+func createProjectKnowledge(ctx context.Context, tx *sql.Tx, projectID string, version ProjectKnowledgeVersion) (ProjectKnowledge, error) {
+	item := ProjectKnowledge{ID: NewID("know"), ProjectID: projectID, LatestVersion: 1}
+	if version.ApprovedAt > 0 {
+		item.ApprovedVersion = 1
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO project_knowledge (id, project_id, latest_version, approved_version) VALUES (?, ?, 1, ?)`,
+		item.ID, projectID, item.ApprovedVersion); err != nil {
+		return ProjectKnowledge{}, err
+	}
+	version.EntryID, version.Version = item.ID, 1
+	if err := insertProjectKnowledgeVersion(ctx, tx, version); err != nil {
+		return ProjectKnowledge{}, err
+	}
+	item.Revision = version
+	return item, nil
+}
+
+func insertProjectKnowledgeVersion(ctx context.Context, tx *sql.Tx, version ProjectKnowledgeVersion) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO project_knowledge_versions
+		(entry_id, version, title, body, source_requirement_id, source_version, withdrawn, created_at, approved_at)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), ?, ?, ?)`, version.EntryID, version.Version, version.Title, version.Body,
+		version.SourceRequirementID, version.SourceVersion, version.Withdrawn, version.CreatedAt, version.ApprovedAt)
+	return err
 }
 
 func (s *Store) ApproveProjectKnowledge(ctx context.Context, uid, projectID, entryID string, version int) (ProjectKnowledge, error) {
@@ -177,7 +213,7 @@ func (s *Store) ApproveProjectKnowledge(ctx context.Context, uid, projectID, ent
 		return ProjectKnowledge{}, err
 	}
 	item, err := scanProjectKnowledge(tx.QueryRowContext(ctx, `SELECT k.id, k.project_id, k.latest_version, k.approved_version, `+knowledgeColumns+`
-		FROM project_knowledge k JOIN project_knowledge_versions v ON v.entry_id = k.id AND v.version = k.latest_version
+		FROM project_knowledge k JOIN project_knowledge_versions v ON v.entry_id = k.id AND v.version = k.latest_version`+knowledgeSourceJoin+`
 		WHERE k.id = ? AND k.project_id = ?`, entryID, projectID))
 	if err != nil {
 		return ProjectKnowledge{}, err

@@ -786,6 +786,9 @@ function createFixtureBackend() {
     if (pathname === '/api/inbox' && method === 'GET') {
       return route.fulfill({ json: { approvals: [], inputs: [], deliveries: [], routes: [] } });
     }
+    if (pathname === '/api/assistant/dispatch-policy' && method === 'GET') {
+      return route.fulfill({ json: { policy: { paused: false, revision: 1 } } });
+    }
     if (pathname === '/api/orchestrations' && method === 'GET') {
       return route.fulfill({
         json: { runs: Array.from(orchestrationRuns.values()).map((r) => structuredClone(r)) },
@@ -867,6 +870,11 @@ function createFixtureBackend() {
     const taskDeliveriesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/tasks\/([^/]+)\/deliveries$/);
     if (taskDeliveriesMatch && method === 'GET') {
       return route.fulfill({ json: { deliveries: [], nextBeforeId: '' } });
+    }
+
+    const knowledgeCandidatesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/knowledge-candidates$/);
+    if (knowledgeCandidatesMatch && method === 'GET') {
+      return route.fulfill({ json: { candidates: [], nextBeforeId: '' } });
     }
 
     // --- PB-11 Project Schedules Endpoints ---

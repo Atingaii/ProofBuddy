@@ -90,6 +90,10 @@ func (s *Store) migrateProjectSchedules(ctx context.Context) error {
 			WHERE scheduled_at IS NOT NULL AND state IN ('pending','deferred')`,
 		`CREATE INDEX IF NOT EXISTS idx_project_schedule_next_attempt ON project_schedule_occurrences(next_attempt_at, id)
 			WHERE state IN ('pending','deferred')`,
+		`CREATE TABLE IF NOT EXISTS project_dispatch_policies (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			paused INTEGER NOT NULL CHECK (paused IN (0, 1)), revision INTEGER NOT NULL CHECK (revision >= 1)
+		)`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate project schedules: %w", err)
@@ -197,7 +201,9 @@ func (s *Store) QueueDueProjectSchedule(ctx context.Context, now time.Time) (Pro
 	}
 	defer tx.Rollback()
 	due, err := scanProjectSchedule(tx.QueryRowContext(ctx, `SELECT `+projectScheduleColumns+` FROM project_schedules
-		WHERE enabled = 1 AND next_at <= ? AND EXISTS (SELECT 1 FROM projects WHERE id = project_schedules.project_id AND archived_at = 0)
+		WHERE enabled = 1 AND next_at <= ? AND EXISTS (
+			SELECT 1 FROM projects p LEFT JOIN project_dispatch_policies policy ON policy.user_id = p.user_id
+			WHERE p.id = project_schedules.project_id AND p.archived_at = 0 AND COALESCE(policy.paused, 0) = 0)
 		ORDER BY next_at, id LIMIT 1`, now.Unix()))
 	if err != nil {
 		return ProjectScheduleOccurrence{}, err
@@ -362,6 +368,13 @@ func (s *Store) QueueManualProjectSchedule(ctx context.Context, uid, projectID, 
 	if scope.Archived {
 		return ProjectScheduleOccurrence{}, false, ErrProjectArchived
 	}
+	policy, err := readProjectDispatchPolicy(ctx, tx, uid)
+	if err != nil {
+		return ProjectScheduleOccurrence{}, false, err
+	}
+	if policy.Paused {
+		return ProjectScheduleOccurrence{}, false, ErrProjectDispatchPaused
+	}
 	item, err = insertProjectScheduleOccurrence(ctx, tx, schedule, 0, requestID, now)
 	if err != nil {
 		return ProjectScheduleOccurrence{}, false, err
@@ -396,6 +409,7 @@ type ProjectScheduleDispatch struct {
 	Enabled         bool
 	CurrentRevision int64
 	Archived        bool
+	DispatchPaused  bool
 }
 
 func (s *Store) NextProjectScheduleDispatch(ctx context.Context, now time.Time) (ProjectScheduleDispatch, error) {
@@ -404,15 +418,22 @@ func (s *Store) NextProjectScheduleDispatch(ctx context.Context, now time.Time) 
 		return ProjectScheduleDispatch{}, err
 	}
 	defer tx.Rollback()
-	item, err := scanProjectScheduleOccurrence(tx.QueryRowContext(ctx, `SELECT `+projectScheduleOccurrenceColumns+` FROM project_schedule_occurrences
-		WHERE state IN ('pending','deferred') AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT 1`, now.Unix()))
+	item, err := scanProjectScheduleOccurrence(tx.QueryRowContext(ctx, `SELECT `+projectScheduleOccurrenceColumns+` FROM project_schedule_occurrences o
+		WHERE state IN ('pending','deferred') AND next_attempt_at <= ? AND EXISTS (
+			SELECT 1 FROM project_schedules s JOIN projects p ON p.id = s.project_id
+			LEFT JOIN project_dispatch_policies policy ON policy.user_id = p.user_id
+			WHERE s.id = o.schedule_id AND (COALESCE(policy.paused, 0) = 0 OR EXISTS (
+				SELECT 1 FROM project_task_runs b JOIN project_task_prompt_requests r ON r.run_id = b.run_id
+				WHERE b.task_id = s.task_id AND r.request_id = o.id)))
+		ORDER BY next_attempt_at, id LIMIT 1`, now.Unix()))
 	if err != nil {
 		return ProjectScheduleDispatch{}, err
 	}
 	out := ProjectScheduleDispatch{Occurrence: item}
-	err = tx.QueryRowContext(ctx, `SELECT p.user_id, p.id, s.task_id, p.agent_id, s.enabled, s.revision, p.archived_at != 0
-		FROM project_schedules s JOIN projects p ON p.id = s.project_id WHERE s.id = ?`, item.ScheduleID).
-		Scan(&out.UserID, &out.ProjectID, &out.TaskID, &out.AgentID, &out.Enabled, &out.CurrentRevision, &out.Archived)
+	err = tx.QueryRowContext(ctx, `SELECT p.user_id, p.id, s.task_id, p.agent_id, s.enabled, s.revision, p.archived_at != 0, COALESCE(policy.paused, 0)
+		FROM project_schedules s JOIN projects p ON p.id = s.project_id
+		LEFT JOIN project_dispatch_policies policy ON policy.user_id = p.user_id WHERE s.id = ?`, item.ScheduleID).
+		Scan(&out.UserID, &out.ProjectID, &out.TaskID, &out.AgentID, &out.Enabled, &out.CurrentRevision, &out.Archived, &out.DispatchPaused)
 	return out, err
 }
 

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -90,6 +91,52 @@ func TestProjectScheduleAuthorizationAndDispatchRecovery(t *testing.T) {
 	}
 
 	now := time.Now().Add(time.Minute)
+	policyPath := "/api/assistant/dispatch-policy"
+	initialPolicy := getJSON(t, s, uid, policyPath, http.StatusOK)["policy"].(map[string]any)
+	if initialPolicy["paused"] != false || initialPolicy["revision"] != float64(1) {
+		t.Fatalf("legacy account dispatch policy = %#v", initialPolicy)
+	}
+	authedJSON(t, s, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 1}, http.StatusBadRequest)
+	pausedPolicy := authedJSON(t, s, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 1, "paused": true}, http.StatusOK)["policy"].(map[string]any)
+	if pausedPolicy["paused"] != true || pausedPolicy["revision"] != float64(2) {
+		t.Fatalf("pause returned an unexpected policy: %#v", pausedPolicy)
+	}
+	conflict := authedJSON(t, s, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 1, "paused": false}, http.StatusConflict)
+	if conflict["code"] != "PROJECT_DISPATCH_POLICY_CHANGED" {
+		t.Fatalf("stale pause/resume update returned %#v", conflict)
+	}
+	if err := s.dispatchProjectSchedules(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	stillQueued, err := st.ProjectScheduleOccurrence(ctx, uid, project.ID, id, occurrenceID)
+	if err != nil || stillQueued.State != "pending" || stillQueued.Attempts != 0 {
+		t.Fatalf("paused workspace dispatched a pending occurrence: %+v %v", stillQueued, err)
+	}
+	// A recovery-only item may lose its committed receipt between the lookup
+	// and dispatch. A vanished receipt cannot authorize a fresh instruction.
+	if _, _, err := s.deliverProjectScheduleOccurrence(ctx, store.ProjectScheduleDispatch{
+		Occurrence: stillQueued, UserID: uid, ProjectID: project.ID, TaskID: task.ID, AgentID: agentID,
+		Enabled: true, CurrentRevision: stillQueued.ScheduleRevision, DispatchPaused: true,
+	}, now); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("recovery-only dispatch without a receipt returned %v", err)
+	}
+	policyError := authedJSON(t, s, uid, http.MethodPost, runPath, map[string]any{"expectedRevision": 2, "requestId": "paused-new"}, http.StatusConflict)
+	if policyError["code"] != "PROJECT_DISPATCH_PAUSED" {
+		t.Fatalf("paused workspace admitted manual schedule work: %#v", policyError)
+	}
+	pausedReplay := authedJSON(t, s, uid, http.MethodPost, runPath, first, http.StatusOK)["occurrence"].(map[string]any)
+	if pausedReplay["id"] != occurrenceID {
+		t.Fatalf("paused workspace lost an existing manual occurrence: %#v", pausedReplay)
+	}
+	otherPolicy := getJSON(t, s, other.ID, policyPath, http.StatusOK)["policy"].(map[string]any)
+	if otherPolicy["paused"] != false || otherPolicy["revision"] != float64(1) {
+		t.Fatalf("pause changed another account policy: %#v", otherPolicy)
+	}
+	authedJSON(t, s, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 2, "paused": false}, http.StatusOK)
+	unchangedPolicy := authedJSON(t, s, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 3, "paused": false}, http.StatusOK)["policy"].(map[string]any)
+	if unchangedPolicy["revision"] != float64(3) {
+		t.Fatalf("unchanged policy advanced the revision: %#v", unchangedPolicy)
+	}
 	if err := s.dispatchProjectSchedules(ctx, now); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +174,7 @@ func TestProjectScheduleAuthorizationAndDispatchRecovery(t *testing.T) {
 	if frame.RunID != oldReservation.ID || frame.RunID != result.RunID || frame.PromptSeq != result.PromptSeq || frame.TaskPrompt != queued["prompt"] || frame.MaxTurnsRequested != 1 {
 		t.Fatalf("dispatch and saved receipt disagree: %+v, %+v", frame, result)
 	}
+	authedJSON(t, s, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 3, "paused": true}, http.StatusOK)
 	restarted := NewServer(s.cfg, st, BuildInfo{Version: "schedule-restart-test"})
 	if err := restarted.dispatchProjectSchedules(ctx, now); err != nil {
 		t.Fatal(err)
@@ -138,6 +186,7 @@ func TestProjectScheduleAuthorizationAndDispatchRecovery(t *testing.T) {
 	if len(bridge.send) != 0 {
 		t.Fatal("receipt recovery dispatched the instruction twice")
 	}
+	authedJSON(t, restarted, uid, http.MethodPatch, policyPath, map[string]any{"expectedRevision": 4, "paused": false}, http.StatusOK)
 	storedRun, err := st.OrchestrationRunByID(ctx, oldReservation.ID, uid)
 	if err != nil || storedRun.MaxTurns != 1 {
 		t.Fatalf("accepted schedule retained the obsolete reservation's budget: %+v, %v", storedRun, err)

@@ -1284,6 +1284,11 @@ function createFixtureBackend() {
       return route.fulfill({ json: { schedules: [], nextBeforeId: '' } });
     }
 
+    const projectKnowledgeCandidatesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/knowledge-candidates$/);
+    if (projectKnowledgeCandidatesMatch && method === 'GET') {
+      return route.fulfill({ json: { candidates: [], nextBeforeId: '' } });
+    }
+
     // --- Default Assistant & Structured Routes endpoints ---
     if (pathname === '/api/assistant' && method === 'GET') {
       if (state.assistantGetFailure) {
@@ -1331,6 +1336,10 @@ function createFixtureBackend() {
       state.sessions.unshift(structuredClone(created));
       state.messagesBySession.set(created.id, []);
       return route.fulfill({ status: 201, json: { assistant: structuredClone(created) } });
+    }
+
+    if (pathname === '/api/assistant/dispatch-policy' && method === 'GET') {
+      return route.fulfill({ json: { policy: { paused: false, revision: 1 } } });
     }
 
     if (pathname === '/api/assistant/routes' && method === 'GET') {

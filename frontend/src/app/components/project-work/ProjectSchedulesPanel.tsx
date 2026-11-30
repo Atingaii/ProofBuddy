@@ -87,6 +87,11 @@ import {
   projectSchedulesText,
   type ProjectSchedulesText,
 } from '../../lib/projectSchedulesI18n';
+import {
+  getAssistantDispatchPolicy,
+  isDispatchPolicyUnsupportedError,
+  type AssistantDispatchPolicy,
+} from '../../lib/assistantDispatchPolicy';
 import { cn } from '../../lib/utils';
 import { Button, Input } from '../ui';
 
@@ -318,10 +323,19 @@ export function ProjectSchedulesPanel({
   const sectionRef = useRef<HTMLElement | null>(null);
   const schedulesReqGenRef = useRef(0);
   const schedulesAbortRef = useRef<AbortController | null>(null);
+  const policyReqGenRef = useRef(0);
+  const policyAbortRef = useRef<AbortController | null>(null);
+  const prevPolicyUserIdRef = useRef<string | null>(null);
   const occurrencesReqGenMapRef = useRef<Map<string, number>>(new Map());
   const occurrencesAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const prevTargetKeyRef = useRef('');
   const lastHandledCreateNonceRef = useRef(0);
+
+  // Lightweight read-only workspace project-dispatch policy notice state
+  const [workspaceDispatchPolicy, setWorkspaceDispatchPolicy] =
+    useState<AssistantDispatchPolicy | null>(null);
+  const workspaceDispatchPolicyRef = useRef<AssistantDispatchPolicy | null>(null);
+  workspaceDispatchPolicyRef.current = workspaceDispatchPolicy;
 
   // Schedules list state
   const [schedules, setSchedules] = useState<ProjectSchedule[]>([]);
@@ -398,6 +412,9 @@ export function ProjectSchedulesPanel({
     return () => {
       mountedRef.current = false;
       schedulesAbortRef.current?.abort();
+      policyReqGenRef.current += 1;
+      policyAbortRef.current?.abort();
+      policyAbortRef.current = null;
       abortAllOccurrenceRequests();
     };
   }, [abortAllOccurrenceRequests]);
@@ -496,6 +513,75 @@ export function ProjectSchedulesPanel({
       return changed ? next : prev;
     });
   }, []);
+
+  // Lightweight read-only workspace dispatch policy load (silent null fallback on older Hubs / errors).
+  const loadWorkspaceDispatchPolicy = useCallback(
+    async (options: { externalSignal?: AbortSignal; resetBeforeLoad?: boolean } = {}) => {
+      const submitUserId = currentUserIdRef.current;
+      policyAbortRef.current?.abort();
+      const controller = new AbortController();
+      policyAbortRef.current = controller;
+      if (options.externalSignal) {
+        if (options.externalSignal.aborted) {
+          controller.abort();
+          return;
+        }
+        options.externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+
+      const gen = ++policyReqGenRef.current;
+      if (options.resetBeforeLoad) {
+        setWorkspaceDispatchPolicy(null);
+      }
+
+      try {
+        const policy = await getAssistantDispatchPolicy(controller.signal);
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          gen !== policyReqGenRef.current ||
+          currentUserIdRef.current !== submitUserId
+        ) {
+          return;
+        }
+        setWorkspaceDispatchPolicy(policy);
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          gen !== policyReqGenRef.current ||
+          currentUserIdRef.current !== submitUserId
+        ) {
+          return;
+        }
+        if (isDispatchPolicyUnsupportedError(err)) {
+          setWorkspaceDispatchPolicy(null);
+          return;
+        }
+        setWorkspaceDispatchPolicy(null);
+      }
+    },
+    [],
+  );
+
+  // Sync workspace dispatch policy on mount, userId change (with immediate reset), and refreshKey change.
+  useEffect(() => {
+    const userChanged =
+      prevPolicyUserIdRef.current !== null && prevPolicyUserIdRef.current !== userId;
+    prevPolicyUserIdRef.current = userId;
+    if (userChanged) {
+      policyReqGenRef.current += 1;
+      policyAbortRef.current?.abort();
+      setWorkspaceDispatchPolicy(null);
+    }
+    const controller = new AbortController();
+    void loadWorkspaceDispatchPolicy({
+      externalSignal: controller.signal,
+      resetBeforeLoad: userChanged,
+    });
+    return () => controller.abort();
+  }, [userId, refreshKey, loadWorkspaceDispatchPolicy]);
 
   // Load schedules list for a project with generation counter + AbortController protection.
   const loadSchedules = useCallback(
@@ -1066,6 +1152,7 @@ export function ProjectSchedulesPanel({
 
   const handleRefreshSchedules = () => {
     void loadSchedules(projectId, { preservePagination: false, silent: false });
+    void loadWorkspaceDispatchPolicy();
   };
 
   const handleLoadMoreSchedules = async () => {
@@ -1467,6 +1554,9 @@ export function ProjectSchedulesPanel({
           preserveExistingOnEmpty: occurrence,
         });
       }
+      if (!replayed && workspaceDispatchPolicyRef.current?.paused) {
+        void loadWorkspaceDispatchPolicy();
+      }
     } catch (err) {
       const kind = classifyScheduleMutationError(err);
       const code = extractScheduleApiErrorCode(err);
@@ -1513,7 +1603,9 @@ export function ProjectSchedulesPanel({
           ...prev,
           [scheduleId]: { code, raw: err },
         }));
-        if (
+        if (code === 'PROJECT_DISPATCH_PAUSED') {
+          void loadWorkspaceDispatchPolicy();
+        } else if (
           code === 'PROJECT_SCHEDULE_REVISION_CHANGED' ||
           code === 'PROJECT_SCHEDULE_PAUSED' ||
           code === 'PROJECT_ARCHIVED' ||
@@ -2046,6 +2138,45 @@ export function ProjectSchedulesPanel({
                   <div className="font-medium text-foreground">{st.archivedReadOnlyTitle}</div>
                   <p className="leading-relaxed">{st.archivedReadOnlyDescription}</p>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Global Workspace Dispatch Paused Notice (read-only mirror of Assistant policy) */}
+          {workspaceDispatchPolicy?.paused === true && (
+            <div className="px-4 py-3 bg-muted/15">
+              <div
+                role="status"
+                data-testid="work-schedules-dispatch-paused-notice"
+                data-policy-revision={String(workspaceDispatchPolicy.revision)}
+                className="work-alert-amber rounded-lg px-3 py-2.5 flex flex-wrap items-start justify-between gap-2.5 text-xs"
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold">{st.workspaceDispatchPausedTitle}</span>
+                      <span
+                        data-testid="work-schedules-dispatch-policy-rev"
+                        className="work-badge work-badge-version py-0"
+                      >
+                        {st.workspaceDispatchPolicyRevPrefix} {workspaceDispatchPolicy.revision}
+                      </span>
+                    </div>
+                    <p className="leading-relaxed opacity-95 break-words">
+                      {st.workspaceDispatchPausedDescription}
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href="/workspace"
+                  onClick={(event) => handleSpaLinkClick(event, '/workspace')}
+                  data-testid="work-schedules-dispatch-manage-link"
+                  className="work-action-link inline-flex items-center gap-1.5 rounded-md border border-border bg-background/90 px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span>{st.workspaceDispatchManageInAssistant}</span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                </a>
               </div>
             </div>
           )}

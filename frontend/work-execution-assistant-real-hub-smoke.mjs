@@ -1165,11 +1165,46 @@ async function main() {
     );
     console.log('[pass][REAL HUB+SQLITE] 4. Real 409 PROJECT_DELIVERY_UNVERIFIED, server-attested deliveryCandidate submit (200), real /inbox View Run & deep-link (1440/1024 + reload), explicit Accept, & cleared from /inbox');
 
-    // 5. Revise Requirement v1 -> v2 affecting Task 1 -> drift banner + null candidate + stale delivery
-    //    -> Real Hub keyed continuation with simulated dropped 503 after commit + reload + HTTP 200 receipt replay (ZERO duplicate Bridge dispatch!)
     await page.goto(`${baseURL}/work/projects/${projectAId}/tasks/${task1.id}`, { waitUntil: 'networkidle' });
     await page.getByTestId('work-task-inspector').waitFor({ state: 'visible' });
 
+    const candidatePath = `/api/projects/${projectAId}/knowledge-candidates`;
+    const candidateCard = page.getByTestId(`work-kc-card-${deliveryId}`);
+    await candidateCard.waitFor({ state: 'visible' });
+    assert.equal(await candidateCard.getByTestId(`work-kc-git-head-${deliveryId}`).innerText(), VERIFIED_HEAD_V1);
+    await candidateCard.getByTestId(`work-kc-editor-${deliveryId}`).waitFor({ state: 'visible' });
+    const knowledge = {
+      title: 'Verified quorum delivery',
+      body: 'Use the reviewer attestation to trace the verified quorum change.',
+    };
+    await candidateCard.getByTestId(`work-kc-title-input-${deliveryId}`).fill(knowledge.title);
+    await candidateCard.getByTestId(`work-kc-body-input-${deliveryId}`).fill(knowledge.body);
+    const approvePath = `${candidatePath}/${deliveryId}/approve`;
+    const approvedResponse = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === approvePath && res.request().method() === 'POST',
+    );
+    await candidateCard.getByTestId(`work-kc-approve-btn-${deliveryId}`).click();
+    const approval = await approvedResponse;
+    assert.equal(approval.status(), 200);
+    const { candidate: approved } = await approval.json();
+    assert.equal(approved.state, 'approved');
+    assert.ok(approved.entryId);
+    const replay = await apiJson(hub.hubURL, ownerAuth.cookie, approvePath, { method: 'POST', body: knowledge });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.json.candidate, approved);
+    const versions = await apiJson(hub.hubURL, ownerAuth.cookie,
+      `/api/projects/${projectAId}/knowledge/${approved.entryId}/versions`);
+    assert.equal(versions.status, 200);
+    assert.equal(versions.json.versions.length, 1);
+    assert.equal(versions.json.versions[0].body, knowledge.body);
+    assert.ok(versions.json.versions[0].approvedAt > 0);
+    await page.reload({ waitUntil: 'networkidle' });
+    await candidateCard.getByTestId(`work-kc-approved-banner-${deliveryId}`).waitFor({ state: 'visible' });
+    assert.equal(await candidateCard.getByTestId(`work-kc-entry-id-${deliveryId}`).innerText(), approved.entryId);
+    console.log('[pass][REAL HUB+SQLITE] 4b. Accepted delivery produced a cited candidate, browser approval created one knowledge version, replay and reload preserved its identity');
+
+    // 5. Revise Requirement v1 -> v2 affecting Task 1 -> drift banner + null candidate + stale delivery
+    //    -> Real Hub keyed continuation with simulated dropped 503 after commit + reload + HTTP 200 receipt replay (ZERO duplicate Bridge dispatch!)
     const revV2 = await apiJson(hub.hubURL, ownerAuth.cookie, `/api/projects/${projectAId}/requirements/${reqAId}/revisions`, {
       method: 'POST',
       body: {
@@ -1629,6 +1664,9 @@ async function main() {
 
     const otherDeliveries = await apiJson(hub.hubURL, otherAuth.cookie, `/api/projects/${projectAId}/tasks/${task1.id}/deliveries`);
     assert.equal(otherDeliveries.status, 404);
+
+    const otherCandidates = await apiJson(hub.hubURL, otherAuth.cookie, candidatePath);
+    assert.equal(otherCandidates.status, 404);
 
     const otherRouteAccept = await apiJson(hub.hubURL, otherAuth.cookie, `/api/assistant/routes/${currentRouteId}/accept`, {
       method: 'POST',

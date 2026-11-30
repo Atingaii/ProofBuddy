@@ -560,6 +560,9 @@ try {
     if (url.pathname === '/api/assistant') {
       return route.fulfill({ json: { assistant: null } });
     }
+    if (url.pathname === '/api/assistant/dispatch-policy' && method === 'GET') {
+      return route.fulfill({ json: { policy: { paused: false, revision: 1 } } });
+    }
     if (url.pathname === '/api/assistant/routes') {
       return route.fulfill({ json: { routes: [], nextBeforeId: '' } });
     }
@@ -633,6 +636,10 @@ try {
         });
       }
       return route.fulfill({ json: { deliveries: [], nextBeforeId: '' } });
+    }
+    const knowledgeCandidatesMatch = /^\/api\/projects\/([^/]+)\/knowledge-candidates$/.exec(url.pathname);
+    if (knowledgeCandidatesMatch) {
+      return route.fulfill({ json: { candidates: [], nextBeforeId: '' } });
     }
     if (url.pathname === '/api/inbox') {
       inboxFetchCount += 1;

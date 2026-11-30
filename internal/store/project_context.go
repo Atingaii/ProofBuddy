@@ -47,7 +47,7 @@ func saveProjectContextSnapshot(ctx context.Context, tx *sql.Tx, event Orchestra
 		Knowledge: []ProjectContextSource{},
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+knowledgeColumns+`, COUNT(*) OVER ()
-		FROM project_knowledge k JOIN project_knowledge_versions v ON v.entry_id = k.id AND v.version = k.approved_version
+		FROM project_knowledge k JOIN project_knowledge_versions v ON v.entry_id = k.id AND v.version = k.approved_version`+knowledgeSourceJoin+`
 		WHERE k.project_id = ? AND v.withdrawn = 0 ORDER BY v.approved_at DESC, k.id DESC LIMIT ?`, scope.ProjectID, maxContextKnowledgeItems)
 	if err != nil {
 		return err

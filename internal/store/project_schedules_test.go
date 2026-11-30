@@ -75,6 +75,19 @@ func TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot(t *testing.T) 
 		t.Fatal(err)
 	}
 	now := start.Add(17 * time.Minute)
+	if _, err := st.SetProjectDispatchPolicy(ctx, owner.ID, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.QueueDueProjectSchedule(ctx, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("paused workspace unexpectedly queued a due slot: %v", err)
+	}
+	whilePaused, err := st.ProjectSchedule(ctx, owner.ID, project.ID, planned.ID)
+	if err != nil || whilePaused != planned {
+		t.Fatalf("paused workspace changed schedule clock or revision: %+v, %v", whilePaused, err)
+	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, owner.ID, 2, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.QueueDueProjectSchedule(ctx, now); err == nil {
 		t.Fatal("slot insertion failure did not propagate")
 	}
@@ -85,11 +98,57 @@ func TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot(t *testing.T) 
 	if err != nil || item.ScheduleID != planned.ID || item.ScheduledAt != start.Add(15*time.Minute).Unix() || item.State != "pending" || item.Prompt != input.Prompt || item.RequirementVersion != 1 {
 		t.Fatalf("first coalesced slot = %+v, %v", item, err)
 	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, owner.ID, 3, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	st = open()
 	resumedAt := start.Add(31 * time.Minute)
+	if policy, err := st.ProjectDispatchPolicy(ctx, owner.ID); err != nil || !policy.Paused || policy.Revision != 4 {
+		t.Fatalf("workspace pause did not survive reopening SQLite: %+v %v", policy, err)
+	}
+	if _, err := st.NextProjectScheduleDispatch(ctx, resumedAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("paused workspace made an unaccepted occurrence dispatchable after restart: %v", err)
+	}
+	peerAgent, err := st.UpsertAgentForUser(ctx, other.ID, "peer machine", "peer-schedule", "", "", []string{"/test/peer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerProject, err := st.CreateProject(ctx, other.ID, Project{Name: "Peer Project", AgentID: peerAgent.ID, CWD: "/test/peer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerTask, err := st.CreateProjectTask(ctx, other.ID, ProjectTask{ProjectID: peerProject.ID, Title: "Peer review", Goal: "Review a separate project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerPlan, _, err := st.CreateProjectSchedule(ctx, other.ID, ProjectSchedule{
+		ProjectID: peerProject.ID, TaskID: peerTask.ID, MaxTurns: 1, IntervalSeconds: 300, Enabled: true,
+	}, "peer-plan", "digest", resumedAt.Add(-5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerSlot, err := st.QueueDueProjectSchedule(ctx, resumedAt)
+	if err != nil || peerSlot.ScheduleID != peerPlan.ID {
+		t.Fatalf("paused account affected peer due work: %+v, %v", peerSlot, err)
+	}
+	peerJob, err := st.NextProjectScheduleDispatch(ctx, resumedAt)
+	if err != nil || peerJob.UserID != other.ID || peerJob.Occurrence.ID != peerSlot.ID || peerJob.DispatchPaused {
+		t.Fatalf("paused account affected peer dispatch: %+v, %v", peerJob, err)
+	}
+	peerSlot.State = "canceled"
+	if err := st.ResolveProjectScheduleOccurrence(ctx, peerSlot, false, resumedAt); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	if _, err := st.UpdateProjectSchedule(ctx, other.ID, peerProject.ID, peerPlan.ID, ProjectScheduleUpdate{ExpectedRevision: peerPlan.Revision, Enabled: &disabled}, resumedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, owner.ID, 4, false); err != nil {
+		t.Fatal(err)
+	}
 	type queueResult struct {
 		item ProjectScheduleOccurrence
 		err  error

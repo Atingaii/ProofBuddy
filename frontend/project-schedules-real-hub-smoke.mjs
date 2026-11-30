@@ -930,6 +930,34 @@ async function main() {
       `[pass][REAL HUB+SQLITE] 3. Browser UI create (201), enable/pause/enable, & real 409 edit conflict recovery (${schedId} -> rev 6) verified`,
     );
 
+    const policyPath = '/api/assistant/dispatch-policy';
+    await page.goto(`${baseURL}/workspace`, { waitUntil: 'domcontentloaded' });
+    const policyControl = page.getByTestId('assistant-dispatch-policy-control');
+    const policyToggle = policyControl.getByTestId('assistant-dispatch-policy-toggle-btn');
+    await waitUntil(async () => (await policyControl.getAttribute('data-policy-revision')) === '1');
+    await policyToggle.click();
+    await waitUntil(async () => (await policyControl.getAttribute('data-policy-paused')) === 'true');
+    assert.equal(await policyControl.getAttribute('data-policy-revision'), '2');
+    const otherPolicy = await apiJson(hub.hubURL, otherAuth.cookie, policyPath);
+    assert.deepEqual(otherPolicy.json?.policy, { paused: false, revision: 1 });
+    await page.goto(`${baseURL}/work/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('work-schedules-dispatch-paused-notice').waitFor({ state: 'visible' });
+    const runNowButton = page.getByTestId(`work-schedule-run-now-${schedId}`);
+    const dispatchError = page.getByTestId(`work-schedule-error-${schedId}`);
+    await withExpectedHttpStatuses([409], async () => {
+      await runNowButton.click();
+      await dispatchError.waitFor({ state: 'visible' });
+    });
+    assert.equal(await dispatchError.getAttribute('data-error-code'), 'PROJECT_DISPATCH_PAUSED');
+    await page.goto(`${baseURL}/workspace`, { waitUntil: 'domcontentloaded' });
+    await waitUntil(async () => (await policyControl.getAttribute('data-policy-paused')) === 'true');
+    await policyToggle.click();
+    await waitUntil(async () => (await policyControl.getAttribute('data-policy-paused')) === 'false');
+    assert.equal(await policyControl.getAttribute('data-policy-revision'), '3');
+    await page.goto(`${baseURL}/work/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+    await waitUntil(() => runNowButton.isEnabled());
+    console.log('[pass][REAL HUB+SQLITE] 3b. Assistant paused and resumed the account policy, server rejected fresh run-now while paused and another account was unaffected');
+
     // 4. Manual Run-Now (real 202 + simulated dropped 503 -> UI Retry -> real 200 idempotent replay)
     //    -> Real Hub scheduler dispatches through fixture Bridge -> accepted with originalRunId & #1
     //    -> Click run link in browser -> opens /orchestrate/runs/:originalRunId

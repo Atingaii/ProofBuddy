@@ -190,6 +190,8 @@ func writeProjectScheduleError(w http.ResponseWriter, err error) {
 		serverutil.WriteError(w, http.StatusConflict, "PROJECT_SCHEDULE_REVISION_CHANGED", err.Error())
 	case errors.Is(err, store.ErrProjectScheduleDisabled):
 		serverutil.WriteError(w, http.StatusConflict, "PROJECT_SCHEDULE_PAUSED", err.Error())
+	case errors.Is(err, store.ErrProjectDispatchPaused):
+		serverutil.WriteError(w, http.StatusConflict, "PROJECT_DISPATCH_PAUSED", err.Error())
 	case errors.Is(err, store.ErrProjectScheduleClosed):
 		serverutil.WriteError(w, http.StatusConflict, "PROJECT_SCHEDULE_OCCURRENCE_CLOSED", err.Error())
 	default:
@@ -294,6 +296,10 @@ func (s *Server) deliverProjectScheduleOccurrence(ctx context.Context, job store
 	}
 	if receipt != nil {
 		return acceptedProjectScheduleOccurrence(item, *receipt), false, nil
+	}
+	if job.DispatchPaused {
+		// The receipt was removed after selecting a recovery-only occurrence.
+		return item, false, store.ErrNotFound
 	}
 	if job.Archived {
 		item.State, item.NextAttemptAt, item.Reason = "blocked", 0, "PROJECT_ARCHIVED"

@@ -39,6 +39,8 @@
 | 项目计划的授权与原运行 | `TestProjectScheduleAuthorizationAndDispatchRecovery` 和 `TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot` | 验证异账号隔离、创建和立即运行去重、原生槽位续接、空运行轮数上限、已接受回执恢复、暂停与旧需求阻塞。SQLite 故障注入确认写批次失败会回滚计划时钟 |
 | 项目计划桌面与嵌入包 | `USE_EMBEDDED_STATIC=1 npm run test:project-schedules-real-hub`。编译后的 Hub 直接提供生产静态资源，使用隔离 SQLite 和受控反向 WebSocket Bridge | 全部 7 项通过，涵盖跨账号隔离、创建和立即运行重放、编辑冲突恢复、真实调度派发、延后批次取消、归档只读，以及显式采用需求 v2 后在原 `runId` 追加指令 |
 | 项目计划到点派发与原生续接 | 隔离 ARM64 Hub、SQLite、实际 Bridge 和真实 Antigravity 1.5.20。Codex 与 Claude 使用协议夹具。首轮验收临时 Git 提交后显式授权需求 v2，等计划到期，再暂停计划 | 两轮编排均完成。按到期时间生成的批次指向原 `runId`，两轮 SQLite 审查回执记录同一 Antigravity 原生会话 ID。审查收到当前需求和完整的已批准知识快照，新版正文生效，旧版正文与草案未派发 |
+| 交付知识候选与原生读取 | 隔离 ARM64 Hub、SQLite、实际 Bridge 和真实 Antigravity 1.5.20。Codex 和 Claude 使用协议夹具。通过认证 API 验收临时 Git 交付、查看候选并批准，随后由定时批次续接任务 | 通过。待审批候选未进入搜索，原批准请求重放返回同一条目和决定。新任务在原运行与原生审查会话中收到刚批准的正文；需求推进后，该条引用旧版的知识随原生输入标为 `sourceStale: true`。停用后搜索移除条目，已冻结的任务快照及哈希仍可读 |
+| 交付知识候选的嵌入包与旧 Hub | 以阶段前端构建生成嵌入包，使用隔离 ARM64 Hub、已验收交付的 SQLite 夹具和 Chromium，覆盖 1440×900 与 1024×768；将同一嵌入包装入 `ffeeb0d` 旧 Hub 对照 | 通过。批准与拒绝提交到真实 API，重复批准返回原条目，刷新后仍显示原条目，归档候选只读。旧 Hub 显示候选不可用，现有计划面板可打开 |
 
 两条命令测试使用隔离数据库、目录、临时凭据和运行进程。均已结束。日志和
 原生事件明细只保留在测试机，不入 Git。没有更改线上 Hub 或已有 Bridge。
@@ -82,6 +84,10 @@ GPT‑Terra 复核了定时调度后端，触发旧空运行的授权轮数上�
 独立复核了桌面操作，修复迟到的待执行响应覆盖已接受状态，以及后台刷新需求后未重置授权选择。
 浏览器覆盖 1440×900 和 1024×768。最终构建保留了 318 个已跟踪静态文件，80 个新增资源
 均由当前清单引用。浏览器使用受控 Bridge，定时入口的真实 Antigravity 续接由独立实机测试覆盖。
+
+知识候选接入后的阶段嵌入包通过了 Project Work、项目计划、工作执行与 Assistant、待办四项浏览器回归。知识候选专项通过 9 项浏览器场景，涵盖原交付跳转、草稿保留、错误重试和刷新重放、分页、快速切换项目及旧 Hub 降级。前端逻辑、统计与受影响 TypeScript 文件的严格检查也通过。
+
+知识候选与工作区派发策略合并后，两套专项浏览器测试在同一嵌入静态包上通过。以 `USE_EMBEDDED_STATIC=1` 运行 `test:work-execution-assistant-real-hub` 和 `test:project-schedules-real-hub`。浏览器从验收交付批准提案，真实 SQLite 仅写入一个知识版本，重放与刷新都读回原条目。Assistant 暂停后，新 `run-now` 返回 `PROJECT_DISPATCH_PAUSED`，另一账号的策略不变。恢复后任务按原计划派发。两套使用隔离的编译 Go Hub 和受控反向 WebSocket Bridge。
 
 本轮对照了 T3 Code 的本机提供方与跨端线程、Multica 的机器与任务分层、Orca 的会话恢复，
 以及 Eta 将需求、复核与续接放在项目上下文中的工作流。ProofBuddy 已验证从全局待办回到原运行，以及

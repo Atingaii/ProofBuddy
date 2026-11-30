@@ -55,10 +55,19 @@ func TestProjectKnowledgeApprovalHistoryAndMCPScope(t *testing.T) {
 	authedJSON(t, s, uid, http.MethodPost, versions, input, http.StatusConflict)
 	authedJSON(t, s, uid, http.MethodPost, approve, map[string]any{"version": 1}, http.StatusConflict)
 	matched := results()[0].(map[string]any)["revision"].(map[string]any)
-	if matched["version"] != float64(1) || matched["body"] != "证明工具链 v1" || matched["sourceRequirementId"] != requirement.ID {
+	if matched["version"] != float64(1) || matched["body"] != "证明工具链 v1" || matched["sourceRequirementId"] != requirement.ID || matched["sourceStale"] != nil {
 		t.Fatalf("search did not retain the previously approved material: %#v", matched)
 	}
 	authedJSON(t, s, uid, http.MethodPost, approve, map[string]any{"version": 2}, http.StatusOK)
+	if _, err := st.ReviseRequirement(ctx, uid, project.ID, 1, store.RequirementRevision{
+		RequirementID: requirement.ID, Specification: "Updated source", Reason: "Supersede source version", AffectedTaskIDs: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	webRevision := results()[0].(map[string]any)["revision"].(map[string]any)
+	if webRevision["sourceStale"] != true || webRevision["sourceVersion"] != float64(1) {
+		t.Fatalf("web search did not mark the older approved source as historical: %#v", webRevision)
+	}
 	args, _ := json.Marshal(map[string]string{"projectId": project.ID, "query": keyword})
 	getJSON(t, s, other.ID, search, http.StatusNotFound)
 	if _, err := s.callAutomationTool(ctx, other.ID, "search_project_knowledge", args); !errors.Is(err, store.ErrNotFound) {
@@ -69,7 +78,7 @@ func TestProjectKnowledgeApprovalHistoryAndMCPScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := data.(map[string]any)["entries"].([]store.ProjectKnowledge)
-	if len(entries) != 1 || entries[0].Revision.Body != results()[0].(map[string]any)["revision"].(map[string]any)["body"] {
+	if len(entries) != 1 || entries[0].Revision.Body != webRevision["body"] || !entries[0].Revision.SourceStale {
 		t.Fatalf("MCP and web knowledge search disagreed: %+v", entries)
 	}
 	authedJSON(t, s, uid, http.MethodPost, versions, map[string]any{"title": "Retire conventions", "expectedVersion": 2, "withdrawn": true}, http.StatusCreated)
@@ -80,7 +89,7 @@ func TestProjectKnowledgeApprovalHistoryAndMCPScope(t *testing.T) {
 	authedJSON(t, s, uid, http.MethodPost, "/api/projects/"+project.ID+"/archive", nil, http.StatusOK)
 	authedJSON(t, s, uid, http.MethodPost, path, map[string]any{"title": "New draft", "body": "Read-only archive"}, http.StatusConflict)
 	history := getJSON(t, s, uid, versions+"?beforeVersion=3", http.StatusOK)["versions"].([]any)
-	if len(history) != 2 || history[1].(map[string]any)["body"] != "证明工具链 v1" {
+	if len(history) != 2 || history[1].(map[string]any)["body"] != "证明工具链 v1" || history[1].(map[string]any)["sourceStale"] != true {
 		t.Fatalf("withdrawal lost immutable revision history: %#v", history)
 	}
 }

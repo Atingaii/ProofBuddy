@@ -41,6 +41,12 @@ restrict the older service to legacy sessions and enrollment. The legacy code
 can open the new schema but has no reader for the newer native bindings and graph
 inputs. See the [tested rollback boundary](reviews/proofbuddy-expansion-baseline.md#证据边界).
 
+When retaining the upgraded database and returning to a Hub that predates
+workspace dispatch policies, use the newer Hub to disable the enabled project
+plans of paused accounts and confirm those settings before starting the older
+binary. Record the previous plan settings for a later upgrade. The older
+scheduler uses per-plan enablement. [Tested dispatch policy rollback](features/project-dispatch-supervision.md)
+
 ## Prerequisites
 
 | Component | Requirement |

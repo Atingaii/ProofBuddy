@@ -26,7 +26,9 @@ Project, requirement revision, same-run tasks and delivery acceptance are
 described in [Project work](project-work.md).
 
 Owned knowledge and native task context are described in [project knowledge](project-knowledge.md).
+User-reviewed knowledge from accepted deliveries is described in [delivery knowledge candidates](delivery-knowledge-candidates.md).
 Persistent chat and user-adopted routing are described in [default Assistant](default-assistant.md).
+Account-wide pause and resume for project schedules are covered by [project dispatch supervision](project-dispatch-supervision.md).
 Live interactions and delivery reviews are covered by [Action Inbox](action-inbox.md).
 OpenCode machine settings are covered by [runtime asset sync](runtime-asset-sync.md).
 
