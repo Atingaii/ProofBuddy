@@ -1528,6 +1528,7 @@ function createFixtureBackend() {
           }),
         );
       }
+      return deletedSid;
     },
   };
 }
@@ -1619,6 +1620,7 @@ async function main() {
   const pageErrors = [];
   const unexpectedConsoleErrors = [];
   let expectedStatuses = new Set();
+  let expectedDeletedSessionURL = '';
 
   const withExpectedHttpStatuses = async (statuses, fn) => {
     const prev = expectedStatuses;
@@ -1642,6 +1644,10 @@ async function main() {
       if (msg.type() !== 'error') return;
       const text = msg.text();
       const match = text.match(/Failed to load resource: the server responded with a status of (\d{3})\b/);
+      if (match?.[1] === '404' && expectedDeletedSessionURL && expectedDeletedSessionURL === msg.location().url) {
+        expectedDeletedSessionURL = '';
+        return;
+      }
       if (match && expectedStatuses.has(Number(match[1]))) return;
       unexpectedConsoleErrors.push(text);
     });
@@ -2438,7 +2444,9 @@ async function main() {
     assert.ok(newlyAppliedText.includes('run_deliver_1') && newlyAppliedText.includes('#4'), `applied route did not keep original runId: ${newlyAppliedText}`);
 
     // SESSION_DELETED WS error cleanly returns to unbound setup with notice
-    fixture.triggerSessionDeleted();
+    const deletedSid = fixture.triggerSessionDeleted();
+    // Chat recovery can verify this remembered SID once before forgetting it.
+    expectedDeletedSessionURL = `${server.url}/api/sessions/${encodeURIComponent(deletedSid)}`;
     await page.getByTestId('assistant-setup-card').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-deleted-notice').waitFor({ state: 'visible' });
     console.log('[pass][FIXTURE] 3. Default Assistant /workspace & Approved Structured Routes (unbound, gating, 409, draft preservation+retry, live WS+approval, Open in Chat R8, routes, conflicts, SESSION_DELETED)');
