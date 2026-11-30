@@ -20,23 +20,23 @@ import{Z as ct,ah as st,b9 as ut,aY as i,ay as g,l as lt}from"./index-ZPmEO9oB.j
     margin-right: `).concat(c,"px ").concat(r,`;
     `),n==="padding"&&"padding-right: ".concat(c,"px ").concat(r,";")].filter(Boolean).join(""),`
   }
-  
+
   .`).concat(H,` {
     right: `).concat(c,"px ").concat(r,`;
   }
-  
+
   .`).concat(X,` {
     margin-right: `).concat(c,"px ").concat(r,`;
   }
-  
+
   .`).concat(H," .").concat(H,` {
     right: 0 `).concat(r,`;
   }
-  
+
   .`).concat(X," .").concat(X,` {
     margin-right: 0 `).concat(r,`;
   }
-  
+
   body[`).concat(j,`] {
     `).concat(Zt,": ").concat(c,`px;
   }
