@@ -92,8 +92,8 @@ Partition the recent session and run lists in the frontend:
   prompt ID before the Hub buffers it or sends it to the browser. When both
   identifiers are present they must agree. Completion, failure and
   cancellation release the active buffer, and reconnects replay only active
-  output. The Hub discards the Bridge's remaining buffers when it settles
-  interrupted work after the reconnect grace period.
+  output. When the Hub settles interrupted work after the reconnect grace
+  period, it closes persisted chat runs before discarding the Bridge's buffers.
 - Streaming buffers retain contiguous UTF-8. When slots fill, live updates and
   final Bridge content still work. If a slot becomes available and only later
   deltas can be retained, the fallback transcript includes a clipping notice.

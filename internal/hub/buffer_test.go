@@ -108,6 +108,50 @@ func TestAssistantBufferReopensSlotForStreamingOnlyCompletion(t *testing.T) {
 	}
 }
 
+func TestAssistantBufferDrainsAfterInterruptedRunIsClosed(t *testing.T) {
+	s, st := newAuthTestServer(t)
+	session, run := newAssistantBufferRun(t, st, "buffer-interrupted")
+	update := protocol.SessionUpdatePayload{RunID: run.ID, Delta: "partial reply"}
+	s.startAssistantBuffer(session.AgentID, session.ID, run)
+	s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, update)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.settleOfflineBridge(ctx, session.AgentID, "bridge interrupted"); err == nil {
+		t.Fatal("settlement succeeded with a canceled database context")
+	}
+	if got := s.currentAssistantBuffer(session.ID, run.ID); got != update.Delta {
+		t.Fatalf("settlement discarded a still-active run's buffer: %q", got)
+	}
+	if err := s.settleOfflineBridge(t.Context(), session.AgentID, "bridge interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := st.RunByID(t.Context(), run.ID); err != nil || closed.Status != store.RunFailed {
+		t.Fatalf("interrupted run status = %q (%v)", closed.Status, err)
+	}
+	if s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, update) || len(s.buffers) != 0 || s.bufferBytes != 0 {
+		t.Fatal("a late update kept the closed run's buffer alive")
+	}
+}
+
+func TestAssistantBufferEvictsClosedTurnOnToolUpdate(t *testing.T) {
+	s, st := newAuthTestServer(t)
+	session, closed := newAssistantBufferRun(t, st, "buffer-tool-update")
+	s.startAssistantBuffer(session.AgentID, session.ID, closed)
+	s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: closed.ID, Delta: "old reply"})
+	if ended, err := st.FailActiveChatRun(t.Context(), session.ID, closed.ID, store.RunFailed, "bridge interrupted", ""); err != nil || !ended {
+		t.Fatalf("close old run = %t (%v)", ended, err)
+	}
+	active, err := st.CreateRun(t.Context(), session.ID, "next-prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := protocol.SessionUpdatePayload{RunID: active.ID, Tool: &protocol.ToolEvent{ID: "tool-1"}}
+	if !s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, update) || len(s.buffers) != 0 || s.bufferBytes != 0 {
+		t.Fatal("an active turn's tool update should release the obsolete slot without allocating a new one")
+	}
+}
+
 func newAssistantBufferRun(t *testing.T, st *store.Store, key string) (store.Session, store.Run) {
 	t.Helper()
 	ctx := context.Background()

@@ -301,7 +301,6 @@ func (s *Server) settleOfflineBridge(ctx context.Context, agentID, reason string
 // settleBridgeInterruptedWork runs with bridgeRecoveryMu held and before the
 // new connection can receive work. Never replay a claimed or running attempt.
 func (s *Server) settleBridgeInterruptedWork(ctx context.Context, agentID, reason string) error {
-	s.clearAssistantBuffersForAgent(agentID)
 	if _, err := s.store.RecoverTaskGraphsForAgent(ctx, agentID, reason); err != nil {
 		return err
 	}
@@ -311,6 +310,9 @@ func (s *Server) settleBridgeInterruptedWork(ctx context.Context, agentID, reaso
 	if _, err := s.store.MarkActiveRunsForAgentFailed(ctx, agentID, reason); err != nil {
 		return err
 	}
+	// Close chat runs in storage before draining their buffers so a late
+	// update cannot find an active run and recreate a drained buffer.
+	s.clearAssistantBuffersForAgent(agentID)
 	if err := s.store.SettleCancelingOrchestrationRunsForAgent(ctx, agentID, reason); err != nil {
 		return err
 	}

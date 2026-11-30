@@ -58,13 +58,10 @@ func (s *Server) acceptAssistantUpdate(ctx context.Context, agentID, sid string,
 		if err != nil || !matchesChatTurn(payload, active.ID, active.PromptID) {
 			return false
 		}
-		if part == "" {
-			return true
-		}
 		if buffer != nil {
 			s.dropAssistantBuffer(sid, buffer)
 		}
-		if len(s.buffers) >= maxAssistantBufferedSessions {
+		if part == "" || len(s.buffers) >= maxAssistantBufferedSessions {
 			return true
 		}
 		buffer = &assistantBuffer{agentID: agentID, runID: active.ID, promptID: active.PromptID, lateStart: payload.Delta != ""}
