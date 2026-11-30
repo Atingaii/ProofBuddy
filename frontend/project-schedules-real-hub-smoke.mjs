@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
+import { isolatedHubEnv } from './scripts/isolated-hub-env.mjs';
 
 // LIVE REAL-HUB + SQLITE E2E SMOKE SUITE FOR PB-11 PROJECT SCHEDULING:
 // - REAL: Freshly compiled Go Hub binary from the local Go source tree (compiled into /tmp)
@@ -25,8 +26,7 @@ import { chromium } from 'playwright';
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SHARED_GO_TREE = process.env.PROJECT_WORK_HUB_SOURCE_DIR || path.resolve(__dirname, '..');
-const USE_EMBEDDED_STATIC =
-  process.env.USE_EMBEDDED_STATIC === '1' || process.env.USE_EMBEDDED_STATIC === 'true';
+const USE_EMBEDDED_STATIC = !['0', 'false'].includes(process.env.USE_EMBEDDED_STATIC);
 const DEFAULT_CHROMIUM_PATH =
   '/var/lib/t3code/.t3/tools/chrome-headless-shell/linux-arm64/158.0.8127.88/chrome-headless-shell';
 
@@ -102,27 +102,6 @@ async function stopChild(child) {
   });
 }
 
-function isolatedHubEnv(configDir) {
-  const env = { ...process.env };
-  for (const key of [
-    'CODEX_BRIDGE_ENV_FILE',
-    'CODEX_BRIDGE_CONFIG_DIR',
-    'APP_ENV',
-    'APP_HOST',
-    'APP_PORT',
-    'HUB_DB_PATH',
-    'HUB_COOKIE_SECURE',
-    'JWT_SECRET',
-    'HUB_USERNAME',
-    'HUB_PASSWORD',
-    'REGISTRATION_ENABLED',
-  ]) {
-    delete env[key];
-  }
-  env.CODEX_BRIDGE_CONFIG_DIR = configDir;
-  env.APP_ENV = 'smoke';
-  return env;
-}
 
 async function buildTempHubBinary(binPath) {
   const goBin = resolveGoBin();
@@ -938,6 +917,16 @@ async function main() {
     await policyToggle.click();
     await waitUntil(async () => (await policyControl.getAttribute('data-policy-paused')) === 'true');
     assert.equal(await policyControl.getAttribute('data-policy-revision'), '2');
+    const policyConflict = await apiJson(hub.hubURL, ownerAuth.cookie, policyPath, {
+      method: 'PATCH', body: { paused: false, expectedRevision: 1 },
+    });
+    assert.equal(policyConflict.status, 409);
+    assert.equal(policyConflict.json?.code, 'PROJECT_DISPATCH_POLICY_CHANGED');
+    const policyReplay = await apiJson(hub.hubURL, ownerAuth.cookie, policyPath, {
+      method: 'PATCH', body: { paused: true, expectedRevision: 2 },
+    });
+    assert.equal(policyReplay.status, 200);
+    assert.deepEqual(policyReplay.json?.policy, { paused: true, revision: 2 });
     const otherPolicy = await apiJson(hub.hubURL, otherAuth.cookie, policyPath);
     assert.deepEqual(otherPolicy.json?.policy, { paused: false, revision: 1 });
     await page.goto(`${baseURL}/work/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
@@ -954,7 +943,14 @@ async function main() {
     await policyToggle.click();
     await waitUntil(async () => (await policyControl.getAttribute('data-policy-paused')) === 'false');
     assert.equal(await policyControl.getAttribute('data-policy-revision'), '3');
+    const resumedPolicyFetch = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === policyPath && res.request().method() === 'GET',
+    );
     await page.goto(`${baseURL}/work/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+    const resumedPolicyResponse = await resumedPolicyFetch;
+    assert.equal(resumedPolicyResponse.status(), 200);
+    assert.deepEqual((await resumedPolicyResponse.json()).policy, { paused: false, revision: 3 });
+    await page.getByTestId('work-schedules-dispatch-paused-notice').waitFor({ state: 'hidden' });
     await waitUntil(() => runNowButton.isEnabled());
     console.log('[pass][REAL HUB+SQLITE] 3b. Assistant paused and resumed the account policy, server rejected fresh run-now while paused and another account was unaffected');
 
@@ -1196,6 +1192,21 @@ async function main() {
       );
     }, 'real Hub scheduler did not block drifted occurrence and auto-pause schedule', 20000);
 
+    const inboxWithIssue = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/inbox');
+    assert.equal(inboxWithIssue.status, 200);
+    assert.equal(inboxWithIssue.json.scheduleIssuesUnavailable, false);
+    const issue = inboxWithIssue.json.scheduleIssues.find((item) => item.occurrenceId === blockedOccId);
+    assert.ok(issue, 'real scheduler block was missing from the owner inbox');
+    assert.equal(issue.projectId, projectId);
+    assert.equal(issue.taskId, task1.id);
+    assert.equal(issue.scheduleId, schedId);
+    assert.equal(issue.requirementVersion, 1);
+    assert.equal(issue.state, 'blocked');
+    assert.equal(issue.reason, 'PROJECT_TASK_REVISION_CHANGED');
+    const otherInbox = await apiJson(hub.hubURL, otherAuth.cookie, '/api/inbox');
+    assert.equal(otherInbox.status, 200);
+    assert.deepEqual(otherInbox.json.scheduleIssues, []);
+
     // Reload browser UI -> verify drift banner, auto-paused status (rev 7), and blocked occurrence reason!
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByTestId(`work-schedule-drift-${schedId}`).waitFor({ state: 'visible' });
@@ -1231,6 +1242,9 @@ async function main() {
     );
     assert.equal(await page.getByTestId(`work-schedule-drift-${schedId}`).count(), 0);
     assert.ok((await page.getByTestId(`work-schedule-auth-version-${schedId}`).innerText()).includes('v2'));
+    const inboxAfterAdoption = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/inbox');
+    assert.equal(inboxAfterAdoption.status, 200);
+    assert.equal(inboxAfterAdoption.json.scheduleIssues.some((item) => item.scheduleId === schedId), false);
 
     // Trigger Run Now via UI -> next occurrence accepted on SAME originalRunId with promptSeq #3!
     const v2RunNowPromise = page.waitForResponse(
@@ -1308,6 +1322,47 @@ async function main() {
       '[pass][REAL HUB+SQLITE] 7. Archived project read-only schedules & readable accepted run links verified',
     );
 
+    // Use a fresh project to observe the real scheduler through several paused ticks.
+    const ownerRequest = (pathname, options) => apiJson(hub.hubURL, ownerAuth.cookie, pathname, options);
+    const pausedPolicy = await ownerRequest(policyPath, {
+      method: 'PATCH', body: { paused: true, expectedRevision: 3 },
+    });
+    assert.equal(pausedPolicy.status, 200);
+    const catchUpProject = await ownerRequest('/api/projects', {
+      method: 'POST', body: { name: 'Workspace pause clock fixture', agentId: bridge.agentId, cwd: repoA },
+    });
+    assert.equal(catchUpProject.status, 201);
+    const catchUpPath = `/api/projects/${catchUpProject.json.project.id}`;
+    const catchUpTask = await ownerRequest(`${catchUpPath}/tasks`, {
+      method: 'POST', body: { title: 'Check coalesced slot', goal: 'Run one bounded fixture turn' },
+    });
+    assert.equal(catchUpTask.status, 201);
+    const catchUpPlan = await ownerRequest(`${catchUpPath}/schedules`, {
+      method: 'POST', body: { taskId: catchUpTask.json.task.id, requirementVersion: 0, maxTurns: 1,
+        intervalSeconds: 3, enabled: true, requestId: 'pscr_workspace_pause_clock' },
+    });
+    assert.equal(catchUpPlan.status, 201);
+    const { id: catchUpId, nextAt: firstDue } = catchUpPlan.json.schedule;
+    const catchUpPlanPath = `${catchUpPath}/schedules/${catchUpId}`;
+    await waitUntil(() => Date.now() >= (firstDue + 4) * 1000, 'did not reach the second due slot', 12000);
+    const pausedOccurrences = await ownerRequest(`${catchUpPlanPath}/occurrences`);
+    assert.equal(pausedOccurrences.status, 200);
+    assert.deepEqual(pausedOccurrences.json.occurrences, []);
+    const pausedPlanList = await ownerRequest(`${catchUpPath}/schedules`);
+    assert.equal(pausedPlanList.json.schedules[0].nextAt, firstDue);
+    const resumed = await ownerRequest(policyPath, { method: 'PATCH', body: { paused: false, expectedRevision: 4 } });
+    assert.equal(resumed.status, 200);
+    const occurrences = await waitUntil(async () => {
+      const response = await ownerRequest(`${catchUpPlanPath}/occurrences`);
+      return response.status === 200 && response.json.occurrences.length ? response.json.occurrences : null;
+    }, 'the real scheduler did not register the resumed due slot');
+    assert.ok(occurrences.every((item) => item.scheduledAt >= firstDue + 3), 'a previously missed older slot was queued');
+    const stoppedCatchUpPlan = await ownerRequest(catchUpPlanPath, {
+      method: 'PATCH', body: { enabled: false, expectedRevision: 1 },
+    });
+    assert.equal(stoppedCatchUpPlan.status, 200);
+    console.log('[pass][REAL HUB+SQLITE] 8. Paused scheduler kept the clock and registered no occurrences over two due slots, then resumed at the coalesced slot');
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${JSON.stringify(pageErrors)}`);
     assert.deepEqual(
       unexpectedConsoleErrors,
@@ -1318,11 +1373,11 @@ async function main() {
       `[PASS] PB-11 Project Scheduling real-Hub + SQLite smoke suite passed (${USE_EMBEDDED_STATIC ? 'USE_EMBEDDED_STATIC=1' : 'temp Vite + proxy'}).`,
     );
   } finally {
-    if (browser) await browser.close();
-    if (bridge) await bridge.close();
-    if (proxy) await proxy.stop();
-    if (hub) await hub.stop();
-    await rm(tempDir, { recursive: true, force: true });
+    if (browser) await browser.close().catch(() => {});
+    if (bridge) await bridge.close().catch(() => {});
+    if (proxy) await proxy.stop().catch(() => {});
+    if (hub) await hub.stop().catch(() => {});
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 

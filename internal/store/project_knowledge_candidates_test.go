@@ -34,15 +34,22 @@ func TestProjectKnowledgeCandidateDecisionsAndSnapshots(t *testing.T) {
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO project_task_runs (task_id, run_id, requirement_version) VALUES (?, ?, 1)`, task.ID, runID); err != nil {
 		t.Fatal(err)
 	}
-	for i, id := range []string{"accepted", "concurrent", "stale"} {
+	for i, delivery := range []struct {
+		id         string
+		acceptedAt int64
+	}{{"accepted", 40}, {"concurrent", 20}, {"stale", 20}} {
 		if _, err := st.db.ExecContext(ctx, `INSERT INTO project_task_deliveries
 			(id, task_id, run_id, prompt_seq, requirement_version, evidence_seq, git_head, source_digest, commands_json, created_at, accepted_at)
-			VALUES (?, ?, ?, ?, 1, ?, ?, ?, '[]', 10, 20)`, id, task.ID, runID, i+1, i+5, strings.Repeat("a", 40), "source"); err != nil {
+			VALUES (?, ?, ?, ?, 1, ?, ?, ?, '[]', 10, ?)`, delivery.id, task.ID, runID, i+1, i+5, strings.Repeat("a", 40), "source", delivery.acceptedAt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	items, err := st.ListProjectKnowledgeCandidates(ctx, owner.ID, project.ID, "concurrent")
-	if err != nil || len(items) != 1 || items[0].DeliveryID != "accepted" || items[0].State != "pending" {
+	items, err := st.ListProjectKnowledgeCandidates(ctx, owner.ID, project.ID, "")
+	if err != nil || len(items) != 3 || items[0].DeliveryID != "accepted" || items[0].State != "pending" {
+		t.Fatalf("last accepted delivery must lead search even if it was submitted first: %#v, %v", items, err)
+	}
+	items, err = st.ListProjectKnowledgeCandidates(ctx, owner.ID, project.ID, "stale")
+	if err != nil || len(items) != 1 || items[0].DeliveryID != "concurrent" || items[0].State != "pending" {
 		t.Fatalf("candidate page = %#v, %v", items, err)
 	}
 	otherProject, err := st.CreateProject(ctx, owner.ID, Project{Name: "Different project", AgentID: agent.ID, CWD: "/test/project"})

@@ -90,6 +90,8 @@ func (s *Store) migrateProjectSchedules(ctx context.Context) error {
 			WHERE scheduled_at IS NOT NULL AND state IN ('pending','deferred')`,
 		`CREATE INDEX IF NOT EXISTS idx_project_schedule_next_attempt ON project_schedule_occurrences(next_attempt_at, id)
 			WHERE state IN ('pending','deferred')`,
+		`CREATE INDEX IF NOT EXISTS idx_project_schedule_inbox_offline ON project_schedule_occurrences(schedule_id, schedule_revision)
+			WHERE state = 'deferred' AND reason = 'AGENT_OFFLINE'`,
 		`CREATE TABLE IF NOT EXISTS project_dispatch_policies (
 			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 			paused INTEGER NOT NULL CHECK (paused IN (0, 1)), revision INTEGER NOT NULL CHECK (revision >= 1)
@@ -98,6 +100,9 @@ func (s *Store) migrateProjectSchedules(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate project schedules: %w", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE project_schedules ADD COLUMN auto_paused_occurrence_id TEXT`); err != nil && !isDuplicateColumn(err) {
+		return fmt.Errorf("migrate project schedule pause provenance: %w", err)
 	}
 	return tx.Commit()
 }
@@ -194,6 +199,7 @@ func authorizeProjectSchedule(ctx context.Context, tx *sql.Tx, scope ProjectTask
 
 // QueueDueProjectSchedule persists the latest due slot and advances its clock
 // atomically. A pending slot keeps its original identity for prompt recovery.
+// Reconcile a slot from an earlier revision before advancing the new schedule.
 func (s *Store) QueueDueProjectSchedule(ctx context.Context, now time.Time) (ProjectScheduleOccurrence, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -204,6 +210,9 @@ func (s *Store) QueueDueProjectSchedule(ctx context.Context, now time.Time) (Pro
 		WHERE enabled = 1 AND next_at <= ? AND EXISTS (
 			SELECT 1 FROM projects p LEFT JOIN project_dispatch_policies policy ON policy.user_id = p.user_id
 			WHERE p.id = project_schedules.project_id AND p.archived_at = 0 AND COALESCE(policy.paused, 0) = 0)
+		AND NOT EXISTS (SELECT 1 FROM project_schedule_occurrences pending
+			WHERE pending.schedule_id = project_schedules.id AND pending.scheduled_at IS NOT NULL
+			AND pending.state IN ('pending','deferred') AND pending.schedule_revision != project_schedules.revision)
 		ORDER BY next_at, id LIMIT 1`, now.Unix()))
 	if err != nil {
 		return ProjectScheduleOccurrence{}, err
@@ -317,7 +326,7 @@ func (s *Store) UpdateProjectSchedule(ctx context.Context, uid, projectID, sched
 		next.NextAt = now.Unix() + next.IntervalSeconds
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE project_schedules
-		SET requirement_version = ?, prompt = ?, max_turns = ?, interval_seconds = ?, revision = ?, enabled = ?, next_at = ?
+		SET requirement_version = ?, prompt = ?, max_turns = ?, interval_seconds = ?, revision = ?, enabled = ?, next_at = ?, auto_paused_occurrence_id = NULL
 		WHERE id = ?`, next.RequirementVersion, next.Prompt, next.MaxTurns, next.IntervalSeconds, next.Revision, next.Enabled, next.NextAt, scheduleID)
 	if err != nil {
 		return ProjectSchedule{}, err
@@ -460,13 +469,20 @@ func (s *Store) ResolveProjectScheduleOccurrence(ctx context.Context, item Proje
 		return ErrProjectScheduleClosed
 	}
 	if pause {
-		_, err := tx.ExecContext(ctx, `UPDATE project_schedules SET enabled = 0, revision = revision + 1, next_at = 0
-			WHERE id = ? AND revision = ? AND enabled = 1`, item.ScheduleID, item.ScheduleRevision)
+		res, err := tx.ExecContext(ctx, `UPDATE project_schedules
+			SET enabled = 0, revision = revision + 1, next_at = 0, auto_paused_occurrence_id = ?
+			WHERE id = ? AND revision = ? AND enabled = 1`, item.ID, item.ScheduleID, item.ScheduleRevision)
 		if err != nil {
 			return err
 		}
-		if err := expediteProjectScheduleOccurrences(ctx, tx, item.ScheduleID, now); err != nil {
+		changed, err := res.RowsAffected()
+		if err != nil {
 			return err
+		}
+		if changed == 1 {
+			if err := expediteProjectScheduleOccurrences(ctx, tx, item.ScheduleID, now); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

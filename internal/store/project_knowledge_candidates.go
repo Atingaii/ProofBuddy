@@ -57,9 +57,9 @@ func (s *Store) ListProjectKnowledgeCandidates(ctx context.Context, uid, project
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, projectKnowledgeCandidateSelect+`
-		AND (? = '' OR d.rowid < (SELECT p.rowid FROM project_task_deliveries p
+		AND (? = '' OR (d.accepted_at, d.id) < (SELECT p.accepted_at, p.id FROM project_task_deliveries p
 			JOIN project_tasks pt ON pt.id = p.task_id WHERE pt.project_id = ? AND p.id = ? AND p.accepted_at > 0))
-		ORDER BY d.rowid DESC LIMIT ?`, projectID, beforeID, projectID, beforeID, ProjectPageSize+1)
+		ORDER BY d.accepted_at DESC, d.id DESC LIMIT ?`, projectID, beforeID, projectID, beforeID, ProjectPageSize+1)
 	return readProjectRows(rows, err, scanProjectKnowledgeCandidate)
 }
 

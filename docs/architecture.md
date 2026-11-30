@@ -737,6 +737,12 @@ changes with acceptance of scheduled instructions. Existing receipts can still
 be reconciled, and other accounts continue dispatching.
 [ADR 046](adr/046-workspace-project-dispatch-policy.md)
 
+A schedule that is paused by a blocked occurrence records that occurrence ID
+in the same transaction. Inbox reuses the recorded cause and shows current
+offline retry state. Manual edits clear the recorded cause, and occurrence
+history remains available in the owning project.
+[Action Inbox](features/action-inbox.md)
+
 The Hub lists knowledge candidates from owned, accepted project deliveries.
 `project_delivery_knowledge_decisions` records the source delivery, decision
 and resulting knowledge entry. Approval and the first approved knowledge
@@ -833,6 +839,8 @@ SQLite tables:
   (bounded scheduling, dependency state, planner/plan-reviewer/worker roles,
   identity, retry lineage, and evidence)
 - `conversation_shares`
+- `project_dispatch_policies` (account-wide pause and policy revision)
+- `project_delivery_knowledge_decisions` (accepted delivery, decision, and resulting knowledge entry)
 - `cli_config_presets` (user-scoped provider metadata plus an encrypted-at-rest
   credential vault value)
 - `cli_config_preset_credentials` (per-Bridge API-key envelopes materialized

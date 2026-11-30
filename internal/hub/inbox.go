@@ -31,6 +31,14 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string)
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "pending deliveries could not be listed")
 		return
 	}
+	scheduleIssues, scheduleErr := s.store.PendingInboxScheduleIssues(ctx, uid)
+	if scheduleErr != nil {
+		scheduleIssues = []store.InboxScheduleIssue{}
+	}
+	moreScheduleIssues := len(scheduleIssues) > store.ProjectPageSize
+	if moreScheduleIssues {
+		scheduleIssues = scheduleIssues[:store.ProjectPageSize]
+	}
 	moreRuns := len(runs) > store.InboxRunLimit
 	if moreRuns {
 		runs = runs[:store.InboxRunLimit]
@@ -51,7 +59,8 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string)
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"interactions": interactions, "deliveries": deliveries, "unavailableRunIds": unavailable,
-		"hasMoreRuns": moreRuns, "hasMoreDeliveries": moreDeliveries,
+		"hasMoreRuns": moreRuns, "hasMoreDeliveries": moreDeliveries, "scheduleIssues": scheduleIssues,
+		"hasMoreScheduleIssues": moreScheduleIssues, "scheduleIssuesUnavailable": scheduleErr != nil,
 	})
 }
 

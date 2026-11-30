@@ -8,21 +8,24 @@
 
 | 操作 | 接口 | 数据 |
 | --- | --- | --- |
-| 读取项目派发策略 | `GET /api/assistant/dispatch-policy` | `policy.paused`、`policy.revision` |
-| 暂停或恢复项目派发 | `PATCH /api/assistant/dispatch-policy` | `paused`、`expectedRevision` |
+| 读取项目派发策略 | `GET /api/assistant/dispatch-policy` | 返回 `{ policy: { paused, revision } }` |
+| 暂停或恢复项目派发 | `PATCH /api/assistant/dispatch-policy` | 提交 `paused`、`expectedRevision`，返回 `{ policy: { paused, revision } }` |
 
-第一次读取返回 `{paused: false, revision: 1}`。只在状态改变时递增修订号。旧修订更新返回 `PROJECT_DISPATCH_POLICY_CHANGED`，同修订写入已有状态返回当前策略。
+第一次读取的 `policy` 为 `{paused: false, revision: 1}`。只在状态改变时递增修订号。旧修订更新返回 `409 PROJECT_DISPATCH_POLICY_CHANGED`，同修订写入已有状态返回当前策略。缺少 `paused` 或有效修订返回 `400 BAD_PROJECT_DISPATCH_POLICY`。入口见 `internal/hub/project_dispatch_policy.go:handleSetProjectDispatchPolicy`，存储见 `internal/store/project_dispatch_policy.go:SetProjectDispatchPolicy`。
 
 暂停期间，新计划批次停止产生，已有未接受的批次保持排队。新 `run-now` 请求返回 `PROJECT_DISPATCH_PAUSED`。相同的既有 `run-now` 请求继续返回原批次。已有指令回执继续核对，已接受工作在原运行中处理。恢复后，已有批次保留原标识，遗漏周期按项目计划规则合并。详情见 [ADR 046](../adr/046-workspace-project-dispatch-policy.md)。
 
 首个切片只管项目计划。普通对话、手动任务提交、Assistant 建议和活跃运行继续使用现有入口。将已存在的阻塞原因聚合到待办、配置其他自主等级和模型预算属于后续监督工作。
 
-## 实现与验收
+## 实施步骤
 
 1. 以账号持久化策略，用修订号保护同时打开的页面。
 2. 把策略接入到期、手动批次登记和派发选择。暂停时核对已经接受的指令回执。
-3. 由 agy Swarm 在 Assistant 接入状态和操作，并在项目计划处提示暂停范围。
-4. 验证并发暂停、账号隔离、进程重启、请求重放、恢复时合并遗漏周期，以及原运行与原生槽位续接。
+3. 在 Assistant 接入状态和操作，并在项目计划处提示暂停范围。
+
+## 退出门槛
+
+验证并发暂停、账号隔离、进程重启、请求重放、恢复时合并遗漏周期，以及原运行与原生槽位续接。
 
 后端验收已在隔离的 ARM64 Hub、SQLite 和受控 Bridge 上执行。暂停跨进程重启保留，暂停期间到期扫描不推进计划，恢复后一次合并派发的批次和任务回执一致。Go 集成测试另覆盖已接受回执恢复、同请求重放和丢失回执时禁止重新派发。编译后的 Hub 使用嵌入静态包验收了 Assistant 暂停、计划页 `409` 提示、另一账号维持原策略，以及恢复后在同一任务运行追加指令。
 

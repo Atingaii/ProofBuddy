@@ -2,11 +2,14 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/store"
 )
 
 func TestInboxProjectsOnlyOwnedLiveNativeInteractions(t *testing.T) {
@@ -113,5 +116,141 @@ func TestInboxProjectsOnlyOwnedLiveNativeInteractions(t *testing.T) {
 		if !slices.Contains(unavailable, any(id)) {
 			t.Fatalf("missing unavailable status for %q: %#v", id, unavailable)
 		}
+	}
+}
+
+func TestInboxProjectsOnlyCurrentOwnedScheduleIssues(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	ctx := context.Background()
+	now := time.Unix(1_800_000_000, 0)
+	agent, err := st.AgentByID(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.UpsertUser(ctx, "schedule-inbox-peer", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerAgent, err := st.UpsertAgentForUser(ctx, other.ID, "Peer", "inbox-peer", "", "", []string{"/peer/project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := func(ownerID string, selected store.Agent) (store.Project, store.ProjectTask) {
+		t.Helper()
+		project, err := st.CreateProject(ctx, ownerID, store.Project{Name: "Inbox source", AgentID: selected.ID, CWD: selected.WorkingDirs[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := st.CreateProjectTask(ctx, ownerID, store.ProjectTask{ProjectID: project.ID, Title: "Review", Goal: "Review evidence"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return project, task
+	}
+	newPlan := func(ownerID string, project store.Project, task store.ProjectTask, key string) store.ProjectSchedule {
+		t.Helper()
+		plan, _, err := st.CreateProjectSchedule(ctx, ownerID, store.ProjectSchedule{
+			ProjectID: project.ID, TaskID: task.ID, Prompt: "Review input", MaxTurns: 1, IntervalSeconds: 300, Enabled: true,
+		}, key, key, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	record := func(ownerID string, plan store.ProjectSchedule, key, state, reason string) store.ProjectScheduleOccurrence {
+		t.Helper()
+		item, _, err := st.QueueManualProjectSchedule(ctx, ownerID, plan.ProjectID, plan.ID, key, plan.Revision, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.State, item.Reason, item.Attempts = state, reason, 1
+		item.NextAttemptAt = 0
+		if state == "deferred" {
+			item.NextAttemptAt = now.Add(time.Minute).Unix()
+		}
+		if err := st.ResolveProjectScheduleOccurrence(ctx, item, state == "blocked", now); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	project, task := setup(uid, agent)
+	blocked := newPlan(uid, project, task, "blocked-plan")
+	blockedItem := record(uid, blocked, "blocked", "blocked", "PROJECT_DIRECTORY_UNAVAILABLE")
+	offline := newPlan(uid, project, task, "offline-plan")
+	record(uid, offline, "older-offline", "deferred", "AGENT_OFFLINE")
+	offlineItem := record(uid, offline, "latest-offline", "deferred", "AGENT_OFFLINE")
+	record(uid, newPlan(uid, project, task, "active-plan"), "active", "deferred", "RUN_ACTIVE")
+	manual := newPlan(uid, project, task, "manually-paused")
+	late, _, err := st.QueueManualProjectSchedule(ctx, uid, project.ID, manual.ID, "late-block", manual.Revision, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	if _, err := st.UpdateProjectSchedule(ctx, uid, project.ID, manual.ID, store.ProjectScheduleUpdate{ExpectedRevision: manual.Revision, Enabled: &disabled}, now); err != nil {
+		t.Fatal(err)
+	}
+	late.State, late.Reason, late.NextAttemptAt = "blocked", "PROJECT_DIRECTORY_UNAVAILABLE", 0
+	if err := st.ResolveProjectScheduleOccurrence(ctx, late, true, now); err != nil {
+		t.Fatal(err)
+	}
+	manualHistory, err := st.ListProjectScheduleOccurrences(ctx, uid, project.ID, manual.ID, "")
+	if err != nil || len(manualHistory) != 1 || manualHistory[0].ID != late.ID || manualHistory[0].State != "blocked" {
+		t.Fatalf("manual pause must preserve the late block in history: %#v, %v", manualHistory, err)
+	}
+	peerProject, peerTask := setup(other.ID, peerAgent)
+	peerItem := record(other.ID, newPlan(other.ID, peerProject, peerTask, "peer-plan"), "peer-offline", "deferred", "AGENT_OFFLINE")
+	issues := func(ownerID string) []any {
+		t.Helper()
+		view := getJSON(t, s, ownerID, "/api/inbox", http.StatusOK)
+		if view["scheduleIssuesUnavailable"] != false || view["hasMoreScheduleIssues"] != false {
+			t.Fatalf("unexpected schedule issue availability: %#v", view)
+		}
+		return view["scheduleIssues"].([]any)
+	}
+	got := issues(uid)
+	if len(got) != 2 || got[0].(map[string]any)["occurrenceId"] != blockedItem.ID || got[1].(map[string]any)["occurrenceId"] != offlineItem.ID {
+		t.Fatalf("wrong owned schedule issues: %#v", got)
+	}
+	offlineView := got[1].(map[string]any)
+	if offlineView["projectId"] != project.ID || offlineView["taskId"] != task.ID || offlineView["scheduleId"] != offline.ID || offlineView["nextAttemptAt"] != float64(offlineItem.NextAttemptAt) {
+		t.Fatalf("offline issue lost its source: %#v", offlineView)
+	}
+	if got := issues(other.ID); len(got) != 1 || got[0].(map[string]any)["occurrenceId"] != peerItem.ID {
+		t.Fatalf("foreign account scope changed: %#v", got)
+	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, uid, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := issues(uid); len(got) != 1 || got[0].(map[string]any)["occurrenceId"] != blockedItem.ID {
+		t.Fatalf("workspace pause changed ownership or exposed a suspended retry: %#v", got)
+	}
+	enabled := true
+	if _, err := st.UpdateProjectSchedule(ctx, uid, project.ID, blocked.ID, store.ProjectScheduleUpdate{ExpectedRevision: blocked.Revision + 1, Enabled: &enabled}, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := issues(uid); len(got) != 0 {
+		t.Fatalf("old blocked revision remained visible: %#v", got)
+	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, uid, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ArchiveProject(ctx, uid, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := issues(uid); len(got) != 0 {
+		t.Fatalf("archived project had live schedule issues: %#v", got)
+	}
+
+	project, task = setup(uid, agent)
+	blocked = newPlan(uid, project, task, "blocked-before-page-limit")
+	blockedItem = record(uid, blocked, "blocked-before-page-limit", "blocked", "PROJECT_DIRECTORY_UNAVAILABLE")
+	for i := range store.ProjectPageSize {
+		key := fmt.Sprintf("offline-page-%d", i)
+		record(uid, newPlan(uid, project, task, key), key, "deferred", "AGENT_OFFLINE")
+	}
+	page := getJSON(t, s, uid, "/api/inbox", http.StatusOK)
+	items := page["scheduleIssues"].([]any)
+	if page["hasMoreScheduleIssues"] != true || len(items) != store.ProjectPageSize || items[0].(map[string]any)["occurrenceId"] != blockedItem.ID {
+		t.Fatalf("schedule issue limit lost count or priority: more=%v, count=%d, blocked occurrence=%s", page["hasMoreScheduleIssues"], len(items), blockedItem.ID)
 	}
 }

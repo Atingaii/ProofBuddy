@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import path from 'path'
 import fs from 'fs'
 import tailwindcss from '@tailwindcss/vite'
@@ -17,8 +17,7 @@ function figmaAssetResolver() {
   }
 }
 
-function retainPreviousEntryAssets() {
-  const outputDir = path.resolve(__dirname, '../internal/web/static')
+function readPreviousEntryAssets(outputDir: string) {
   const indexPath = path.join(outputDir, 'index.html')
   const retained = new Map<string, Buffer>()
   const manifestPath = path.join(outputDir, '.vite', 'manifest.json')
@@ -44,8 +43,19 @@ function retainPreviousEntryAssets() {
       if (fs.existsSync(assetPath)) retained.set(relativePath, fs.readFileSync(assetPath))
     }
   }
+  return retained
+}
+
+function retainPreviousEntryAssets(): Plugin {
+  let outputDir = ''
+  let retained = new Map<string, Buffer>()
   return {
     name: 'retain-previous-entry-assets',
+    apply: 'build',
+    configResolved(config) {
+      outputDir = path.resolve(config.root, config.build.outDir)
+      retained = readPreviousEntryAssets(outputDir)
+    },
     closeBundle() {
       for (const [relativePath, contents] of retained) {
         const assetPath = path.join(outputDir, relativePath)

@@ -89,6 +89,12 @@ GPT‑Terra 复核了定时调度后端，触发旧空运行的授权轮数上�
 
 知识候选与工作区派发策略合并后，两套专项浏览器测试在同一嵌入静态包上通过。以 `USE_EMBEDDED_STATIC=1` 运行 `test:work-execution-assistant-real-hub` 和 `test:project-schedules-real-hub`。浏览器从验收交付批准提案，真实 SQLite 仅写入一个知识版本，重放与刷新都读回原条目。Assistant 暂停后，新 `run-now` 返回 `PROJECT_DISPATCH_PAUSED`，另一账号的策略不变。恢复后任务按原计划派发。两套使用隔离的编译 Go Hub 和受控反向 WebSocket Bridge。
 
+以 `4bc47dd` 的源码隔离构建标准站点，两条嵌入式 Hub 浏览器链路复测通过。Linux ARM64、Go 1.25.7 的全量测试、Hub 构建及知识候选和调度的重点竞态检查通过。隔离的原生 Codex 0.172.0 和 Claude Code 2.1.332 均连通 MCP。Codex 通过自然语言识别 Skill，实际调用 `proofbridge_list_endpoints` 和 `proofbridge_get_context`。另用临时 SQLite 样本完成 `ffeeb0d` 到 `4bc47dd` 的升级、旧二进制重开和再次升级，交付、候选决定、暂停策略、计划修订和数据库完整性均通过核验。
+
+agy Neon XHigh 复核定位了旧修订批次占用补偿时间、候选按提交顺序排序、冲突响应处理和静态资源保留问题。两条 Go 回归在 `4bc47dd` 复现，修复后通过普通测试、重点竞态检查和 GPT‑Terra 复核。真实 Hub 测试额外核对暂停跨两个到期点、恢复后创建补偿批次、批准正文进入下一轮快照，以及知识撤回后仅影响新快照。独立构建保留当前和紧邻上一版资源及兼容脚本，Hub 对更早的 JS 和 CSS 入口返回 `307`。
+
+Inbox 的计划问题回归覆盖旧修订、归档、跨账号隔离、超过 50 项时优先保留阻塞，以及用户先手动停用、旧批次随后阻塞的情况。已确认后者留在原计划历史。真正触发自动暂停的批次保留来源并进入待办，修复通过 GPT‑Terra 复核。
+
 本轮对照了 T3 Code 的本机提供方与跨端线程、Multica 的机器与任务分层、Orca 的会话恢复，
 以及 Eta 将需求、复核与续接放在项目上下文中的工作流。ProofBuddy 已验证从全局待办回到原运行，以及
 刷新或切换入口后恢复原会话。统一导航、常驻工作区和按任务隔离的工作树仍按路线图单独验收。

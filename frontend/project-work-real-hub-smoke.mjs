@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
+import { isolatedHubEnv } from './scripts/isolated-hub-env.mjs';
 
 // Isolated end-to-end verification against a freshly compiled REAL Go Hub binary,
 // temporary SQLite database, temporary YAML config, 2 fake reverse-WebSocket Bridges,
@@ -90,27 +91,6 @@ async function stopChild(child) {
   });
 }
 
-function isolatedHubEnv(configDir) {
-  const env = { ...process.env };
-  for (const key of [
-    'CODEX_BRIDGE_ENV_FILE',
-    'CODEX_BRIDGE_CONFIG_DIR',
-    'APP_ENV',
-    'APP_HOST',
-    'APP_PORT',
-    'HUB_DB_PATH',
-    'HUB_COOKIE_SECURE',
-    'JWT_SECRET',
-    'HUB_USERNAME',
-    'HUB_PASSWORD',
-    'REGISTRATION_ENABLED',
-  ]) {
-    delete env[key];
-  }
-  env.CODEX_BRIDGE_CONFIG_DIR = configDir;
-  env.APP_ENV = 'smoke';
-  return env;
-}
 
 async function buildTempHubBinary(binPath) {
   const goBin = resolveGoBin();

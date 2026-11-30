@@ -44,3 +44,41 @@ func (s *Store) PendingInboxDeliveries(ctx context.Context, uid string) ([]Inbox
 		return item, err
 	})
 }
+
+type InboxScheduleIssue struct {
+	ProjectID          string `json:"projectId"`
+	ProjectName        string `json:"projectName"`
+	TaskID             string `json:"taskId"`
+	TaskTitle          string `json:"taskTitle"`
+	ScheduleID         string `json:"scheduleId"`
+	OccurrenceID       string `json:"occurrenceId"`
+	RequirementVersion int    `json:"requirementVersion"`
+	State              string `json:"state"`
+	Reason             string `json:"reason"`
+	NextAttemptAt      int64  `json:"nextAttemptAt,omitempty"`
+}
+
+func (s *Store) PendingInboxScheduleIssues(ctx context.Context, uid string) ([]InboxScheduleIssue, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id, p.name, t.id, t.title, plan.id, o.id,
+		o.requirement_version, o.state, o.reason, o.next_attempt_at
+		FROM projects p JOIN project_schedules plan ON plan.project_id = p.id
+		JOIN project_tasks t ON t.id = plan.task_id
+		LEFT JOIN project_dispatch_policies policy ON policy.user_id = p.user_id
+		JOIN project_schedule_occurrences o ON o.schedule_id = plan.id AND o.id = CASE
+			WHEN plan.enabled = 0 THEN plan.auto_paused_occurrence_id
+			WHEN COALESCE(policy.paused, 0) = 0 THEN (
+				SELECT issue.id FROM project_schedule_occurrences issue
+				WHERE issue.schedule_id = plan.id AND issue.schedule_revision = plan.revision
+				AND issue.state = 'deferred' AND issue.reason = 'AGENT_OFFLINE'
+				ORDER BY issue.rowid DESC LIMIT 1)
+		END
+		WHERE p.user_id = ? AND p.archived_at = 0
+		AND (plan.enabled = 1 OR (o.state = 'blocked' AND o.schedule_revision = plan.revision - 1))
+		ORDER BY (o.state = 'blocked') DESC, o.created_at DESC, o.id DESC LIMIT ?`, uid, ProjectPageSize+1)
+	return readProjectRows(rows, err, func(row interface{ Scan(...any) error }) (InboxScheduleIssue, error) {
+		var item InboxScheduleIssue
+		err := row.Scan(&item.ProjectID, &item.ProjectName, &item.TaskID, &item.TaskTitle, &item.ScheduleID,
+			&item.OccurrenceID, &item.RequirementVersion, &item.State, &item.Reason, &item.NextAttemptAt)
+		return item, err
+	})
+}

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
+import { isolatedHubEnv } from './scripts/isolated-hub-env.mjs';
 
 // LIVE REAL-HUB + SQLITE E2E SMOKE SUITE (with MOCKED reverse-WS Fixture Bridges):
 // - REAL: Freshly compiled Go Hub binary from the local Go source tree (compiled into /tmp)
@@ -26,8 +27,7 @@ import { chromium } from 'playwright';
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SHARED_GO_TREE = process.env.PROJECT_WORK_HUB_SOURCE_DIR || path.resolve(__dirname, '..');
-const USE_EMBEDDED_STATIC =
-  process.env.USE_EMBEDDED_STATIC === '1' || process.env.USE_EMBEDDED_STATIC === 'true';
+const USE_EMBEDDED_STATIC = !['0', 'false'].includes(process.env.USE_EMBEDDED_STATIC);
 const DEFAULT_CHROMIUM_PATH =
   '/var/lib/t3code/.t3/tools/chrome-headless-shell/linux-arm64/158.0.8127.88/chrome-headless-shell';
 
@@ -104,27 +104,6 @@ async function stopChild(child) {
   });
 }
 
-function isolatedHubEnv(configDir) {
-  const env = { ...process.env };
-  for (const key of [
-    'CODEX_BRIDGE_ENV_FILE',
-    'CODEX_BRIDGE_CONFIG_DIR',
-    'APP_ENV',
-    'APP_HOST',
-    'APP_PORT',
-    'HUB_DB_PATH',
-    'HUB_COOKIE_SECURE',
-    'JWT_SECRET',
-    'HUB_USERNAME',
-    'HUB_PASSWORD',
-    'REGISTRATION_ENABLED',
-  ]) {
-    delete env[key];
-  }
-  env.CODEX_BRIDGE_CONFIG_DIR = configDir;
-  env.APP_ENV = 'smoke';
-  return env;
-}
 
 async function buildTempHubBinary(binPath) {
   const goBin = resolveGoBin();
@@ -1192,8 +1171,15 @@ async function main() {
     const replay = await apiJson(hub.hubURL, ownerAuth.cookie, approvePath, { method: 'POST', body: knowledge });
     assert.equal(replay.status, 200);
     assert.deepEqual(replay.json.candidate, approved);
+    const changedReplay = await apiJson(hub.hubURL, ownerAuth.cookie, approvePath, {
+      method: 'POST', body: { ...knowledge, body: 'Different decision payload' },
+    });
+    assert.equal(changedReplay.status, 409);
+    assert.equal(changedReplay.json?.code, 'KNOWLEDGE_CANDIDATE_DECIDED');
+    assert.deepEqual(changedReplay.json.candidate, approved);
+    const knowledgePath = `/api/projects/${projectAId}/knowledge/${approved.entryId}`;
     const versions = await apiJson(hub.hubURL, ownerAuth.cookie,
-      `/api/projects/${projectAId}/knowledge/${approved.entryId}/versions`);
+      `${knowledgePath}/versions`);
     assert.equal(versions.status, 200);
     assert.equal(versions.json.versions.length, 1);
     assert.equal(versions.json.versions[0].body, knowledge.body);
@@ -1299,6 +1285,23 @@ async function main() {
     assert.equal(replayJson.run?.id, originalRunId);
     assert.deepEqual(replayJson.receipt, { runId: originalRunId, promptSeq: capturedContinueReceiptSeq });
     assert.equal(bridgeA.dispatchedOrchestrations.length, dispatchesAfterV2Commit, 'idempotent replay dispatched duplicate work to Bridge!');
+
+    const contextPath = `/api/projects/${projectAId}/tasks/${task1.id}/context`;
+    const contextBeforeWithdrawal = await apiJson(hub.hubURL, ownerAuth.cookie, `${contextPath}?promptSeq=${capturedContinueReceiptSeq}`);
+    assert.equal(contextBeforeWithdrawal.status, 200);
+    const savedContext = contextBeforeWithdrawal.json.snapshot;
+    assert.equal(savedContext.runId, originalRunId);
+    const source = savedContext.content.knowledge.find((item) => item.entryId === approved.entryId);
+    assert.equal(source?.body, knowledge.body);
+    assert.equal(source?.sourceStale, true);
+    const withdrawal = await apiJson(hub.hubURL, ownerAuth.cookie, `${knowledgePath}/versions`, {
+      method: 'POST', body: { title: knowledge.title, expectedVersion: 1, withdrawn: true },
+    });
+    assert.equal(withdrawal.status, 201);
+    const withdrawApproval = await apiJson(hub.hubURL, ownerAuth.cookie, `${knowledgePath}/approve`, {
+      method: 'POST', body: { version: 2 },
+    });
+    assert.equal(withdrawApproval.status, 200);
 
     await page.getByTestId('work-task-run-success').waitFor({ state: 'visible' });
     await page.getByTestId('work-task-run-receipt').waitFor({ state: 'visible' });
@@ -1531,6 +1534,13 @@ async function main() {
       );
     }, 'applied route round did not finish on original runId', 25000);
 
+    const nextContext = await apiJson(hub.hubURL, ownerAuth.cookie, `${contextPath}?promptSeq=${appliedRouteJson.promptSeq}`);
+    assert.equal(nextContext.status, 200);
+    assert.equal(nextContext.json.snapshot.content.knowledge.some((item) => item.entryId === approved.entryId), false);
+    const originalContext = await apiJson(hub.hubURL, ownerAuth.cookie, `${contextPath}?promptSeq=${capturedContinueReceiptSeq}`);
+    assert.equal(originalContext.status, 200);
+    assert.deepEqual(originalContext.json.snapshot, savedContext);
+
     await page.getByTestId(`assistant-route-applied-run-${currentRouteId}`).locator('a').click();
     await waitUntil(() => new URL(page.url()).pathname === `/orchestrate/runs/${originalRunId}`);
     console.log(`[pass][REAL HUB+SQLITE | MOCKED BRIDGE A] 8. Structured routes + post-revision receipt replay: 0 unsolicited dispatches, stale 409 + Reject, current Apply reused runId=${originalRunId} (#${appliedRouteJson.promptSeq})`);
@@ -1544,6 +1554,9 @@ async function main() {
     assert.equal(await page.getByTestId('work-delivery-submit-form').count(), 0);
     assert.equal(await page.getByTestId('work-task-open-orchestration-link').getAttribute('href'), `/orchestrate/runs/${originalRunId}`);
     await page.getByTestId(`work-delivery-item-${deliveryId}`).waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-archived-notice').waitFor({ state: 'visible' });
+    assert.equal(await candidateCard.getByTestId(`work-kc-entry-id-${deliveryId}`).innerText(), approved.entryId);
+    assert.equal(await candidateCard.getByTestId(`work-kc-reject-btn-${deliveryId}`).count(), 0);
     console.log('[pass][REAL HUB+SQLITE] 9. Archived Project A read-only state verified (forms hidden, runId link & delivery history readable)');
 
     // 10. Delete Assistant ordinary session (DELETE /api/sessions/:sid) -> reload /workspace -> clean return to unbound setup
@@ -1667,6 +1680,12 @@ async function main() {
 
     const otherCandidates = await apiJson(hub.hubURL, otherAuth.cookie, candidatePath);
     assert.equal(otherCandidates.status, 404);
+    const rejectPath = `${candidatePath}/${deliveryId}/reject`;
+    const foreignDecision = await apiJson(hub.hubURL, otherAuth.cookie, rejectPath, { method: 'POST', body: {} });
+    assert.equal(foreignDecision.status, 404);
+    const archivedDecision = await apiJson(hub.hubURL, ownerAuth.cookie, rejectPath, { method: 'POST', body: {} });
+    assert.equal(archivedDecision.status, 409);
+    assert.equal(archivedDecision.json?.code, 'PROJECT_ARCHIVED');
 
     const otherRouteAccept = await apiJson(hub.hubURL, otherAuth.cookie, `/api/assistant/routes/${currentRouteId}/accept`, {
       method: 'POST',

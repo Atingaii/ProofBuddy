@@ -174,10 +174,43 @@ func TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot(t *testing.T) 
 	if advances != 1 {
 		t.Fatalf("concurrent resume advanced %d schedule clocks, want 1", advances)
 	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, owner.ID, 5, true); err != nil {
+		t.Fatal(err)
+	}
+	updatedPrompt := "Review the edited schedule"
+	edited, err := st.UpdateProjectSchedule(ctx, owner.ID, project.ID, planned.ID, ProjectScheduleUpdate{
+		ExpectedRevision: planned.Revision, Prompt: &updatedPrompt,
+	}, start.Add(32*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetProjectDispatchPolicy(ctx, owner.ID, 6, false); err != nil {
+		t.Fatal(err)
+	}
+	catchUpAt := start.Add(51 * time.Minute)
+	if _, err := st.QueueDueProjectSchedule(ctx, catchUpAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale periodic slot should be reconciled before registering catch-up: %v", err)
+	}
+	awaitingReconciliation, err := st.ProjectSchedule(ctx, owner.ID, project.ID, planned.ID)
+	if err != nil || awaitingReconciliation.NextAt != edited.NextAt {
+		t.Fatalf("stale periodic slot advanced the due clock: %+v, %v", awaitingReconciliation, err)
+	}
+	oldJob, err := st.NextProjectScheduleDispatch(ctx, catchUpAt)
+	if err != nil || oldJob.Occurrence.ID != item.ID {
+		t.Fatalf("original periodic slot must remain available for receipt recovery: %+v, %v", oldJob, err)
+	}
+	oldJob.Occurrence.State, oldJob.Occurrence.Reason = "canceled", "PROJECT_SCHEDULE_REVISION_CHANGED"
+	if err := st.ResolveProjectScheduleOccurrence(ctx, oldJob.Occurrence, false, catchUpAt); err != nil {
+		t.Fatal(err)
+	}
+	catchUp, err := st.QueueDueProjectSchedule(ctx, catchUpAt)
+	if err != nil || catchUp.ID == item.ID || catchUp.ScheduleRevision != edited.Revision || catchUp.Prompt != updatedPrompt || catchUp.ScheduledAt != start.Add(50*time.Minute).Unix() {
+		t.Fatalf("edited schedule lost the catch-up cycle: %+v, %v", catchUp, err)
+	}
 	if _, err := st.ArchiveProject(ctx, owner.ID, project.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.QueueDueProjectSchedule(ctx, start.Add(45*time.Minute)); !errors.Is(err, ErrNotFound) {
+	if _, err := st.QueueDueProjectSchedule(ctx, start.Add(time.Hour)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("archived project registered another slot: %v", err)
 	}
 }
