@@ -588,6 +588,31 @@ assert.deepEqual(
   assert.equal(crossScheduleOccRes.matchedSchedule, scheduleTask1);
   assert.equal(crossScheduleOccRes.matchedOccurrence, null, 'must reject occurrence owned by another schedule');
   assert.equal(crossScheduleOccRes.shouldHighlightOccurrence, false);
+
+  const noProjectOwner = resolveScheduleDeepLinkState(
+    makeInput({ schedules: [{ ...scheduleTask1, projectId: '' }] }),
+  );
+  assert.equal(noProjectOwner.status, 'schedule_not_found');
+  assert.equal(noProjectOwner.matchedSchedule, null);
+  assert.equal(noProjectOwner.shouldHighlightSchedule, false);
+
+  const noScheduleOwner = resolveScheduleDeepLinkState(
+    makeInput({
+      occurrencesByScheduleId: {
+        psc_task1: {
+          items: [{ ...occTarget, scheduleId: '' }],
+          nextBeforeId: '',
+          loading: false,
+          loadingMore: false,
+          loaded: true,
+          error: false,
+        },
+      },
+    }),
+  );
+  assert.equal(noScheduleOwner.status, 'occurrence_not_found');
+  assert.equal(noScheduleOwner.matchedOccurrence, null);
+  assert.equal(noScheduleOwner.shouldHighlightOccurrence, false);
 }
 
 // 4. End-to-end pure pipeline: Inbox snapshot -> Item targetPath -> parseProjectWorkPath -> resolveScheduleDeepLinkState

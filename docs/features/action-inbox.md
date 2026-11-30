@@ -14,7 +14,7 @@
 - `GET /api/inbox` 的 `scheduleIssues` 从账号已有的批次记录投影，每个计划显示一项。计划自动暂停时显示引发暂停的当前阻塞原因。已启用计划的批次仍因上次派发机器离线而退避时，附带原批次和下次尝试时间。主动停用或更换授权后，旧问题回到历史。
 - `internal/store/inbox.go:PendingInboxScheduleIssues` 读取自动暂停事务记录的来源批次，并用部分索引读取当前修订的最新离线退避。升级前未记录来源的暂停、手动停用、已完成及已取消的批次仍可在原计划历史中查看。
 - 派发问题含 `projectId`、`taskId`、`scheduleId`、`occurrenceId`、需求版本和已记录的原因代码。返回最多 50 项，以 `hasMoreScheduleIssues` 标出截断。读取失败以 `scheduleIssuesUnavailable` 表示，其他待办仍可读取。处理入口沿用项目计划和原批次。
-- 待办的派发问题跳到 `/work/projects/{projectId}?task={taskId}&schedule={scheduleId}&occurrence={occurrenceId}`。Work 核对已读取的项目、任务和计划归属，打开该计划的批次历史并定位指定批次。刷新沿用同一组 ID。历史缺失时说明未能定位，已有计划与批次操作继续使用原入口。
+- 待办的派发问题跳到 `/work/projects/{projectId}?task={taskId}&schedule={scheduleId}&occurrence={occurrenceId}`。`frontend/src/app/lib/projectScheduleDeepLink.ts:resolveScheduleDeepLinkState` 要求计划和批次携带与链接一致的归属。Work 同时核对任务属于原项目，再打开计划历史和批次。刷新沿用同一组 ID。自动分页最多读取各列表的十个后续页。列表还有数据时，用户可继续加载。历史缺失时说明未能定位，已有计划与批次操作继续使用原入口。
 - 旧 Hub 缺少派发问题字段时仍可查看现有待办。新 Hub 确认这部分读取失败时，桌面保留已读待办并提示可以刷新。待办不会创建计划、重试批次或修改授权。
 
 ## 实现步骤与验收

@@ -150,8 +150,7 @@ export function resolveScheduleDeepLinkState(
   // 5. Locate the exact owned schedule within the active project.
   const exactSchedule =
     input.schedules.find(
-      (schedule) =>
-        schedule.id === scheduleId && (!schedule.projectId || schedule.projectId === projectId),
+      (schedule) => projectId !== '' && schedule.id === scheduleId && schedule.projectId === projectId,
     ) ?? null;
 
   if (!exactSchedule) {
@@ -188,7 +187,7 @@ export function resolveScheduleDeepLinkState(
   const occState = input.occurrencesByScheduleId[exactSchedule.id];
   const exactOccurrence =
     occState?.items.find(
-      (occ) => occ.id === occurrenceId && (!occ.scheduleId || occ.scheduleId === exactSchedule.id),
+      (occ) => occ.id === occurrenceId && occ.scheduleId === exactSchedule.id,
     ) ?? null;
 
   if (exactOccurrence) {

@@ -4,9 +4,85 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestProjectSchedulePauseProvenanceMigration(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	owner, err := st.UpsertUser(ctx, "schedule-migration-owner", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.UpsertAgentForUser(ctx, owner.ID, "test machine", "migration-machine", "", "", []string{"/test/project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := st.CreateProject(ctx, owner.ID, Project{Name: "Migration project", AgentID: agent.ID, CWD: "/test/project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateProjectTask(ctx, owner.ID, ProjectTask{ProjectID: project.ID, Title: "Check migration", Goal: "Keep the schedule history"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	plan, _, err := st.CreateProjectSchedule(ctx, owner.ID, ProjectSchedule{
+		ProjectID: project.ID, TaskID: task.ID, Prompt: task.Goal, MaxTurns: 1, IntervalSeconds: 300, Enabled: true,
+	}, "migration-plan", "digest", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := func(plan ProjectSchedule, id string) ProjectScheduleOccurrence {
+		t.Helper()
+		item, _, err := st.QueueManualProjectSchedule(ctx, owner.ID, project.ID, plan.ID, id, plan.Revision, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.State, item.Reason, item.NextAttemptAt = "blocked", "PROJECT_DIRECTORY_UNAVAILABLE", 0
+		if err := st.ResolveProjectScheduleOccurrence(ctx, item, true, now); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	legacyBlock := block(plan, "legacy-block")
+	// Recreate the former schema with the same schedule and occurrence history.
+	if _, err := st.db.ExecContext(ctx, `ALTER TABLE project_schedules DROP COLUMN auto_paused_occurrence_id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	issues, err := st.PendingInboxScheduleIssues(ctx, owner.ID)
+	if err != nil || len(issues) != 0 {
+		t.Fatalf("migration inferred an unrecorded auto-pause cause: %+v, %v", issues, err)
+	}
+	paused, err := st.ProjectSchedule(ctx, owner.ID, project.ID, plan.ID)
+	if err != nil || paused.Enabled || paused.Revision != plan.Revision+1 {
+		t.Fatalf("migration changed the legacy pause: %+v, %v", paused, err)
+	}
+	enabled := true
+	resumed, err := st.UpdateProjectSchedule(ctx, owner.ID, project.ID, plan.ID, ProjectScheduleUpdate{
+		ExpectedRevision: paused.Revision, Enabled: &enabled,
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentBlock := block(resumed, "recorded-block")
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	issues, err = st.PendingInboxScheduleIssues(ctx, owner.ID)
+	if err != nil || len(issues) != 1 || issues[0].OccurrenceID != currentBlock.ID {
+		t.Fatalf("repeat migration lost the recorded auto-pause cause: %+v, %v", issues, err)
+	}
+	history, err := st.ListProjectScheduleOccurrences(ctx, owner.ID, project.ID, plan.ID, "")
+	if err != nil || len(history) != 2 || !slices.Contains(history, legacyBlock) {
+		t.Fatalf("migration changed the original blocked occurrence: %+v, %v", history, err)
+	}
+}
 
 func TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot(t *testing.T) {
 	ctx := context.Background()

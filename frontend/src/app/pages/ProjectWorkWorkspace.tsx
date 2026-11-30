@@ -816,7 +816,9 @@ export function ProjectWorkWorkspace({
 
   const projectMatchesRoute = Boolean(activeProject && activeProject.id === routeProjectId);
   const focusedTaskLoaded = Boolean(
-    projectMatchesRoute && routeTaskId && tasks.some((task) => task.id === routeTaskId),
+    projectMatchesRoute && routeTaskId && tasks.some(
+      (task) => task.id === routeTaskId && (!isScheduleDeepLink || task.projectId === routeProjectId),
+    ),
   );
   const focusedTaskVisible = Boolean(
     projectMatchesRoute && routeTaskId && filteredTasks.some((task) => task.id === routeTaskId),
@@ -846,7 +848,7 @@ export function ProjectWorkWorkspace({
     const currentDetail = projectDetailRef.current;
     if (!currentDetail || currentDetail.project.id !== routeProjectId) return;
     if (
-      currentDetail.tasks.some((item) => item.id === routeTaskId) ||
+      currentDetail.tasks.some((item) => item.id === routeTaskId && item.projectId === routeProjectId) ||
       !currentDetail.nextTaskBeforeId
     ) {
       completedTaskDeepLinkKeyRef.current = taskDeepLinkResolveKey;
@@ -897,7 +899,7 @@ export function ProjectWorkWorkspace({
             };
           });
           if (
-            next.tasks.some((item) => item.id === targetTaskId) ||
+            next.tasks.some((item) => item.id === targetTaskId && item.projectId === targetProjectId) ||
             !next.nextTaskBeforeId ||
             next.nextTaskBeforeId === cursor
           ) {

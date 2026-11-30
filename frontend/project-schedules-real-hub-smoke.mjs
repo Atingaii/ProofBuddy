@@ -1207,8 +1207,26 @@ async function main() {
     assert.equal(otherInbox.status, 200);
     assert.deepEqual(otherInbox.json.scheduleIssues, []);
 
-    // Reload browser UI -> verify drift banner, auto-paused status (rev 7), and blocked occurrence reason!
+    await page.getByTestId('work-nav-inbox').click();
+    const issueLink = page.getByTestId(`inbox-open-schedule-issue-${blockedOccId}`);
+    await issueLink.waitFor({ state: 'visible' });
+    await issueLink.click();
+    const verifyIssueLink = async () => {
+      const occurrence = page.getByTestId(`work-schedule-occurrence-${blockedOccId}`);
+      await occurrence.getByTestId('work-highlighted-occurrence-badge').waitFor({ state: 'visible' });
+      assert.equal(await occurrence.getAttribute('data-highlighted-occurrence'), 'true');
+      const landed = new URL(page.url());
+      assert.equal(landed.pathname, `/work/projects/${projectId}`);
+      assert.equal(landed.searchParams.get('task'), task1.id);
+      assert.equal(landed.searchParams.get('schedule'), schedId);
+      assert.equal(landed.searchParams.get('occurrence'), blockedOccId);
+    };
+    await verifyIssueLink();
     await page.reload({ waitUntil: 'networkidle' });
+    await verifyIssueLink();
+    console.log('[pass][REAL HUB+SQLITE] 6a. Inbox opens the owned blocked batch and reload restores the exact project, task, plan, and occurrence');
+
+    // Verify the plan authorization and original blocked receipt before re-enabling.
     await page.getByTestId(`work-schedule-drift-${schedId}`).waitFor({ state: 'visible' });
     assert.ok((await page.getByTestId(`work-schedule-drift-${schedId}`).innerText()).includes('v1 → v2'));
     assert.equal(
@@ -1217,7 +1235,6 @@ async function main() {
     );
     assert.ok((await page.getByTestId(`work-schedule-revision-${schedId}`).innerText()).includes('rev 7'));
 
-    await page.getByTestId(`work-schedule-occurrences-toggle-${schedId}`).click();
     await page.getByTestId(`work-schedule-occurrence-${blockedOccId}`).waitFor({ state: 'visible' });
     assert.equal(
       await page
@@ -1305,7 +1322,7 @@ async function main() {
     );
     assert.equal(archiveRes.status, 200);
 
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.goto(`${baseURL}/work/projects/${projectId}`, { waitUntil: 'networkidle' });
     await page.getByTestId('work-schedules-archived-notice').waitFor({ state: 'visible' });
     assert.equal(await page.getByTestId('work-schedule-create-toggle').count(), 0);
     assert.equal(await page.getByTestId(`work-schedule-toggle-enabled-${schedId}`).count(), 0);

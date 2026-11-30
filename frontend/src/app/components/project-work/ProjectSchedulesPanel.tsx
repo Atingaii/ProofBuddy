@@ -2062,7 +2062,7 @@ export function ProjectSchedulesPanel({
       scopedSchedules.find(
         (schedule) =>
           schedule.id === cleanDeepLinkScheduleId &&
-          (!schedule.projectId || schedule.projectId === projectId),
+          schedule.projectId === projectId,
       ) ?? null
     );
   }, [cleanDeepLinkScheduleId, projectId, scopedSchedules]);
@@ -2099,7 +2099,7 @@ export function ProjectSchedulesPanel({
     const alreadyLoaded = schedulesRef.current.some(
       (schedule) =>
         schedule.id === cleanDeepLinkScheduleId &&
-        (!schedule.projectId || schedule.projectId === projectId),
+        schedule.projectId === projectId,
     );
     const initialCursor = nextSchedulesBeforeIdRef.current;
     if (alreadyLoaded || !initialCursor) {
@@ -2144,7 +2144,7 @@ export function ProjectSchedulesPanel({
           const found = page.schedules.some(
             (schedule) =>
               schedule.id === cleanDeepLinkScheduleId &&
-              (!schedule.projectId || schedule.projectId === submitProjectId),
+              schedule.projectId === submitProjectId,
           );
           if (found || !page.nextBeforeId || page.nextBeforeId === cursor) {
             break;
@@ -2246,7 +2246,7 @@ export function ProjectSchedulesPanel({
       matchedOccStateForScan?.items.some(
         (occ) =>
           occ.id === cleanDeepLinkOccurrenceId &&
-          (!occ.scheduleId || occ.scheduleId === matchedScheduleIdForScan),
+          occ.scheduleId === matchedScheduleIdForScan,
       ),
   );
 
@@ -2290,7 +2290,7 @@ export function ProjectSchedulesPanel({
         existing?.items.some(
           (occ) =>
             occ.id === cleanDeepLinkOccurrenceId &&
-            (!occ.scheduleId || occ.scheduleId === matchedScheduleIdForScan),
+            occ.scheduleId === matchedScheduleIdForScan,
         ),
     );
     if (
@@ -2329,7 +2329,7 @@ export function ProjectSchedulesPanel({
       currentOcc?.items.some(
         (occ) =>
           occ.id === cleanDeepLinkOccurrenceId &&
-          (!occ.scheduleId || occ.scheduleId === matchedScheduleIdForScan),
+          occ.scheduleId === matchedScheduleIdForScan,
       ),
     );
     const initialCursor = currentOcc?.nextBeforeId || '';
@@ -2392,7 +2392,7 @@ export function ProjectSchedulesPanel({
           const found = page.occurrences.some(
             (occ) =>
               occ.id === cleanDeepLinkOccurrenceId &&
-              (!occ.scheduleId || occ.scheduleId === targetScheduleId),
+              occ.scheduleId === targetScheduleId,
           );
           if (found || !page.nextBeforeId || page.nextBeforeId === cursor) {
             break;
