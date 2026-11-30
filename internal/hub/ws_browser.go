@@ -169,13 +169,14 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to save prompt"}))
 			return
 		}
-		s.clearAssistantBuffer(session.ID, "")
+		s.startAssistantBuffer(session.AgentID, session.ID, run)
 		payload.RunID = run.ID
 		payload.PromptID = run.PromptID
 		env = protocol.MustEnvelope(protocol.TypePrompt, session.ID, payload)
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "running", "runId": run.ID, "promptId": run.PromptID}))
 		if err := s.pool.sendToChatAgent(session.AgentID, session.Runtime, env); err != nil {
 			_ = s.store.UpdateRunStatus(r.Context(), run.ID, store.RunFailed, err.Error(), "")
+			s.clearAssistantBuffer(session.ID, run.ID)
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))
 			return
 		}

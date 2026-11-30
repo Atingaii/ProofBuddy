@@ -26,6 +26,9 @@
   Legacy unowned agents require an explicit ownership migration before use.
 - Applying Turnstile to login or authenticated prompts. Login and registration
   use separate per-client and per-username limits with bounded in-memory state.
+  Authenticated model configuration and test mail have separate limits. The
+  model configuration routes resolve endpoint ownership before using an
+  endpoint-specific limit.
 - Storing Cloudflare secrets or Turnstile tokens in SQLite, logs, API responses,
   frontend bundles, or checked-in configuration.
 

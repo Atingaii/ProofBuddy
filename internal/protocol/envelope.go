@@ -307,11 +307,12 @@ type SessionUpdatePayload struct {
 }
 
 type PromptCompletePayload struct {
-	Content        string          `json:"content,omitempty"`
-	Usage          json.RawMessage `json:"usage,omitempty"`
-	RemoteThreadID string          `json:"remoteThreadId,omitempty"`
-	RunID          string          `json:"runId,omitempty"`
-	PromptID       string          `json:"promptId,omitempty"`
+	Content          string          `json:"content,omitempty"`
+	ContentTruncated bool            `json:"contentTruncated,omitempty"`
+	Usage            json.RawMessage `json:"usage,omitempty"`
+	RemoteThreadID   string          `json:"remoteThreadId,omitempty"`
+	RunID            string          `json:"runId,omitempty"`
+	PromptID         string          `json:"promptId,omitempty"`
 	// NativeResumeID and NativeResumeCommand mirror SessionOpenedPayload so the
 	// browser can refresh the local-takeover command after a turn (the native id
 	// can become resolvable only once the CLI has written its rollout). Both are

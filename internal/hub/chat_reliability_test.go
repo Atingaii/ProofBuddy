@@ -125,6 +125,7 @@ func TestBridgeCannotWriteForeignOrDeletedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.startAssistantBuffer(owner.ID, session.ID, run)
 
 	s.handleBridgeEnvelope(ctx, foreign.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "foreign"}))
 	if buffered := s.currentAssistantBuffer(session.ID, run.ID); buffered != "" {
@@ -148,6 +149,7 @@ func TestChatSettlesOnlyTheMatchingOutputBuffer(t *testing.T) {
 	s, st := newAuthTestServer(t)
 	s.cfg.Hub.MaxAssistantMessageBytes = 22
 	session, first := newAssistantBufferRun(t, st, "buffer-lifecycle")
+	s.startAssistantBuffer(session.AgentID, session.ID, first)
 	ctx := t.Context()
 	emit := func(kind string, payload any) {
 		s.handleBridgeEnvelope(ctx, session.AgentID, protocol.MustEnvelope(kind, session.ID, payload))
@@ -162,6 +164,7 @@ func TestChatSettlesOnlyTheMatchingOutputBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.startAssistantBuffer(session.AgentID, session.ID, second)
 	conn := NewBrowserConn(session.ID, nil, 16)
 	s.pool.AddBrowser(session.ID, conn)
 	defer s.pool.RemoveBrowser(session.ID, conn)
@@ -191,12 +194,33 @@ func TestChatSettlesOnlyTheMatchingOutputBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.startAssistantBuffer(session.AgentID, session.ID, third)
 	const fullPrefix = "0123456789012345678901"
 	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: third.ID, Delta: fullPrefix + " clipped"})
 	emit(protocol.TypePromptComplete, protocol.PromptCompletePayload{RunID: third.ID})
 	messages, err := st.ListMessages(ctx, session.ID, 10)
 	if err != nil || len(messages) != 1 || messages[0].Content != fullPrefix+assistantTruncationNotice || s.bufferBytes != 0 {
 		t.Fatalf("unexpected stored completion: %+v, %d bytes, %v", messages, s.bufferBytes, err)
+	}
+	var completed protocol.Envelope
+	for range len(conn.send) {
+		completed = <-conn.send
+	}
+	completion, err := protocol.Decode[protocol.PromptCompletePayload](completed)
+	if err != nil || completion.Content != messages[0].Content || !completion.ContentTruncated {
+		t.Fatalf("live completion differs from the stored transcript: %+v (%v)", completion, err)
+	}
+	bridgeRun, err := st.CreateRun(ctx, session.ID, "bridge-limited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit(protocol.TypePromptComplete, protocol.PromptCompletePayload{RunID: bridgeRun.ID, Content: "原文", ContentTruncated: true})
+	if len(conn.send) != 1 {
+		t.Fatal("Bridge-limited completion was not sent to the browser")
+	}
+	bridgeCompletion, err := protocol.Decode[protocol.PromptCompletePayload](<-conn.send)
+	if err != nil || bridgeCompletion.Content != "原文"+assistantTruncationNotice || !bridgeCompletion.ContentTruncated {
+		t.Fatalf("Bridge truncation notice was lost: %+v (%v)", bridgeCompletion, err)
 	}
 }
 

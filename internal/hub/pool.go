@@ -47,12 +47,13 @@ func (p *Pool) UnregisterAgent(agentID string, conn *BridgeConn) {
 	}
 }
 
-// An attached worker in registration or handoff remains connected for
-// disconnect recovery, while its admission gate can temporarily reject work.
+// An owned worker in registration or handoff remains connected for recovery,
+// while its admission gate can temporarily reject work.
 func (p *Pool) agentConnected(agentID string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.agents[agentID] != nil
+	conn := p.agents[agentID]
+	return conn != nil && !conn.unowned
 }
 
 func (p *Pool) AgentOnline(agentID string) bool {

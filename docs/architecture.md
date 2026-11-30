@@ -99,6 +99,8 @@ heartbeat windows (and at least 90 seconds). Chat reconnect in
 `frontend/src/app/pages/Workspace.tsx:connectWS` keeps the same `sid`, reloads
 persisted messages/runs, and receives any in-flight assistant buffer from
 `internal/hub/ws_browser.go:handleBrowserWS`.
+The Bridge can signal a bounded transcript in `prompt_complete`. The Hub
+validates the turn identity and sends browsers the same completion it stores.
 
 For orchestration, a transient reverse Bridge WebSocket loss is transport state,
 not task cancellation. `internal/bridge/client.go:connectOnce` detaches the

@@ -305,17 +305,13 @@ func (s *Server) handleListUserCLIConfigPresets(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleTestCLIConfig(w http.ResponseWriter, r *http.Request, uid string) {
 	agentID := r.PathValue("agentID")
-	if !s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
-		return
-	}
 	var input cliConfigInput
 	if err := serverutil.DecodeJSON(r, &input, 32<<10); err != nil {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid model configuration")
 		return
 	}
 	capability, ok := s.requireCLIConfigAgent(w, r, uid, agentID, input.CLI)
-	if !ok || !s.validateCLIConfigInput(w, input, capability, false, input.PresetID == "") {
+	if !ok || !s.allowCLIConfigAttempt(w, r, uid, agentID) || !s.validateCLIConfigInput(w, input, capability, false, input.PresetID == "") {
 		return
 	}
 	secret := input.Secret
@@ -495,12 +491,8 @@ func (s *Server) handleUpdateCLIConfigPreset(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleApplyCLIConfigPreset(w http.ResponseWriter, r *http.Request, uid string) {
 	agentID := r.PathValue("agentID")
-	if !s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
-		return
-	}
 	_, ok := s.requireCLIConfigAgent(w, r, uid, agentID, "")
-	if !ok {
+	if !ok || !s.allowCLIConfigAttempt(w, r, uid, agentID) {
 		return
 	}
 	preset, err := s.store.CLIConfigPresetByID(r.Context(), r.PathValue("presetID"), uid, agentID)
@@ -557,16 +549,12 @@ func (s *Server) handleDeleteCLIConfigPreset(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleResetCLIConfig(w http.ResponseWriter, r *http.Request, uid string) {
 	agentID := r.PathValue("agentID")
-	if !s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
-		return
-	}
 	var input cliConfigResetInput
 	if err := serverutil.DecodeJSON(r, &input, 4096); err != nil {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid official-login reset request")
 		return
 	}
-	if _, ok := s.requireCLIConfigAgent(w, r, uid, agentID, input.CLI); !ok {
+	if _, ok := s.requireCLIConfigAgent(w, r, uid, agentID, input.CLI); !ok || !s.allowCLIConfigAttempt(w, r, uid, agentID) {
 		return
 	}
 	result, err := s.sendCLIConfigRequest(r.Context(), agentID, protocol.TypeCLIConfigReset, protocol.CLIConfigRequest{CLI: input.CLI})
@@ -583,6 +571,14 @@ func (s *Server) handleResetCLIConfig(w http.ResponseWriter, r *http.Request, ui
 		return
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"result": result})
+}
+
+func (s *Server) allowCLIConfigAttempt(w http.ResponseWriter, r *http.Request, uid, agentID string) bool {
+	if s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
+		return true
+	}
+	serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
+	return false
 }
 
 func (s *Server) requireCLIConfigAgent(w http.ResponseWriter, r *http.Request, uid, agentID, cli string) (*protocol.CLIConfigSwitcherCapability, bool) {

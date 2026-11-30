@@ -75,5 +75,5 @@ func (s *Server) handleAutomationMailTest(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) claimAutomationMailTest(uid string) bool {
-	return s.actionRates.take("automation-mail-test\x00"+uid, 1, automationMailTestInterval)
+	return s.mailTestRates.take(uid, 1, automationMailTestInterval)
 }

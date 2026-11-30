@@ -76,7 +76,10 @@ Partition the recent session and run lists in the frontend:
 - `GET /api/sessions/{sid}` returns `{session}` in the same shape as the list.
   It uses the same owner check as chat history and returns `404` for a foreign
   or missing session.
-- No WebSocket frame change.
+- The optional `prompt_complete.contentTruncated` flag carries a Bridge-side
+  transcript limit to the Hub. A missing flag retains compatibility with
+  older Bridges. The Hub persists and broadcasts the same bounded content
+  with one visible notice when either side clips the transcript.
 - The Hub accepts chat completion only for the active run belonging to the
   authenticated Bridge session. It commits the terminal status, assistant
   message, and native thread binding together. Cancellation selects the run
@@ -91,6 +94,8 @@ Partition the recent session and run lists in the frontend:
   cancellation release the active buffer, and reconnects replay only active
   output. The Hub discards the Bridge's remaining buffers when it settles
   interrupted work after the reconnect grace period.
+- Streaming buffers retain a contiguous UTF-8 prefix. When the Hub cannot
+  reserve a buffer slot, live updates and final Bridge content still work.
 - Frontend local storage gains `codexBridge.activeSessionByAgent`.
 - Frontend local storage gains `codexBridge.activeOrchestrationRunByAgent`.
 

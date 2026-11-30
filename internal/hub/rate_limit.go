@@ -37,7 +37,7 @@ func (s *Server) allowAuthAttempt(r *http.Request, scope, username string, maxAt
 	case "register":
 		return s.registerRates.take(ip, user, maxAttempts, window)
 	default:
-		return s.actionRates.take(scope+"\x00"+ip+"\x00"+user, maxAttempts, window)
+		return s.cliConfigRates.take(scope+"\x00"+ip+"\x00"+user, maxAttempts, window)
 	}
 }
 

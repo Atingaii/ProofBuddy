@@ -121,6 +121,12 @@ func TestRateLimiterBoundsRetainedBuckets(t *testing.T) {
 	if !s.claimAutomationMailTest("new-account") || !s.registerRates.users.take("new-account", 1, time.Hour) {
 		t.Fatal("login traffic exhausted a separate limiter")
 	}
+	for i := range maxRateBuckets + 1 {
+		s.cliConfigRates.take(fmt.Sprintf("machine-%d", i), 1, time.Hour)
+	}
+	if s.claimAutomationMailTest("new-account") {
+		t.Fatal("model configuration reset the test-mail allowance")
+	}
 }
 
 func TestLoginRateLimitBindsTheUsernameAcrossAddresses(t *testing.T) {

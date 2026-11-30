@@ -76,10 +76,11 @@ type Server struct {
 	leasesMu sync.Mutex
 	leases   map[string]*browserSessionLease
 
-	loginRates    publicAuthRateLimits
-	registerRates publicAuthRateLimits
-	actionRates   requestRateLimiter
-	turnstile     turnstileVerifier
+	loginRates     publicAuthRateLimits
+	registerRates  publicAuthRateLimits
+	cliConfigRates requestRateLimiter
+	mailTestRates  requestRateLimiter
+	turnstile      turnstileVerifier
 
 	cliConfigMu      sync.Mutex
 	cliConfigPending map[string]cliConfigPendingRequest

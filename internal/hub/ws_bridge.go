@@ -364,7 +364,7 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypeSessionUpdate:
 		payload, err := protocol.Decode[protocol.SessionUpdatePayload](env)
-		if err == nil && s.acceptAssistantUpdate(ctx, agentID, env.Sid, payload) {
+		if err == nil && s.acceptAssistantUpdate(ctx, env.Sid, payload) {
 			s.pool.BroadcastToBrowsers(env.Sid, env)
 		}
 	case protocol.TypePromptComplete:
@@ -478,9 +478,11 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 	}
 	defer s.clearAssistantBuffer(env.Sid, active.ID)
 	content := payload.Content
-	var truncated bool
+	truncated := payload.ContentTruncated
 	if content == "" {
-		content, truncated = s.consumeAssistantBuffer(env.Sid, active.ID)
+		var bufferTruncated bool
+		content, bufferTruncated = s.consumeAssistantBuffer(env.Sid, active.ID)
+		truncated = truncated || bufferTruncated
 	}
 	if strings.TrimSpace(content) == "" {
 		const message = "runner completed without an assistant response"
@@ -500,7 +502,7 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 		return
 	}
 	if limit := s.assistantMessageLimit(); int64(len(content)) > limit {
-		content, truncated = content[:limit], true
+		content, truncated = protocol.ClipUTF8(content, int(limit)), true
 	}
 	if truncated {
 		content += assistantTruncationNotice
@@ -522,7 +524,9 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 		return
 	}
 	if completed {
-		s.pool.BroadcastToBrowsers(env.Sid, env)
+		payload.Content = content
+		payload.ContentTruncated = truncated
+		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypePromptComplete, env.Sid, payload))
 	}
 }
 

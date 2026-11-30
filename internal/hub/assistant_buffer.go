@@ -5,13 +5,14 @@ import (
 	"strings"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/store"
 )
 
 const (
 	defaultAssistantMessageBytes = 4 << 20
 	maxAssistantBufferBytes      = 64 << 20
 	maxAssistantBufferedSessions = 1024
-	assistantTruncationNotice    = "\n\n[truncated by hub]"
+	assistantTruncationNotice    = "\n\n[transcript truncated]"
 )
 
 type assistantBuffer struct {
@@ -29,7 +30,18 @@ func (s *Server) assistantMessageLimit() int64 {
 	return defaultAssistantMessageBytes
 }
 
-func (s *Server) acceptAssistantUpdate(ctx context.Context, agentID, sid string, payload protocol.SessionUpdatePayload) bool {
+func (s *Server) startAssistantBuffer(agentID, sid string, run store.Run) {
+	s.buffersMu.Lock()
+	defer s.buffersMu.Unlock()
+	if previous := s.buffers[sid]; previous != nil {
+		s.dropAssistantBuffer(sid, previous)
+	}
+	if len(s.buffers) < maxAssistantBufferedSessions {
+		s.buffers[sid] = &assistantBuffer{agentID: agentID, runID: run.ID, promptID: run.PromptID}
+	}
+}
+
+func (s *Server) acceptAssistantUpdate(ctx context.Context, sid string, payload protocol.SessionUpdatePayload) bool {
 	if payload.RunID == "" && payload.PromptID == "" {
 		return false
 	}
@@ -42,33 +54,24 @@ func (s *Server) acceptAssistantUpdate(ctx context.Context, agentID, sid string,
 	buffer := s.buffers[sid]
 	if buffer == nil || !matchesChatTurn(payload, buffer.runID, buffer.promptID) {
 		active, err := s.store.ActiveRunBySession(ctx, sid)
-		if err != nil || !matchesChatTurn(payload, active.ID, active.PromptID) {
-			return false
-		}
-		if buffer != nil {
-			s.dropAssistantBuffer(sid, buffer)
-		}
-		if part == "" || len(s.buffers) >= maxAssistantBufferedSessions || s.bufferBytes >= maxAssistantBufferBytes {
-			return true
-		}
-		buffer = &assistantBuffer{agentID: agentID, runID: active.ID, promptID: active.PromptID}
-		s.buffers[sid] = buffer
-	} else if part == "" {
+		return err == nil && matchesChatTurn(payload, active.ID, active.PromptID)
+	}
+	if part == "" {
 		return true
-	} else if payload.Delta == "" {
+	}
+	if payload.Delta == "" {
 		s.bufferBytes -= int64(buffer.content.Len())
 		buffer.content.Reset()
 		buffer.truncated = false
 	}
+	if buffer.truncated {
+		return true
+	}
 	remaining := min(s.assistantMessageLimit()-int64(buffer.content.Len()), maxAssistantBufferBytes-s.bufferBytes)
-	accepted := min(int64(len(part)), remaining)
-	if accepted < int64(len(part)) {
-		buffer.truncated = true
-	}
-	if accepted > 0 {
-		buffer.content.WriteString(part[:accepted])
-		s.bufferBytes += accepted
-	}
+	accepted := protocol.ClipUTF8(part, int(remaining))
+	buffer.truncated = len(accepted) < len(part)
+	buffer.content.WriteString(accepted)
+	s.bufferBytes += int64(len(accepted))
 	return true
 }
 

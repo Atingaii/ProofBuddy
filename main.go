@@ -376,6 +376,10 @@ func runEnroll(cfg *config.Config, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	name := strings.TrimSpace(*username)
+	if name == "" || fs.NArg() != 0 {
+		return errors.New("enroll requires --username for an existing account")
+	}
 
 	st, err := store.Open(cfg.Hub.DBPath)
 	if err != nil {
@@ -391,15 +395,11 @@ func runEnroll(cfg *config.Config, args []string) error {
 		value = store.NewToken("enr")
 	}
 	expiresAt := time.Now().Add(*ttl)
-	var userID string
-	if name := strings.TrimSpace(*username); name != "" {
-		user, err := st.UserByUsername(ctx, name)
-		if err != nil {
-			return fmt.Errorf("enrollment account %q: %w", name, err)
-		}
-		userID = user.ID
+	user, err := st.UserByUsername(ctx, name)
+	if err != nil {
+		return fmt.Errorf("enrollment account %q: %w", name, err)
 	}
-	if err := st.CreateEnrollTokenForUser(ctx, value, userID, "", &expiresAt); err != nil {
+	if err := st.CreateEnrollTokenForUser(ctx, value, user.ID, "", &expiresAt); err != nil {
 		return err
 	}
 	fmt.Println(value)

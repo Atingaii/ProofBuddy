@@ -317,6 +317,7 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 	}
 	m.sendSessionEnvelope(sid, protocol.MustEnvelope(protocol.TypePromptComplete, sid, protocol.PromptCompletePayload{
 		Content:             result.Content,
+		ContentTruncated:    accumulated.truncated,
 		Usage:               result.Usage,
 		RemoteThreadID:      result.RemoteThreadID,
 		RunID:               runID,

@@ -13,6 +13,11 @@ func TestEnrollCLIUsesTheSelectedAccount(t *testing.T) {
 	cfg := config.Default()
 	cfg.Hub.DBPath = filepath.Join(t.TempDir(), "hub.db")
 	ctx := t.Context()
+	for _, args := range [][]string{nil, {"owner"}, {"--username", "owner", "unexpected"}} {
+		if err := runEnroll(&cfg, args); err == nil {
+			t.Fatalf("enroll accepted incomplete or unexpected arguments: %v", args)
+		}
+	}
 	if err := runUser(&cfg, []string{"--username", "owner", "--password", "fixture-password"}); err != nil {
 		t.Fatal(err)
 	}

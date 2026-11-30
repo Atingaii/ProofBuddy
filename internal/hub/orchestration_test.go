@@ -2046,6 +2046,16 @@ func TestLegacyBridgeAdmitsWorkOnlyAfterClaimAndReconnect(t *testing.T) {
 	if s.pool.AgentOnline(legacy.ID) || s.pool.AgentSupportsUsageLedger(legacy.ID) {
 		t.Fatal("unowned connection reported work capabilities")
 	}
+	unfinished := createOrchestrationRun(t, st, ownerID, legacy.ID)
+	if err := st.UpdateOrchestrationRunStatus(ctx, unfinished.ID, store.OrchestrationRunning, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.settleOfflineBridge(ctx, legacy.ID, "previous run was interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := st.OrchestrationRunByID(ctx, unfinished.ID, ownerID); err != nil || updated.Status != store.OrchestrationFailed {
+		t.Fatalf("unowned connection kept historical work active: %+v, %v", updated, err)
+	}
 	if err := st.ClaimLegacyAgent(ctx, reg.MachineID, ownerID); err != nil {
 		t.Fatal(err)
 	}
