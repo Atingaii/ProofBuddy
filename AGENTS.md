@@ -23,6 +23,11 @@ prompt guidance). The public Hub is only a transport, auth, static UI, and SQLit
 persistence layer. The private Bridge owns workspace access and model
 credentials.
 
+Optional Antigravity and OpenCode ACP chat and versioned collaboration
+templates use the same Bridge. Project tasks keep their requirement revision,
+input snapshot and bound orchestration run. See [architecture](docs/architecture.md)
+and [project work](docs/features/project-work.md) for the execution contracts.
+
 ## Core Decisions
 
 1. **One Go module, one binary.** `codex-bridge hub` runs the public Hub and

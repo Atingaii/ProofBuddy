@@ -26,10 +26,12 @@ type acpClient struct {
 	stdin    io.WriteCloser
 	mu       sync.Mutex
 	nextID   int64
+	promptID int64
 	pending  map[int64]chan acpResponse
 	requests chan acpMessage
 	notifs   chan acpMessage
 	closed   bool
+	stopRead chan struct{}
 	wait     sync.Once
 	waitDone chan struct{}
 }
@@ -89,6 +91,7 @@ func startACPClient(ctx context.Context, command string, args []string, cwd stri
 		pending:  make(map[int64]chan acpResponse),
 		requests: make(chan acpMessage, 64),
 		notifs:   make(chan acpMessage, 128),
+		stopRead: make(chan struct{}),
 		waitDone: make(chan struct{}),
 	}
 	go c.read(stdout)
@@ -107,13 +110,16 @@ func (c *acpClient) request(ctx context.Context, method string, params any) (jso
 	id := c.nextID
 	ch := make(chan acpResponse, 1)
 	c.pending[id] = ch
+	if method == "session/prompt" {
+		c.promptID = id
+	}
 	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
 	b, err := json.Marshal(req)
 	if err == nil {
 		_, err = c.stdin.Write(append(b, '\n'))
 	}
 	if err != nil {
-		delete(c.pending, id)
+		c.finishRequest(id)
 		c.mu.Unlock()
 		return nil, err
 	}
@@ -124,9 +130,17 @@ func (c *acpClient) request(ctx context.Context, method string, params any) (jso
 		return res.result, res.err
 	case <-ctx.Done():
 		c.mu.Lock()
-		delete(c.pending, id)
+		c.finishRequest(id)
 		c.mu.Unlock()
 		return nil, ctx.Err()
+	}
+}
+
+// finishRequest requires c.mu.
+func (c *acpClient) finishRequest(id int64) {
+	delete(c.pending, id)
+	if c.promptID == id {
+		c.promptID = 0
 	}
 }
 
@@ -214,7 +228,7 @@ func (c *acpClient) read(stdout io.Reader) {
 			if id, ok := rawIDInt(msg.ID); ok {
 				c.mu.Lock()
 				ch := c.pending[id]
-				delete(c.pending, id)
+				c.finishRequest(id)
 				c.mu.Unlock()
 				if ch != nil {
 					var err error
@@ -224,12 +238,31 @@ func (c *acpClient) read(stdout io.Reader) {
 					ch <- acpResponse{result: msg.Result, err: err}
 				}
 			}
-		case msg.Method != "" && len(msg.ID) > 0:
-			// Agent->client request expecting a response.
-			c.requests <- msg
 		case msg.Method != "":
-			// Agent->client notification.
-			c.notifs <- msg
+			c.mu.Lock()
+			streaming := c.promptID != 0
+			c.mu.Unlock()
+			if !streaming {
+				// Setup can replay an entire transcript. Hub already has the
+				// browser history, and these are not part of a live prompt.
+				if len(msg.ID) > 0 {
+					if msg.Method == "session/request_permission" {
+						_ = c.respond(msg.ID, acpPermissionOutcome(""))
+					} else {
+						_ = c.respondError(msg.ID, -32601, "method is unavailable outside an active prompt")
+					}
+				}
+				continue
+			}
+			target := c.notifs
+			if len(msg.ID) > 0 {
+				target = c.requests
+			}
+			select {
+			case target <- msg:
+			case <-c.stopRead:
+				return
+			}
 		}
 	}
 }
@@ -244,6 +277,9 @@ func (c *acpClient) closeWithTimeout(timeout time.Duration) {
 	if terminate {
 		c.closed = true
 		_ = c.stdin.Close()
+		if c.stopRead != nil {
+			close(c.stopRead)
+		}
 	}
 	c.mu.Unlock()
 	if c.cmd == nil {

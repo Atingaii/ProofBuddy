@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestAutomationAccessMCPProtocolAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 20 {
+	if len(tools.Tools) != 24 {
 		t.Fatalf("tool count %d", len(tools.Tools))
 	}
 	for _, tool := range tools.Tools {
@@ -168,6 +169,48 @@ func TestAutomationAccessMCPProtocolAndRevocation(t *testing.T) {
 		if resp.StatusCode != 401 {
 			t.Fatalf("wrong credential accepted: %d", resp.StatusCode)
 		}
+	}
+}
+
+func TestRuntimeDiscoveryAgreesAcrossBrowserAndMCP(t *testing.T) {
+	s, _, uid, agentID := newOrchestrationTestServer(t)
+	bridge := NewBridgeConn(agentID, nil, 8, &protocol.BridgeCapabilities{
+		Chat: map[string]protocol.BridgeCLICapability{
+			"antigravity": {Available: true, BrowserApproval: true, ApprovalMode: "review-required"},
+		},
+		RuntimeDiscovery: &protocol.RuntimeDiscovery{Version: 1, Detected: []string{"antigravity"}},
+	}, "native-acp")
+	s.pool.RegisterAgent(bridge)
+	access := authedJSON(t, s, uid, "GET", "/api/automation/access", nil, http.StatusOK)
+	server := httptest.NewServer(s.httpSrv.Handler)
+	t.Cleanup(server.Close)
+	mcpSession := automationSDKClient(t, server.URL+"/mcp", access["token"].(string))
+
+	for _, expected := range [][]string{{"antigravity"}, {"antigravity", "opencode"}} {
+		payload := protocol.HeartbeatPayload{RuntimeDiscovery: &protocol.RuntimeDiscovery{Version: 1, Detected: expected}}
+		s.handleBridgeHeartbeat(context.Background(), bridge, protocol.MustEnvelope(protocol.TypeHeartbeat, "", payload))
+		web := authedJSON(t, s, uid, "GET", "/api/agents", nil, http.StatusOK)["agents"]
+		mcp := callAutomationSDK(t, mcpSession, "list_endpoints", map[string]any{"online": true}, false)["endpoints"]
+		if !reflect.DeepEqual(web, mcp) {
+			t.Fatalf("endpoint projection differs: web=%#v mcp=%#v", web, mcp)
+		}
+		endpoint := web.([]any)[0].(map[string]any)
+		capabilities := endpoint["capabilities"].(map[string]any)
+		detected := capabilities["runtimeDiscovery"].(map[string]any)["detected"].([]any)
+		if len(detected) != len(expected) {
+			t.Fatalf("heartbeat result = %v; want %v", detected, expected)
+		}
+		for i, id := range expected {
+			if detected[i] != id {
+				t.Fatalf("heartbeat result = %v; want %v", detected, expected)
+			}
+		}
+	}
+	// This machine can chat with Antigravity and has no Codex orchestration.
+	// Keep the existing meaning of the MCP "cli" filter.
+	limited := callAutomationSDK(t, mcpSession, "list_endpoints", map[string]any{"cli": "codex"}, false)["endpoints"].([]any)
+	if len(limited) != 0 {
+		t.Fatalf("chat runtime changed orchestration eligibility: %#v", limited)
 	}
 }
 func TestAutomationObservationOwnershipPagingAndCancellation(t *testing.T) {

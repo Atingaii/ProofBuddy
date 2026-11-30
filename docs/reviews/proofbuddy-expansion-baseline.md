@@ -1,0 +1,46 @@
+# ProofBuddy 多 Agent 重构验证记录
+
+## Linux ARM64 实机与本地 Hub
+
+| 验证 | 执行与断言 | 结果 |
+| --- | --- | --- |
+| ACP 恢复与审批 | `go test ./internal/bridge -run '^Test(ACP|MapACP)' -count=1`。夹具覆盖已存 ID、适配器无 session/load、拒绝或允许的选项缺失、永久选项和重复选项 ID | 新恢复和审批用例在修改前复现问题，修复后定向测试通过 |
+| 两条命令与零 CLI | 在隔离测试 HOME 和临时 Hub 上，由 `POST /api/bridge-tokens` 生成 `installCommand`、`connectCommand`，按序运行后查询 `GET /api/agents` | Bridge 在线、`runtimeDiscovery.detected=[]`，无 Codex/Claude 执行能力 |
+| 两条命令与单 CLI | 同样的测试环境只把机器现有的 `agy` 链接进 PATH。执行两个命令后查看端点能力 | Bridge 在线、`detected=["antigravity"]`。此结果证明自动发现 |
+| 原生 Codex 恢复 | 本机 Codex CLI 0.172.0。在临时目录使用只读沙箱运行 `exec --json`，再用首次返回的明确 ID 运行 `exec resume`。首轮要求记住随机文本，次轮复述。断言原生 ID 相同、文本正确、两轮 input/output 为正 | 通过 |
+| 前两节二进制 | Linux ARM64、Go 1.25.7，`CGO_ENABLED=0 go build`。测试安装器从临时 Hub 下载此二进制 | 主机架构及运行验证通过 |
+| 运行中的被动发现 | `TestEchoBridgeEndToEnd` 在已连接的测试 Bridge 的 PATH 里添加一个候选二进制 | 下次心跳刷新显示，执行能力保持独立 |
+| 机器 ID 并发首次启动 | `TestLoadMachineIDConcurrentFirstStart`，32 个同时启动的调用，重复 20 次 | 每组只有一个 ID，空状态保留并报错 |
+| 初始基础能力竞态检查 | Linux ARM64 Go race detector，隔离 GCC、Bridge 状态/ACP、Hub 心跳、反向 WS 集成 | 通过 |
+| 真实 Codex 逐轮接口 | 隔离 Hub、SQLite、Bridge 和 Codex 0.172.0 app-server。用 WebSocket 提问，关闭连接再问。将 Hub 的两轮输入/输出计数与原生日志的当轮增量逐项对比 | 通过。同一原生 ID，第一轮输入 16,453、输出 11，第二轮输入 16,488、输出 11 |
+| Antigravity 原生 ACP | 本机 agy 1.5.20。分别用两个独立进程握手，探测 `sessionCapabilities.resume`，按保存的 ID 续接 | 通过。原生响应分别上报当轮消耗与上下文水位 |
+| 同机两种聊天与重启续接 | 隔离 Hub 和实际 Bridge，明确创建 Antigravity 会话，验证常驻连问、重启 Bridge 后按同一 ID 续接。对比每轮 Hub 统计与原生 ACP 响应，验证同一机器的默认 Codex 聊天 | 通过。机器和原生线程 ID 未变，三轮总量为 11,085、11,207、11,461 |
+| Antigravity 原生审批的真链路 | 初测确认本机 agy 的 `always-proceed` 配置在默认会话模式下仍会放行。加入机器能力门禁后，以隔离 HOME 的明确审批配置运行真实 Hub/Bridge，通过认证的聊天 WS 拒绝创建验证文件 | 通过。收到原生审批请求，拒绝后目标文件未创建。同一原生会话重启续接、逐轮对账及默认 Codex 同时通过 |
+| 两条命令连接、重连和修复机器 | Linux ARM64，新 Hub 生成机器模式的两条命令。首次从无 CLI 的项目目录连接，随后在另一个目录重复连接。同 HOME 另建 Hub 账号并独立连接。关停原测试 Bridge 后用原端点生成修复命令 | 通过。重复连接保留机器、进程和原目录。账号隔离。修复复用原 Agent ID 和机器 ID |
+| Web 与 MCP 同一能力投影 | 通过正式的 Web 端点及 MCP Go SDK 读取，比较两次更新后的实际字段与旧 `cli` 编排过滤 | 通过 |
+| Bridge 替换后的持久尝试 | `TestBridgeReplacementFencesUncertainAttemptAndPreservesReadyGraph` 检查原实例重连、替换实例、原尝试标识、不确定状态和未发出的 ready 图 | 通过 |
+| 同一 active 尝试与运行时冲突 | `TestDurableTaskDuplicateDoesNotCancelActiveAttempt`、`TestDurableTaskRuntimeMismatchFailsBeforeExecution` | 通过。重复派发不重启原任务，运行时冲突在实际执行前报错 |
+| 原生 MCP 客户端 | `PROOFBRIDGE_TEST_REAL_CLIENTS=1`，使用 Codex 0.172.0 app-server 和 Claude Code 2.1.332，干净本机配置连临时 Hub | Codex 列出全部 24 项工具，包含项目知识检索；Claude Code 报告 Connected |
+| 原生 Skill 自然语言激活 | `PROOFBRIDGE_TEST_REAL_SKILL=1`，在隔离配置下加载现有 Skill 并发起有界只读请求 | Codex 测试模型 `gpt-6.1-sol` 超时。改用已在实际聊天验证的 `gpt-6.2-sol` 后，Codex 自动加载 Skill 并调用 `proofbridge_get_context`、`proofbridge_list_endpoints`，13.2 秒内完成。Claude Code 已连接 MCP，模型侧仍需登录 |
+| 三运行时持久编排 | 测试 Hub、同一真实 Bridge、真实 Antigravity 1.5.20 和 Codex/Claude 协议夹具。核对三方派发、原生审批后执行实际检查、ACP 用量、运行 ID 和跨轮的原生审查会话 ID | 通过。审查终端的结构化退出码为 `0`，首轮 ACP 用量为输入 `6600`、读缓存 `18977`、输出 `1996`。真实 Codex 加入同图的单独尝试在候选节点超时，Claude 未登录 |
+| 项目需求与交付 | 同一隔离 Hub/Bridge 混合测试中，从实际 Git 仓库的已记录目录新建项目及需求，保存原生审查命令，提交指定 SHA 并由测试所有者验收。修订需求后显式续接 | 通过。原任务保留相同 `runId`，返回最初的原生审查会话。接口测试覆盖越权、并发修订、错误 SHA 及过期交付 |
+| OpenCode 原生 MCP 与 Skill 同步 | Linux ARM64 的 OpenCode 2.4.3，两个本地 MCP 地址和受控本机模型端点。用新版清单重新打开同一个原生会话 | 通过。收到两个地址的真实 MCP 初始化；原生 Skill 工具前后读出两版正文；同一会话 ID 和原生审批保持有效 |
+| OpenCode 网关用量对账 | 真实 OpenCode ACP 和用户提供的测试网关，模型 `gpt-6.1-terra`。分开检查原生响应及真实 Hub `/api/sessions/{sid}/stats`，中途重启 Bridge | 通过。原生样本测得 5,148 未缓存输入、17 可见输出、32 推理、总量 5,197。Hub/Bridge 实测回合记录了 22,426 缓存读取及准确总量；同一原生上下文续接，未改默认用户配置 |
+| 同一网关的 Codex 与 Claude Code | 隔离配置使用 `gpt-6.1-terra`。分别用 Codex exec 和 Claude Code print 发出两条简短无工具请求。第二次调用明确指定第一次返回的原生 ID | 两个 CLI 均通过原生进程重启后的续聊并上报真实用量。Codex 两轮缓存读取 22,426、32,564，Claude Code 两轮输入 6,138、6,170。此行验证各自的独立原生入口 |
+| 项目知识增量 | 运行实际 Hub、Bridge 和 Antigravity 1.5.20，经本地转发检查两轮真实 ACP 请求。Codex 和 Claude 为确定性协议夹具 | 通过。首轮含初始已批准正文，次轮仅带新正文和版本目录，草案始终未派发。保留同一 `runId` 和 Antigravity 原生 ID，首轮 Git 交付由所有者验收 |
+| SQLite 升级与回退 | 从 Git `9e53806` 构建旧 ARM64 二进制，使用旧 Hub 和 `echo` Bridge 建立会话并做 SQLite 备份。升级 Hub，回退 Hub，再次升级，最后用旧 Hub 单独打开预升级备份 | 通过。旧 Bridge 重连，同一个 `sid` 持续写入。回退运行仍可读新旧聊天；再次升级保留新建的项目知识；备份仅含升级前历史。此用例以旧聊天及新增资料为主，未包含升级期间活跃的 v2 图 |
+
+两条命令测试使用隔离数据库、目录、临时凭据和运行进程。均已结束。日志和
+原生事件明细只保留在测试机，不入 Git。没有更改线上 Hub 或已有 Bridge。
+
+## 证据边界
+
+两条安装接入验证为 Linux ARM64 本地隔离环境，原生聊天连通验证使用与浏览器
+相同的认证 WebSocket 与 HTTP API。编排新增第三种运行时、多机调度、最终用量图
+和 MCP/Skill 功能的整体上线验收仍按
+[计划](../features/proofbuddy-multi-agent-roadmap.md)执行。
+
+agy Swarm 的 [工作台设计](../features/proofbuddy-multi-agent-workspace.md)
+通过独立复核。运行时发现界面通过前端单测、窄屏、键盘与嵌入资源检查，
+浏览器场景使用受控能力样例。既有自动化浏览器用例的 Skill 标签不一致，
+以及既有手机工具按钮动画过程的高度断言，仍需在后续前端切片解决。

@@ -96,6 +96,9 @@ type BridgeConfig struct {
 // bridge.runner is "acp". It selects the adapter command per CLI and controls
 // whether a local native `resume` command is offered (target B).
 type ACPConfig struct {
+	// AntigravityEnabled offers the local native ACP adapter as an optional chat
+	// runtime alongside the Bridge's default runner.
+	AntigravityEnabled bool `yaml:"antigravity_enabled"`
 	// CLI selects which adapter to spawn for chat sessions: "claude" or "codex".
 	CLI string `yaml:"cli"`
 	// ClaudeCommand/ClaudeArgs spawn the Claude Code ACP adapter.

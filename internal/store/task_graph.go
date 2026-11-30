@@ -572,9 +572,48 @@ func (s *Store) TaskDependencyEvidence(ctx context.Context, taskID string) (map[
 		if err := json.Unmarshal([]byte(raw), &evidence); err != nil {
 			evidence = map[string]any{}
 		}
+		if runEnd, ok := evidence["runEnd"].(map[string]any); ok {
+			delete(runEnd, "nativeBinding")
+		}
 		out[id] = evidence
 	}
 	return out, rows.Err()
+}
+
+// PreviousTaskNativeBinding uses the latest attempt for this exact lane.
+// Skipped and unsent tasks may lack an attempt, but an ambiguous attempt must
+// never be hidden by falling back to an older successful transcript.
+func (s *Store) PreviousTaskNativeBinding(ctx context.Context, runID string, generation int, task OrchestrationTask) (*protocol.TaskNativeBinding, bool, int64, error) {
+	var status, raw string
+	var promptSeq int64
+	err := s.db.QueryRowContext(ctx, `SELECT a.status, COALESCE(a.evidence_json, '{}'), COALESCE(json_extract(g.payload_json, '$.promptSeq'), 0)
+		FROM orchestration_task_graphs g
+		JOIN orchestration_tasks t ON t.graph_id = g.id
+		JOIN orchestration_task_attempts a ON a.id = t.current_attempt_id
+		WHERE g.run_id = ? AND g.generation < ? AND t.name = ? AND t.worker_slot = ?
+		ORDER BY g.generation DESC LIMIT 1`, runID, generation, task.Name, task.WorkerSlot).Scan(&status, &raw, &promptSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, 0, nil
+	}
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if !taskAttemptTerminal(status) {
+		return nil, true, 0, nil
+	}
+	var evidence struct {
+		RunEnd *protocol.RunEndData `json:"runEnd"`
+	}
+	if err := json.Unmarshal([]byte(raw), &evidence); err != nil {
+		return nil, true, 0, err
+	}
+	if evidence.RunEnd == nil {
+		return nil, true, 0, nil
+	}
+	if status != TaskSucceeded {
+		promptSeq = 0
+	}
+	return evidence.RunEnd.NativeBinding, true, promptSeq, nil
 }
 
 func (s *Store) MarkTaskDispatchFailed(ctx context.Context, taskID, attemptID, digest, reason string) error {
@@ -653,20 +692,20 @@ func refreshGraphStatusTx(ctx context.Context, tx *sql.Tx, graphID string, now i
 // RecoverTaskGraphs marks delivery-ambiguous work unknown and blocks its
 // dependants. It deliberately does not create a retry attempt.
 func (s *Store) RecoverTaskGraphs(ctx context.Context) (int64, error) {
-	return s.recoverTaskGraphs(ctx, "")
+	return s.recoverTaskGraphs(ctx, "", "hub restarted before terminal evidence was recorded")
 }
 
 // RecoverTaskGraphsForAgent performs the same conservative recovery for one
 // offline Bridge endpoint. It is used after Hub startup's reconnect grace so a
 // different endpoint that has already reconnected keeps its active attempt.
-func (s *Store) RecoverTaskGraphsForAgent(ctx context.Context, agentID string) (int64, error) {
+func (s *Store) RecoverTaskGraphsForAgent(ctx context.Context, agentID, reason string) (int64, error) {
 	if agentID == "" {
 		return 0, errors.New("agent id is required")
 	}
-	return s.recoverTaskGraphs(ctx, agentID)
+	return s.recoverTaskGraphs(ctx, agentID, reason)
 }
 
-func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, error) {
+func (s *Store) recoverTaskGraphs(ctx context.Context, agentID, reason string) (int64, error) {
 	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -674,7 +713,7 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, e
 	}
 	defer tx.Rollback()
 	activeTaskFilter := ""
-	args := []any{}
+	args := []any{reason}
 	if agentID != "" {
 		activeTaskFilter = ` AND task_id IN (
 			SELECT t.id
@@ -685,13 +724,13 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, e
 		)`
 		args = append(args, agentID)
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE orchestration_task_attempts SET status = 'unknown', error = 'hub restarted before terminal evidence was recorded' WHERE status IN ('dispatching','running')`+activeTaskFilter, args...)
+	res, err := tx.ExecContext(ctx, `UPDATE orchestration_task_attempts SET status = 'unknown', error = ? WHERE status IN ('dispatching','running')`+activeTaskFilter, args...)
 	if err != nil {
 		return 0, err
 	}
 	count, _ := res.RowsAffected()
 	taskFilter := ""
-	taskArgs := []any{now}
+	taskArgs := []any{reason, now}
 	if agentID != "" {
 		taskFilter = ` AND graph_id IN (
 			SELECT g.id FROM orchestration_task_graphs g
@@ -700,7 +739,7 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, e
 		)`
 		taskArgs = append(taskArgs, agentID)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET status = 'unknown', error = 'hub restarted before terminal evidence was recorded', updated_at = ? WHERE status IN ('dispatching','running')`+taskFilter, taskArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET status = 'unknown', error = ?, updated_at = ? WHERE status IN ('dispatching','running')`+taskFilter, taskArgs...); err != nil {
 		return 0, err
 	}
 	descendantFilter := ""

@@ -1782,9 +1782,15 @@ func TestBridgeHeartbeatRefreshesWorkingDirs(t *testing.T) {
 
 	s, st, _, agentID := newOrchestrationTestServer(t)
 	ctx := context.Background()
-	s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeHeartbeat, "", protocol.HeartbeatPayload{
+	conn := NewBridgeConn(agentID, nil, 1, &protocol.BridgeCapabilities{Runner: "echo"}, "test")
+	s.pool.RegisterAgent(conn)
+	s.handleBridgeHeartbeat(ctx, conn, protocol.MustEnvelope(protocol.TypeHeartbeat, "", protocol.HeartbeatPayload{
 		TS:          time.Now().Unix(),
 		WorkingDirs: []string{"/root/tencent", "/root/tencent/bridge", "/root/tencent/bridge", " "},
+		RuntimeDiscovery: &protocol.RuntimeDiscovery{
+			Version:  protocol.RuntimeDiscoveryVersion,
+			Detected: []string{"antigravity"},
+		},
 	}))
 	agent, err := st.AgentByID(ctx, agentID)
 	if err != nil {
@@ -1792,6 +1798,18 @@ func TestBridgeHeartbeatRefreshesWorkingDirs(t *testing.T) {
 	}
 	if len(agent.WorkingDirs) != 2 || agent.WorkingDirs[0] != "/root/tencent" || agent.WorkingDirs[1] != "/root/tencent/bridge" {
 		t.Fatalf("working dirs were not refreshed from heartbeat: %#v", agent.WorkingDirs)
+	}
+	info, ok := s.pool.AgentConnectionInfo(agentID)
+	if !ok || info.Capabilities.Runner != "echo" || info.Capabilities.RuntimeDiscovery == nil ||
+		len(info.Capabilities.RuntimeDiscovery.Detected) != 1 {
+		t.Fatalf("discovery update did not preserve registered capabilities: %+v", info)
+	}
+	current := NewBridgeConn(agentID, nil, 1, &protocol.BridgeCapabilities{Runner: "echo"}, "test")
+	s.pool.RegisterAgent(current)
+	s.pool.updateRuntimeDiscovery(conn, &protocol.RuntimeDiscovery{Version: protocol.RuntimeDiscoveryVersion, Detected: []string{"claude"}})
+	info, _ = s.pool.AgentConnectionInfo(agentID)
+	if info.Capabilities.RuntimeDiscovery != nil {
+		t.Fatal("superseded connection changed current runtime discovery")
 	}
 }
 
@@ -1999,6 +2017,58 @@ func TestRecoverInterruptedRunsPreservesReconnectedDurableAttempt(t *testing.T) 
 	}
 	if updatedRun.Status != store.OrchestrationRunning || updatedRun.FinishedAt != 0 {
 		t.Fatalf("reconnected run was recovered: %#v", updatedRun)
+	}
+}
+
+func TestBridgeReplacementFencesUncertainAttemptAndPreservesReadyGraph(t *testing.T) {
+	s, st, userID, agentID := newOrchestrationTestServer(t)
+	ctx := context.Background()
+	agent, err := st.AgentByID(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enroll := store.EnrollToken{UserID: userID}
+	reg := protocol.RegisterPayload{MachineID: agent.MachineID, Name: agent.Name, Instance: "original"}
+	if _, _, err := s.registerBridge(ctx, nil, reg, enroll); err != nil {
+		t.Fatal(err)
+	}
+	claimedRun := createOrchestrationRun(t, st, userID, agentID)
+	claimedGraph := createHubTaskGraph(t, st, claimedRun)
+	task, attempt, claimed, err := st.ClaimReadyTask(ctx, claimedGraph.Tasks[0].ID, "")
+	if err != nil || !claimed {
+		t.Fatalf("claim graph task: %v, %v", claimed, err)
+	}
+	waitingRun := createOrchestrationRun(t, st, userID, agentID)
+	waitingGraph := createHubTaskGraph(t, st, waitingRun)
+
+	if _, _, err := s.registerBridge(ctx, nil, reg, enroll); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.TaskGraphByRun(ctx, claimedRun.ID)
+	if err != nil || before.Tasks[0].Status != store.TaskDispatching {
+		t.Fatalf("same process changed the active attempt: %+v, %v", before, err)
+	}
+
+	reg.Instance = "replacement"
+	updated, conn, err := s.registerBridge(ctx, nil, reg, enroll)
+	if err != nil || updated.ID != agentID {
+		t.Fatalf("replacement registration: %+v, %v", updated, err)
+	}
+	if frame := <-conn.send; frame.Type != protocol.TypeRegistered {
+		t.Fatalf("registration ack was not first: %s", frame.Type)
+	}
+	ambiguous, err := st.TaskGraphByRun(ctx, claimedRun.ID)
+	if err != nil || ambiguous.Status != store.TaskGraphUnknown || ambiguous.Tasks[0].Status != store.TaskUnknown ||
+		ambiguous.Tasks[0].ID != task.ID || ambiguous.Tasks[0].CurrentAttemptID != attempt.ID ||
+		!strings.Contains(ambiguous.Tasks[0].Error, "bridge process restarted") {
+		t.Fatalf("replacement did not preserve and fence the attempt: %+v, %v", ambiguous, err)
+	}
+	if !s.pool.agentConnected(agentID) {
+		t.Fatal("replacement Bridge did not become current")
+	}
+	ready, err := st.ReadyTaskGraphsForAgent(ctx, agentID)
+	if err != nil || len(ready) != 1 || ready[0].ID != waitingGraph.ID {
+		t.Fatalf("only the unsent graph should remain dispatchable: %+v, %v", ready, err)
 	}
 }
 

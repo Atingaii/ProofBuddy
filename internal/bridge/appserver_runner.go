@@ -779,6 +779,10 @@ func (r *CodexAppServerRunner) readEvents(ctx context.Context, client *appServer
 					continue
 				}
 				if msg.Method == "thread/tokenUsage/updated" {
+					threadID, turnID := scope.current()
+					if threadID == "" || turnID == "" || appServerMessageThreadID(msg) != threadID || appServerMessageTurnID(msg) != turnID {
+						continue
+					}
 					if raw := tokenUsage.observe(msg.Params["tokenUsage"]); len(raw) > 0 {
 						result.Usage = raw
 					}

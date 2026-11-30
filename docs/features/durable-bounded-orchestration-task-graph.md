@@ -110,6 +110,26 @@ CLI assignment, while the Hub retains the whole-run round budget. A run
 configured for four rounds therefore executes up to four generations of the
 fixed graph and carries each review handoff into the next generation.
 
+### Bridge process replacement
+
+A Bridge reconnect with the same instance retains the current execution and can
+flush its in-memory results. A registration with the same machine identity and
+a different nonempty Bridge instance fences the old connection before the new one
+accepts work. Hub settles rejected or uncertain delivery using the persisted
+task graph. A task already claimed but lacking terminal evidence becomes
+`unknown`; dependent nodes stop. A ready task remains eligible for dispatch
+because its claim was never sent or was rolled back after a failed send.
+
+Registration and disconnect/startup settlement share a guard so an old timeout
+cannot overwrite work already admitted on a new connection. A disconnected
+Bridge that stays offline past the existing grace period uses the same
+uncertain-delivery settlement. This transition retains task and attempt IDs.
+If the same attempt arrives again while the native task is still active, the
+Bridge leaves the original execution running. Duplicate receipts after a
+terminal transition remain part of the reconciliation work.
+Automatic retries of unknown side effects require the future reconciliation
+contract in [PB-06](proofbuddy-multi-agent-roadmap.md#pb-06--执行恢复与调度).
+
 The internal `maxTurns=1` assignment is only a runner envelope for one graph
 node. Prompt composition and browser rendering must use task-graph
 `round`/`maxRounds` for user-visible round semantics. A node must never be told

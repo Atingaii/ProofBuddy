@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/rollout"
@@ -65,6 +66,7 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 	var w http.ResponseWriter = response
 	startReq := orchestrationStartRequest{
 		ExecutionMode:                req.ExecutionMode,
+		Template:                     req.Template,
 		NativeUserInputClientVersion: req.NativeUserInputClientVersion,
 		AgentID:                      req.AgentID,
 		Title:                        req.Title,
@@ -79,6 +81,7 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		MaxTurns:                     req.MaxTurns,
 		Files:                        req.Files,
 		WorkerProfiles:               nil,
+		ProjectTask:                  req.ProjectTask,
 	}
 	if user, err := s.store.UserByID(ctx, uid); err == nil {
 		startReq.PlanWorkspace = s.featureEnabled(rollout.FeatureOrchestrationPlanWorkspace, user)
@@ -104,6 +107,10 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
+	if caps, _ := s.pool.AgentCapabilities(agentID); normalized.Template != "" && !collaborationTemplateAvailable(caps, normalized.Template) {
+		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", errCollaborationTemplateUnavailable.Error())
+		return store.OrchestrationRun{}, response.failure()
+	}
 	if err := s.validateVerificationCapability(agentID, normalized.Profile, normalized.VerificationMode); err != nil {
 		serverutil.WriteError(w, http.StatusConflict, "VERIFICATION_CAPABILITY_UNAVAILABLE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
@@ -126,7 +133,7 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 	normalized.WorkerProfiles = profiles
 	files := orchestrationFileMeta(normalized.Files)
 	run, err := s.store.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
-		ExecutionMode: normalized.ExecutionMode, UserID: uid, AutomationSubmissionID: submissionID,
+		ExecutionMode: normalized.ExecutionMode, Template: normalized.Template, UserID: uid, AutomationSubmissionID: submissionID,
 		AgentID:                 agentID,
 		Title:                   normalized.Title,
 		Mode:                    normalized.Mode,
@@ -140,8 +147,13 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		MaxTurns:                normalized.MaxTurns,
 		Files:                   files,
 		WorkerProfiles:          normalized.WorkerProfiles,
+		ProjectTask:             normalized.ProjectTask,
 	})
 	if err != nil {
+		if req.ProjectTask != nil && (errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrProjectArchived)) {
+			serverutil.WriteError(w, http.StatusConflict, "PROJECT_TASK_CHANGED", "the project task changed before execution was accepted")
+			return store.OrchestrationRun{}, response.failure()
+		}
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create orchestration run")
 		return store.OrchestrationRun{}, response.failure()
 	}
@@ -159,6 +171,7 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	var w http.ResponseWriter = response
 	startReq := orchestrationStartRequest{
 		ExecutionMode:                req.ExecutionMode,
+		Template:                     run.Template,
 		NativeUserInputClientVersion: req.NativeUserInputClientVersion,
 		AgentID:                      req.AgentID,
 		Title:                        req.Title,
@@ -173,6 +186,27 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 		MaxTurns:                     req.MaxTurns,
 		Files:                        req.Files,
 		WorkerProfiles:               nil,
+	}
+	projectScope, err := s.projectTaskForContinuation(ctx, uid, run, req)
+	if err != nil {
+		return store.OrchestrationRun{}, err
+	}
+	if projectScope != nil {
+		startReq.ProjectTask = projectScope
+		startReq.CWD = projectScope.CWD
+		req.WorkerProfilePresetIDs = nil
+	}
+	if req.Template != "" && req.Template != run.Template {
+		serverutil.WriteError(w, http.StatusBadRequest, "BAD_COLLABORATION_TEMPLATE", "follow-up must retain the original collaboration template")
+		return store.OrchestrationRun{}, response.failure()
+	}
+	if err := validateTemplateFollowUp(run, req); err != nil {
+		serverutil.WriteError(w, http.StatusBadRequest, "BAD_COLLABORATION_TEMPLATE", "follow-up must retain the original directory and participant configuration")
+		return store.OrchestrationRun{}, response.failure()
+	}
+	if run.Template != "" {
+		req.WorkerProfilePresetIDs = nil
+		startReq.CWD = run.CWD
 	}
 	// Execution policy belongs to the original run and cannot change on follow-up.
 	if req.ExecutionMode != "" && req.ExecutionMode != run.ExecutionMode {
@@ -246,6 +280,10 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	}
 	if err := s.validateOrchestrationCapabilities(agentID, normalized.WorkerPair); err != nil {
 		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", err.Error())
+		return store.OrchestrationRun{}, response.failure()
+	}
+	if caps, _ := s.pool.AgentCapabilities(agentID); normalized.Template != "" && !collaborationTemplateAvailable(caps, normalized.Template) {
+		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", errCollaborationTemplateUnavailable.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
 	if err := s.validateVerificationCapability(agentID, normalized.Profile, normalized.VerificationMode); err != nil {
@@ -329,4 +367,15 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	run.Error = ""
 	run.FinishedAt = 0
 	return run, nil
+}
+
+func validateTemplateFollowUp(run store.OrchestrationRun, req orchestrationCreateRequest) error {
+	if run.Template == "" {
+		return nil
+	}
+	cwd := strings.TrimSpace(req.CWD)
+	if (cwd != "" && cwd != strings.TrimSpace(run.CWD) && cwd != run.RunCWD) || len(req.WorkerProfilePresetIDs) > 0 || len(req.WorkerProfileEfforts) > 0 || len(req.WorkerProfileModels) > 0 {
+		return errors.New("follow-up must retain the original directory and participant configuration")
+	}
+	return nil
 }

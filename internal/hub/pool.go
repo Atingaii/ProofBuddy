@@ -2,6 +2,7 @@ package hub
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,6 +12,8 @@ import (
 )
 
 var ErrAgentOffline = errors.New("agent offline")
+var errChatRuntimeUnavailable = errors.New("the selected chat runtime is unavailable on this machine")
+var errCollaborationTemplateUnavailable = errors.New("the selected machine must support this durable collaboration template with browser review")
 
 type Pool struct {
 	mu                    sync.RWMutex
@@ -63,6 +66,25 @@ func (p *Pool) CurrentAgent(agentID string, conn *BridgeConn) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.agents[agentID] == conn
+}
+
+func (p *Pool) updateRuntimeDiscovery(conn *BridgeConn, discovery *protocol.RuntimeDiscovery) {
+	if discovery == nil || discovery.Version != protocol.RuntimeDiscoveryVersion ||
+		discovery.Detected == nil || len(discovery.Detected) > 32 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.agents[conn.agentID] != conn || conn.capabilities == nil {
+		return
+	}
+	previous := conn.capabilities.RuntimeDiscovery
+	if previous != nil && previous.Version == discovery.Version && slices.Equal(previous.Detected, discovery.Detected) {
+		return
+	}
+	capabilities := *conn.capabilities
+	capabilities.RuntimeDiscovery = discovery
+	conn.capabilities = &capabilities
 }
 
 func (p *Pool) AgentSupportsUsageLedger(agentID string) bool {
@@ -119,6 +141,65 @@ func (p *Pool) SendToAgent(agentID string, env protocol.Envelope) error {
 		return ErrAgentOffline
 	}
 	return conn.Send(env)
+}
+
+func (p *Pool) sendToChatAgent(agentID, runtime string, env protocol.Envelope) error {
+	if runtime == "" {
+		return p.SendToAgent(agentID, env)
+	}
+	p.mu.RLock()
+	conn := p.agents[agentID]
+	available := conn != nil && conn.acceptingWork() && chatRuntimeAvailable(conn.capabilities, runtime)
+	p.mu.RUnlock()
+	if !available {
+		return errChatRuntimeUnavailable
+	}
+	return conn.Send(env)
+}
+
+func chatRuntimeAvailable(caps *protocol.BridgeCapabilities, runtime string) bool {
+	if caps == nil {
+		return false
+	}
+	capability := caps.Chat[runtime]
+	return capability.Available && capability.BrowserApproval && capability.ApprovalMode == "review-required"
+}
+
+func (p *Pool) sendToCollaborationAgent(agentID, template string, projectTaskVersion int, env protocol.Envelope) error {
+	if template == "" && projectTaskVersion == 0 {
+		return p.SendToAgent(agentID, env)
+	}
+	p.mu.RLock()
+	conn := p.agents[agentID]
+	available := conn != nil && conn.acceptingWork()
+	if available && template != "" {
+		available = collaborationTemplateAvailable(conn.capabilities, template)
+	}
+	if available && projectTaskVersion > 0 {
+		available = projectTaskRuntimeAvailable(conn.capabilities, projectTaskVersion)
+	}
+	p.mu.RUnlock()
+	if !available {
+		return errCollaborationTemplateUnavailable
+	}
+	return conn.Send(env)
+}
+
+func projectTaskRuntimeAvailable(caps *protocol.BridgeCapabilities, version int) bool {
+	return caps != nil && caps.DurableTaskGraph && caps.ProjectTasks >= version
+}
+
+func collaborationTemplateAvailable(caps *protocol.BridgeCapabilities, template string) bool {
+	if caps == nil || !caps.DurableTaskGraph || !slices.Contains(caps.CollaborationTemplates, template) {
+		return false
+	}
+	for _, runtime := range []string{"codex", "claude", protocol.ChatRuntimeAntigravity} {
+		capability := caps.Orchestration[runtime]
+		if !capability.Available || !capability.BrowserApproval || capability.ApprovalMode != "review-required" {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Pool) AddBrowser(sid string, conn *BrowserConn) {

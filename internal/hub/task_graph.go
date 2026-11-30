@@ -585,6 +585,17 @@ func (s *Server) createAndDispatchTaskGraphAfter(ctx context.Context, run store.
 	}
 	baseDigest := taskPayloadDigest(string(baseJSON))
 	specs := orchestrationTaskSpecs(baseDigest, payload.WorkerPair, payload.Mode, payload.PlanWorkspace, payload.Round > 1)
+	if payload.Template == protocol.CollaborationTemplateThreeRuntimes {
+		for i := range specs {
+			if specs[i].Name == "review" {
+				const instruction = "Independently review the integrated workspace and rerun the relevant acceptance checks. Report concrete findings and command evidence. Preserve the source files and hand any required fixes back to the implementation lanes. Return resolved, needs_next, or blocked. The independent verification pass decides final acceptance."
+				raw, _ := json.Marshal(orchestrationTaskInstruction{Instruction: instruction})
+				specs[i].WorkerSlot = protocol.OrchestrationAntigravitySlot
+				specs[i].PayloadJSON = string(raw)
+				specs[i].PayloadDigest = taskPayloadDigest(baseDigest, specs[i].WorkerSlot, specs[i].PayloadJSON)
+			}
+		}
+	}
 	var graph store.OrchestrationTaskGraph
 	created := true
 	if previousGraphID == "" {
@@ -625,6 +636,9 @@ func (s *Server) dispatchReadyTaskGraph(ctx context.Context, run store.Orchestra
 			continue
 		}
 		if err := s.dispatchTaskAttempt(ctx, run, graph, task, attempt); err != nil {
+			if errors.Is(err, errTaskNativeBindingUnavailable) {
+				return s.failUnresumableTask(ctx, run, task, attempt, err)
+			}
 			if requeueErr := s.store.RequeueUnsentTask(ctx, task.ID, attempt.ID, task.PayloadDigest, err.Error()); requeueErr != nil {
 				slog.Error("[hub] requeue unsent orchestration task failed", "run_id", run.ID, "task_id", task.ID, "error", requeueErr)
 			}
@@ -634,6 +648,25 @@ func (s *Server) dispatchReadyTaskGraph(ctx context.Context, run store.Orchestra
 		}
 	}
 	return firstErr
+}
+
+var errTaskNativeBindingUnavailable = errors.New("saved native session is unavailable or does not match this collaboration lane")
+
+func (s *Server) failUnresumableTask(ctx context.Context, run store.OrchestrationRun, task store.OrchestrationTask, attempt store.OrchestrationTaskAttempt, reason error) error {
+	if err := s.store.MarkTaskDispatchFailed(ctx, task.ID, attempt.ID, task.PayloadDigest, reason.Error()); err != nil {
+		return err
+	}
+	changed, err := s.store.UpdateOrchestrationRunStatusIfAllowed(ctx, run.ID, store.OrchestrationFailed, reason.Error())
+	if err != nil || !changed {
+		return err
+	}
+	event, err := s.store.AddOrchestrationEvent(ctx, store.OrchestrationEvent{
+		RunID: run.ID, Kind: "run.error", Source: "hub", Status: store.OrchestrationFailed, Error: reason.Error(),
+	})
+	if err == nil {
+		s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
+	}
+	return err
 }
 
 func (s *Server) dispatchReadyTaskGraphsForAgent(ctx context.Context, agentID string) {
@@ -658,6 +691,9 @@ func (s *Server) dispatchTaskAttempt(ctx context.Context, run store.Orchestratio
 	var payload protocol.OrchestrationStartPayload
 	if err := json.Unmarshal([]byte(graph.PayloadJSON), &payload); err != nil {
 		return fmt.Errorf("decode durable task payload: %w", err)
+	}
+	if payload.Template != run.Template {
+		return fmt.Errorf("%w: saved task template changed", errTaskNativeBindingUnavailable)
 	}
 	var instruction orchestrationTaskInstruction
 	if err := json.Unmarshal([]byte(task.PayloadJSON), &instruction); err != nil {
@@ -684,8 +720,8 @@ func (s *Server) dispatchTaskAttempt(ctx context.Context, run store.Orchestratio
 	// non-graph relay). Carrying it here would make the new id look resumable
 	// before Claude has ever created its transcript.
 	//
-	// Node handoffs are carried through compact dependency evidence and the
-	// graph context above. Native ids must never cross an attempt boundary.
+	// Node handoffs use compact evidence. Legacy nodes start with attempt-local
+	// native IDs, and template nodes may restore only their own previous lane.
 	payload.CodexThreadID = ""
 	payload.CodexThreadIDs = nil
 	payload.ClaudeStarted = false
@@ -693,12 +729,43 @@ func (s *Server) dispatchTaskAttempt(ctx context.Context, run store.Orchestratio
 	payload.ClaudeStartedSlots = nil
 	payload.RunCWD = ""
 	payload.Resume = false
+	runtime := protocol.OrchestrationSlotCLI(payload.Template, task.WorkerSlot)
+	var precedingPromptSeq int64
+	if payload.Template != "" || payload.ProjectTask != nil {
+		binding, previousAttempt, promptSeq, err := s.store.PreviousTaskNativeBinding(ctx, run.ID, graph.Generation, task)
+		if err != nil {
+			return err
+		}
+		payload.RunCWD = run.RunCWD
+		if previousAttempt {
+			if binding == nil || binding.Runtime != runtime || binding.Slot != task.WorkerSlot || strings.TrimSpace(binding.SessionID) == "" || binding.CWD == "" || (payload.RunCWD != "" && binding.CWD != payload.RunCWD) {
+				return fmt.Errorf("%w: %s (%s)", errTaskNativeBindingUnavailable, task.Name, task.WorkerSlot)
+			}
+			payload.NativeBinding = binding
+			payload.RunCWD = binding.CWD
+			payload.Resume = true
+			precedingPromptSeq = promptSeq
+		}
+	}
+	projectTaskVersion := 0
+	if payload.ProjectTask != nil {
+		projectTaskVersion = 1
+		material, err := s.projectTaskRunContext(ctx, run.ID, payload.PromptSeq, precedingPromptSeq)
+		if err != nil {
+			return err
+		}
+		if material != "" {
+			payload.ProjectInputContext = material
+			projectTaskVersion = protocol.ProjectTaskContextVersion
+		}
+	}
 	maxRounds := payload.MaxRounds
 	payload.MaxTurns = 1
 	payload.TaskGraph = &protocol.TaskGraphPayload{ID: graph.ID, Generation: graph.Generation, Round: payload.Round, MaxRounds: maxRounds, ParallelLimit: graph.ParallelLimit, Tasks: []protocol.TaskPayload{{
-		ID: task.ID, AttemptID: attempt.ID, Name: task.Name, Role: task.Role, WorkerSlot: task.WorkerSlot, PayloadDigest: task.PayloadDigest, Dependencies: task.Dependencies,
+		ID: task.ID, AttemptID: attempt.ID, Name: task.Name, Role: task.Role, WorkerSlot: task.WorkerSlot,
+		Runtime: runtime, PayloadDigest: task.PayloadDigest, Dependencies: task.Dependencies,
 	}}}
-	if err := s.pool.SendToAgent(run.AgentID, protocol.MustEnvelope(protocol.TypeOrchestrationStart, "", payload)); err != nil {
+	if err := s.pool.sendToCollaborationAgent(run.AgentID, run.Template, projectTaskVersion, protocol.MustEnvelope(protocol.TypeOrchestrationStart, "", payload)); err != nil {
 		return err
 	}
 	s.dispatchOrchestrationMessages(ctx, run)

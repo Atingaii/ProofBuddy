@@ -73,6 +73,9 @@ bridge:
   # native CLI in the workspace. The adapters are installed by the user
   # (Claude: npx @zed-industries/claude-code-acp; Codex: codex-acp binary).
   acp:
+    # Offer Antigravity chat when agy >= 1.5.0 is installed and the Bridge uses
+    # review-required mode. Native sign-in happens on this machine.
+    antigravity_enabled: false
     cli: claude
     claude_command: "npx"
     claude_args: ["-y", "@zed-industries/claude-code-acp"]

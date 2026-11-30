@@ -3,6 +3,7 @@ package hub
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +56,7 @@ type Server struct {
 	automationInteractions *automationInteractionBroker
 	// Serializes live instruction acceptance with graph completion. No model I/O waits.
 	orchestrationInputMu sync.Mutex
+	bridgeRecoveryMu     sync.Mutex
 	usageSyncMu          sync.Mutex
 	usageSyncRequested   map[string]time.Time
 	cfg                  *config.Config
@@ -133,6 +135,8 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	mux.HandleFunc("POST /api/agents/{agentID}/cli-config/official-reset", s.withAuth(s.handleResetCLIConfig))
 	mux.HandleFunc("GET /api/agents/{agentID}/cli-config/official-models", s.withAuth(s.handleOfficialCLIModels))
 	mux.HandleFunc("POST /api/bridge-tokens", s.withAuth(s.handleCreateBridgeToken))
+	mux.HandleFunc("GET /api/agents/{agentID}/runtime-assets", s.withAuth(s.handleGetRuntimeAssets))
+	mux.HandleFunc("PUT /api/agents/{agentID}/runtime-assets", s.withAuth(s.handlePutRuntimeAssets))
 	mux.HandleFunc("GET /downloads/releases/{name}", s.handleManagedDownload)
 	mux.HandleFunc("GET /install.sh", s.handleInstallScript)
 	mux.HandleFunc("GET /downloads/codex-bridge-linux-amd64", s.handleBridgeBinaryDownload)
@@ -144,8 +148,35 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	mux.HandleFunc("PATCH /api/sessions/{sid}", s.withAuth(s.handleUpdateSession))
 	mux.HandleFunc("DELETE /api/sessions/{sid}", s.withAuth(s.handleDeleteSession))
 	mux.HandleFunc("GET /api/sessions/{sid}/messages", s.withAuth(s.handleMessages))
+	mux.HandleFunc("GET /api/sessions/{sid}/stats", s.withAuth(s.handleChatUsage))
 	mux.HandleFunc("GET /api/sessions/{sid}/runs", s.withAuth(s.handleRuns))
 	mux.HandleFunc("POST /api/sessions/{sid}/share", s.withAuth(s.handleShareSession))
+	mux.HandleFunc("GET /api/projects", s.withAuth(s.handleListProjects))
+	mux.HandleFunc("GET /api/inbox", s.withAuth(s.handleInbox))
+	mux.HandleFunc("GET /api/assistant", s.withAuth(s.handleGetDefaultAssistant))
+	mux.HandleFunc("POST /api/assistant", s.withAuth(s.handleCreateDefaultAssistant))
+	mux.HandleFunc("GET /api/assistant/routes", s.withAuth(s.handleListAssistantRoutes))
+	mux.HandleFunc("POST /api/assistant/routes", s.withAuth(s.handleProposeAssistantRoute))
+	mux.HandleFunc("POST /api/assistant/routes/{routeID}/accept", s.withAuth(s.handleAcceptAssistantRoute))
+	mux.HandleFunc("POST /api/assistant/routes/{routeID}/reject", s.withAuth(s.handleRejectAssistantRoute))
+	mux.HandleFunc("POST /api/projects", s.withAuth(s.handleCreateProject))
+	mux.HandleFunc("GET /api/projects/{projectID}", s.withAuth(s.handleGetProject))
+	mux.HandleFunc("POST /api/projects/{projectID}/archive", s.withAuth(s.handleArchiveProject))
+	mux.HandleFunc("GET /api/projects/{projectID}/knowledge", s.withAuth(s.handleListProjectKnowledge))
+	mux.HandleFunc("POST /api/projects/{projectID}/knowledge", s.withAuth(s.handleSaveProjectKnowledge))
+	mux.HandleFunc("GET /api/projects/{projectID}/knowledge/{entryID}/versions", s.withAuth(s.handleListProjectKnowledgeVersions))
+	mux.HandleFunc("POST /api/projects/{projectID}/knowledge/{entryID}/versions", s.withAuth(s.handleSaveProjectKnowledge))
+	mux.HandleFunc("POST /api/projects/{projectID}/knowledge/{entryID}/approve", s.withAuth(s.handleApproveProjectKnowledge))
+	mux.HandleFunc("POST /api/projects/{projectID}/requirements", s.withAuth(s.handleCreateRequirement))
+	mux.HandleFunc("GET /api/projects/{projectID}/requirements/{requirementID}", s.withAuth(s.handleGetRequirement))
+	mux.HandleFunc("POST /api/projects/{projectID}/requirements/{requirementID}/revisions", s.withAuth(s.handleReviseRequirement))
+	mux.HandleFunc("POST /api/projects/{projectID}/tasks", s.withAuth(s.handleCreateProjectTask))
+	mux.HandleFunc("GET /api/projects/{projectID}/tasks/{taskID}", s.withAuth(s.handleGetProjectTask))
+	mux.HandleFunc("GET /api/projects/{projectID}/tasks/{taskID}/context", s.withAuth(s.handleGetProjectTaskContext))
+	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/runs", s.withAuth(s.handleRunProjectTask))
+	mux.HandleFunc("GET /api/projects/{projectID}/tasks/{taskID}/deliveries", s.withAuth(s.handleListProjectDeliveries))
+	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries", s.withAuth(s.handleSubmitProjectDelivery))
+	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries/{deliveryID}/accept", s.withAuth(s.handleAcceptProjectDelivery))
 	mux.HandleFunc("GET /api/orchestrations", s.withAuth(s.handleListOrchestrations))
 	mux.HandleFunc("POST /api/orchestrations", s.withAuth(s.handleCreateOrchestration))
 	mux.HandleFunc("GET /api/orchestrations/{runID}", s.withAuth(s.handleGetOrchestration))
@@ -275,32 +306,8 @@ func (s *Server) recoverInterruptedRuns(ctx context.Context) {
 		return
 	}
 	for _, agentID := range agentIDs {
-		if s.pool.agentConnected(agentID) {
-			slog.Info("[hub] preserved active work for reconnected Bridge", "agent_id", agentID)
-			continue
-		}
-		_ = s.store.FailOrchestrationMessagesForAgent(sweepCtx, agentID, "Bridge unavailable after Hub recovery; instruction delivery uncertain, automatic retry disabled")
-		if n, err := s.store.RecoverTaskGraphsForAgent(sweepCtx, agentID); err != nil {
-			slog.Error("[hub] durable task graph recovery failed", "agent_id", agentID, "error", err)
-			continue
-		} else if n > 0 {
-			slog.Warn("[hub] marked ambiguous durable task attempts unknown", "agent_id", agentID, "count", n)
-		}
-		if n, err := s.store.MarkActiveRunsForAgentFailed(sweepCtx, agentID, "Hub restarted and Bridge did not reconnect within the recovery grace"); err != nil {
-			slog.Error("[hub] startup chat recovery failed", "agent_id", agentID, "error", err)
-		} else if n > 0 {
-			slog.Warn("[hub] marked interrupted chat runs failed at startup", "agent_id", agentID, "count", n)
-		}
-		if err := s.store.SettleCancelingOrchestrationRunsForAgent(sweepCtx, agentID, "Hub restarted and Bridge did not reconnect within the recovery grace"); err != nil {
-			slog.Error("[hub] startup cancellation recovery failed", "agent_id", agentID, "error", err)
-		}
-		runs, err := s.store.MarkActiveOrchestrationRunsForAgentFailed(sweepCtx, agentID, "Hub restarted and Bridge did not reconnect within the recovery grace")
-		if err != nil {
-			slog.Error("[hub] startup orchestration recovery failed", "agent_id", agentID, "error", err)
-			continue
-		}
-		if len(runs) > 0 {
-			slog.Warn("[hub] marked interrupted orchestration runs failed at startup", "agent_id", agentID, "count", len(runs))
+		if err := s.settleOfflineBridge(sweepCtx, agentID, "Hub restarted and Bridge did not reconnect within the recovery grace"); err != nil {
+			slog.Error("[hub] startup Bridge work recovery failed", "agent_id", agentID, "error", err)
 		}
 	}
 	if n, deleteErr := s.store.DeleteSettledRequestedOrchestrationRuns(sweepCtx); deleteErr != nil {
@@ -530,17 +537,21 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request, uid string
 		return
 	}
 	out := make([]agentResponse, 0, len(agents))
-	for i := range agents {
-		item := agentResponse{Agent: agents[i]}
-		if connection, ok := s.pool.AgentConnectionInfo(agents[i].ID); ok {
-			item.Online = true
-			item.Capabilities = connection.Capabilities
-			item.Version = connection.Version
-			item.ConnectedAt = connection.ConnectedAt
-		}
-		out = append(out, item)
+	for _, agent := range agents {
+		out = append(out, s.connectedAgentResponse(agent))
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"agents": out})
+}
+
+func (s *Server) connectedAgentResponse(agent store.Agent) agentResponse {
+	item := agentResponse{Agent: agent}
+	if connection, online := s.pool.AgentConnectionInfo(agent.ID); online {
+		item.Online = true
+		item.Capabilities = connection.Capabilities
+		item.Version = connection.Version
+		item.ConnectedAt = connection.ConnectedAt
+	}
+	return item
 }
 
 type agentResponse struct {
@@ -585,9 +596,14 @@ func (s *Server) handleCreateBridgeToken(w http.ResponseWriter, r *http.Request,
 		Name              string `json:"name"`
 		TTL               string `json:"ttl"`
 		PermissionProfile string `json:"permissionProfile"`
+		ConnectionMode    string `json:"connectionMode"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid bridge token payload")
+		return
+	}
+	if req.ConnectionMode != "" && req.ConnectionMode != protocol.BridgeConnectionModeMachine {
+		serverutil.WriteError(w, http.StatusBadRequest, "BAD_CONNECTION_MODE", "connectionMode must be machine or omitted")
 		return
 	}
 	ttl := 24 * time.Hour
@@ -627,7 +643,7 @@ func (s *Server) handleCreateBridgeToken(w http.ResponseWriter, r *http.Request,
 	}
 	value := store.NewToken("enr")
 	expiresAt := time.Now().Add(ttl)
-	if err := s.store.CreateEnrollTokenForUser(r.Context(), value, uid, label, &expiresAt); err != nil {
+	if err := s.store.CreateEnrollTokenForUserWithMode(r.Context(), value, uid, label, &expiresAt, req.ConnectionMode, ""); err != nil {
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create bridge token")
 		return
 	}
@@ -638,6 +654,8 @@ func (s *Server) handleCreateBridgeToken(w http.ResponseWriter, r *http.Request,
 		Name:              name,
 		PermissionProfile: profile,
 		AllowStrict:       allowStrictWorkspace,
+		ConnectionMode:    req.ConnectionMode,
+		OwnerID:           uid,
 	}))
 }
 
@@ -690,7 +708,11 @@ func (s *Server) handleCreateAgentRepairToken(w http.ResponseWriter, r *http.Req
 	if strings.TrimSpace(agent.UserID) != "" {
 		tokenUserID = agent.UserID
 	}
-	if err := s.store.CreateEnrollTokenForUser(r.Context(), value, tokenUserID, label, &expiresAt); err != nil {
+	var targetMachineID string
+	if agent.ConnectionMode == protocol.BridgeConnectionModeMachine {
+		targetMachineID = agent.MachineID
+	}
+	if err := s.store.CreateEnrollTokenForUserWithMode(r.Context(), value, tokenUserID, label, &expiresAt, agent.ConnectionMode, targetMachineID); err != nil {
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create repair token")
 		return
 	}
@@ -707,6 +729,8 @@ func (s *Server) handleCreateAgentRepairToken(w http.ResponseWriter, r *http.Req
 		CWD:               cwd,
 		MachineID:         agent.MachineID,
 		AllowStrict:       allowStrictWorkspace,
+		ConnectionMode:    agent.ConnectionMode,
+		OwnerID:           tokenUserID,
 	}))
 }
 
@@ -720,6 +744,8 @@ type bridgeTokenResponseParams struct {
 	CWD               string
 	MachineID         string
 	AllowStrict       bool
+	ConnectionMode    string
+	OwnerID           string
 }
 
 func (s *Server) bridgeTokenResponse(r *http.Request, params bridgeTokenResponseParams) map[string]any {
@@ -730,6 +756,10 @@ func (s *Server) bridgeTokenResponse(r *http.Request, params bridgeTokenResponse
 		Name:      params.Name,
 		CWD:       params.CWD,
 		MachineID: params.MachineID,
+	}
+	if params.ConnectionMode == protocol.BridgeConnectionModeMachine {
+		digest := sha256.Sum256([]byte("proofbuddy-machine-v1\x00" + params.OwnerID))
+		opts.MachineScope = fmt.Sprintf("%x", digest[:16])
 	}
 	connectCommand := s.bridgeConnectCommand(hubURL, params.Token, params.PermissionProfile, opts)
 	setupCommand := bridgeSetupCommand(installCommand, connectCommand)
@@ -750,6 +780,9 @@ func (s *Server) bridgeTokenResponse(r *http.Request, params bridgeTokenResponse
 	if params.Agent != nil {
 		out["agentId"] = params.Agent.ID
 		out["machineId"] = params.Agent.MachineID
+	}
+	if params.ConnectionMode != "" {
+		out["connectionMode"] = params.ConnectionMode
 	}
 	return out
 }
@@ -796,10 +829,11 @@ func bridgeSetupCommand(installCommand, connectCommand string) string {
 }
 
 type bridgeConnectOptions struct {
-	Agent     *store.Agent
-	Name      string
-	CWD       string
-	MachineID string
+	Agent        *store.Agent
+	Name         string
+	CWD          string
+	MachineID    string
+	MachineScope string
 }
 
 func (s *Server) bridgeConnectCommand(hubURL, token, permissionProfile string, opts bridgeConnectOptions) string {
@@ -815,6 +849,9 @@ func bridgeConnectArgs(hubURL, token, permissionProfile string, opts bridgeConne
 		profile = permissionProfileReviewRequired
 	}
 	args = append(args, "--profile", shellQuote(profile))
+	if opts.MachineScope != "" {
+		args = append(args, "--machine-scope", shellQuote(opts.MachineScope))
+	}
 	if strings.TrimSpace(opts.MachineID) != "" {
 		args = append(args, "--machine-id", shellQuote(strings.TrimSpace(opts.MachineID)))
 	}
@@ -1025,9 +1062,14 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, uid
 	var req struct {
 		AgentID string `json:"agentId"`
 		Title   string `json:"title"`
+		Runtime string `json:"runtime"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid session payload")
+		return
+	}
+	if !supportedChatRuntime(req.Runtime) {
+		serverutil.WriteError(w, http.StatusBadRequest, "BAD_CHAT_RUNTIME", "unsupported chat runtime")
 		return
 	}
 	if req.AgentID == "" {
@@ -1037,7 +1079,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, uid
 			return
 		}
 		for _, agent := range agents {
-			if s.pool.AgentOnline(agent.ID) {
+			caps, _ := s.pool.AgentCapabilities(agent.ID)
+			if s.pool.AgentOnline(agent.ID) && (req.Runtime == "" || chatRuntimeAvailable(caps, req.Runtime)) {
 				req.AgentID = agent.ID
 				break
 			}
@@ -1050,7 +1093,14 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, uid
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_AGENT", "agent not found")
 		return
 	}
-	sess, err := s.store.CreateSession(r.Context(), uid, req.AgentID, req.Title)
+	if req.Runtime != "" {
+		caps, _ := s.pool.AgentCapabilities(req.AgentID)
+		if !chatRuntimeAvailable(caps, req.Runtime) {
+			serverutil.WriteError(w, http.StatusConflict, "CHAT_RUNTIME_UNAVAILABLE", errChatRuntimeUnavailable.Error())
+			return
+		}
+	}
+	sess, err := s.store.CreateSessionWithRuntime(r.Context(), uid, req.AgentID, req.Title, req.Runtime)
 	if err != nil {
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create session")
 		return

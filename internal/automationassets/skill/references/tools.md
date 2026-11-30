@@ -8,13 +8,17 @@ ProofBuddy and its aliases ProofBridge, Codex Bridge and CodexBridge use the sam
 | --- | --- |
 | `proofbridge_get_context` | Inspect account/deployment capabilities, defaults and notification readiness. |
 | `proofbridge_list_endpoints` | Find owned machines, workspaces, online state and execution/interaction capabilities. |
-| `proofbridge_list_model_options` | Find saved provider presets and supported official-login model/effort options. |
+| `proofbridge_list_projects` | Find owned projects and their machine bindings. |
+| `proofbridge_get_project` | Read a project, its tasks and current requirement versions. Pass `requirementId` when the current specification is needed. |
+| `proofbridge_search_project_knowledge` | Search the currently approved sources in one project. Results identify the knowledge version and any related requirement revision. |
+| `proofbridge_propose_project_route` | Save a proposed instruction for an existing project task using its current requirement version. The user can adopt it in Assistant. |
+| `proofbridge_list_model_options` | Find supported collaboration templates, provider presets and official-login model settings. |
 | `proofbridge_list_execution_presets` | List named combinations, defaults and unavailable references. |
 | `proofbridge_save_execution_preset` | Create/update a named combination with the expected version; do not start work. |
 | `proofbridge_delete_execution_preset` | Delete an owned combination without changing accepted-task snapshots. |
 | `proofbridge_get_preferences` | Read account/workspace defaults and notification choices. |
 | `proofbridge_update_preferences` | Save explicitly requested defaults with version conflict checks. |
-| `proofbridge_preview_run` | Resolve configuration/capabilities without running the proof. |
+| `proofbridge_preview_run` | Resolve the template, participants, workspace and capabilities before starting. |
 | `proofbridge_start_run` | Accept a task with a stable client request ID; return run/submission identity. |
 | `proofbridge_continue_run` | Choose terminal follow-up or supported live instruction; preserve the original run. |
 | `proofbridge_list_runs` | Query owned history with server filtering and bounded pagination. |

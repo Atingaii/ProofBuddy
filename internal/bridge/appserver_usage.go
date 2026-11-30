@@ -1,20 +1,14 @@
 package bridge
 
-import "encoding/json"
+import (
+	"encoding/json"
 
-// Codex input counts include cached input; keep that native convention here.
-// The Hub removes the overlap when projecting disjoint display categories.
-type appServerTokenUsage struct {
-	Input      int64 `json:"inputTokens"`
-	Cached     int64 `json:"cachedInputTokens"`
-	CacheWrite int64 `json:"cacheWriteInputTokens"`
-	Output     int64 `json:"outputTokens"`
-	Reasoning  int64 `json:"reasoningOutputTokens"`
-}
+	"github.com/tencent/codex-bridge/internal/protocol"
+)
 
 type appServerUsageAccumulator struct {
-	previous *appServerTokenUsage
-	sum      appServerTokenUsage
+	previous protocol.CodexChatUsage
+	sum      protocol.CodexChatUsage
 	observed bool
 }
 
@@ -24,33 +18,62 @@ func (a *appServerUsageAccumulator) observe(payload any) json.RawMessage {
 		return nil
 	}
 	var update struct {
-		Total *appServerTokenUsage `json:"total"`
-		Last  *appServerTokenUsage `json:"last"`
+		Total protocol.CodexChatUsage `json:"total"`
+		Last  protocol.CodexChatUsage `json:"last"`
 	}
-	if json.Unmarshal(raw, &update) != nil || update.Last == nil {
+	if json.Unmarshal(raw, &update) != nil {
 		return nil
 	}
-	delta := *update.Last
-	if update.Total != nil && a.previous != nil {
-		if *update.Total == *a.previous {
-			return nil // Repeated cumulative notification, not another call.
-		}
-		current, previous := update.Total, a.previous
-		if current.Input >= previous.Input && current.Cached >= previous.Cached &&
-			current.CacheWrite >= previous.CacheWrite && current.Output >= previous.Output && current.Reasoning >= previous.Reasoning {
-			delta = appServerTokenUsage{current.Input - previous.Input, current.Cached - previous.Cached,
-				current.CacheWrite - previous.CacheWrite, current.Output - previous.Output, current.Reasoning - previous.Reasoning}
-		}
+	last, current, previous := update.Last, update.Total, a.previous
+	if last.Input == nil && last.Cached == nil && last.CacheWrite == nil && last.Output == nil && last.Reasoning == nil {
+		return nil
 	}
-	// The first total may include a resumed thread's prior turns. Only its
-	// last response belongs to this turn. After a counter reset, do the same.
-	a.previous = update.Total
-	a.sum.Input += delta.Input
-	a.sum.Cached += delta.Cached
-	a.sum.CacheWrite += delta.CacheWrite
-	a.sum.Output += delta.Output
-	a.sum.Reasoning += delta.Reasoning
+	if codexCounterReset(previous.Input, current.Input) ||
+		codexCounterReset(previous.Cached, current.Cached) ||
+		codexCounterReset(previous.CacheWrite, current.CacheWrite) ||
+		codexCounterReset(previous.Output, current.Output) ||
+		codexCounterReset(previous.Reasoning, current.Reasoning) {
+		previous = protocol.CodexChatUsage{}
+	}
+	a.sum.Source = protocol.ChatUsageCodexAppServerTurn
+	a.sum.Input = a.counter(a.sum.Input, last.Input, previous.Input, current.Input)
+	a.sum.Cached = a.counter(a.sum.Cached, last.Cached, previous.Cached, current.Cached)
+	a.sum.CacheWrite = a.counter(a.sum.CacheWrite, last.CacheWrite, previous.CacheWrite, current.CacheWrite)
+	a.sum.Output = a.counter(a.sum.Output, last.Output, previous.Output, current.Output)
+	a.sum.Reasoning = a.counter(a.sum.Reasoning, last.Reasoning, previous.Reasoning, current.Reasoning)
+	a.previous = current
 	a.observed = true
 	result, _ := json.Marshal(a.sum)
 	return result
+}
+
+func codexCounterReset(previous, current *int64) bool {
+	return protocol.ValidChatTurnCounter(previous) && protocol.ValidChatTurnCounter(current) && *current < *previous
+}
+
+func (a *appServerUsageAccumulator) counter(sum, last, previous, current *int64) *int64 {
+	if !a.observed {
+		// Opening or resuming a thread can replay older cumulative usage. A
+		// fresh accumulator only starts with this turn's first increment.
+		if protocol.ValidChatTurnCounter(last) {
+			return last
+		}
+		return nil
+	}
+	if sum == nil {
+		return nil
+	}
+	delta := last
+	if protocol.ValidChatTurnCounter(previous) && protocol.ValidChatTurnCounter(current) {
+		difference := *current - *previous
+		delta = &difference
+	}
+	if !protocol.ValidChatTurnCounter(delta) {
+		return nil
+	}
+	total := *sum + *delta
+	if !protocol.ValidChatTurnCounter(&total) {
+		return nil
+	}
+	return &total
 }

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/usagepricing"
 )
 
@@ -18,6 +19,7 @@ type orchestrationUsage struct {
 	OutputTokens     int64
 	CacheReadTokens  int64
 	CacheWriteTokens int64
+	ReasoningTokens  int64
 	EstimatedCostUSD float64
 	Estimated        bool
 	Native           bool
@@ -74,6 +76,7 @@ func combineModelUsage(items []orchestrationUsage) orchestrationUsage {
 		result.OutputTokens += item.OutputTokens
 		result.CacheReadTokens += item.CacheReadTokens
 		result.CacheWriteTokens += item.CacheWriteTokens
+		result.ReasoningTokens += item.ReasoningTokens
 		result.EstimatedCostUSD += item.EstimatedCostUSD
 		result.Estimated = result.Estimated || item.Estimated
 		result.Native = result.Native || item.Native
@@ -95,6 +98,9 @@ func mergeUsageLabel(current, next string) string {
 }
 
 func normalizeNativeUsage(cli, model string, raw json.RawMessage) (orchestrationUsage, bool) {
+	if cli == protocol.ChatRuntimeAntigravity {
+		return antigravityOrchestrationUsage(raw)
+	}
 	var outer map[string]any
 	if json.Unmarshal(raw, &outer) != nil {
 		return orchestrationUsage{}, false
@@ -163,6 +169,32 @@ func normalizeNativeUsage(cli, model string, raw json.RawMessage) (orchestration
 	usage := nativeUsageCounts(model, unwrapNativeUsage(outer))
 	priceNativeUsage(cli, &usage, outer)
 	return usage, orchestrationUsageHasCounts(usage) || usage.CostKnown
+}
+
+func antigravityOrchestrationUsage(raw json.RawMessage) (orchestrationUsage, bool) {
+	var native protocol.AntigravityChatUsage
+	if json.Unmarshal(raw, &native) != nil || native.Source != protocol.ChatUsageAntigravityACPTurn {
+		return orchestrationUsage{}, false
+	}
+	usage := orchestrationUsage{CostSource: "unavailable"}
+	for _, counter := range []struct{ reported, observed *int64 }{
+		{native.Input, &usage.InputTokens}, {native.CacheRead, &usage.CacheReadTokens},
+		{native.CacheWrite, &usage.CacheWriteTokens}, {native.Output, &usage.OutputTokens},
+	} {
+		if protocol.ValidChatTurnCounter(counter.reported) {
+			*counter.observed = *counter.reported
+			usage.Native = true
+		} else {
+			usage.Estimated = true
+		}
+	}
+	if protocol.ValidChatTurnCounter(native.Thought) && protocol.ValidChatTurnCounter(native.Output) && *native.Thought <= *native.Output {
+		usage.ReasoningTokens = *native.Thought
+	}
+	if protocol.ValidChatTurnCounter(native.Total) && *native.Total != usage.InputTokens+usage.CacheReadTokens+usage.CacheWriteTokens+usage.OutputTokens {
+		usage.Estimated = true
+	}
+	return usage, usage.Native
 }
 
 // A provider may report a total bill without splitting its cost across models.

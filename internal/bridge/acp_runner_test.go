@@ -46,6 +46,17 @@ func TestMapACPUpdateToolCall(t *testing.T) {
 	}
 }
 
+func TestMapACPUpdateAntigravityExecuteEvidence(t *testing.T) {
+	_, tool, _ := mapACPUpdate(json.RawMessage(`{"sessionUpdate":"tool_call_update","kind":"execute","name":"run_command","title":"printf proofbuddy-wire-probe","status":"completed","rawOutput":{"output":"proofbuddy-wire-probe","exit_code":0}}`))
+	if tool == nil || tool.ExitCode == nil || *tool.ExitCode != 0 || !relayHasSuccessfulCommand([]RunnerToolEvent{*tool}) {
+		t.Fatalf("native command evidence = %#v", tool)
+	}
+	_, tool, _ = mapACPUpdate(json.RawMessage(`{"sessionUpdate":"tool_call_update","kind":"read","name":"read_file","title":"sample.txt","status":"completed","rawOutput":{"exit_code":0}}`))
+	if tool == nil || tool.ExitCode != nil {
+		t.Fatalf("non-execution was interpreted as command evidence: %#v", tool)
+	}
+}
+
 func TestMapACPUpdateIgnoredKinds(t *testing.T) {
 	for _, raw := range []string{
 		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}`,
@@ -75,29 +86,29 @@ func TestACPSessionIDAndStopReason(t *testing.T) {
 func TestACPAdvertisesLoadSession(t *testing.T) {
 	yes := json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}`)
 	no := json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}`)
-	if !acpAdvertisesLoadSession(yes) {
+	if acpResumeMethod(yes) != "session/load" {
 		t.Fatal("expected loadSession true")
 	}
-	if acpAdvertisesLoadSession(no) {
+	if acpResumeMethod(no) != "" {
 		t.Fatal("expected loadSession false")
 	}
 }
 
 func TestACPPermissionOptionsAndOutcome(t *testing.T) {
 	raw := json.RawMessage(`{"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}],"toolCall":{"title":"rm -rf /tmp/x"}}`)
-	all, allowID, rejectID := acpPermissionOptions(raw)
-	if len(all) != 2 || allowID != "allow" || rejectID != "deny" {
-		t.Fatalf("options=%v allow=%q reject=%q", all, allowID, rejectID)
+	allowID, rejectID := acpPermissionOptions(raw)
+	if allowID != "allow" || rejectID != "deny" {
+		t.Fatalf("allow=%q reject=%q", allowID, rejectID)
 	}
 	if title := acpToolCallTitle(raw); title != "rm -rf /tmp/x" {
 		t.Fatalf("title = %q", title)
 	}
-	selected := acpPermissionOutcome("selected", "allow")
+	selected := acpPermissionOutcome("allow")
 	outcome, _ := selected["outcome"].(map[string]any)
 	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow" {
 		t.Fatalf("selected outcome = %#v", selected)
 	}
-	cancelled := acpPermissionOutcome("cancelled", "")
+	cancelled := acpPermissionOutcome("")
 	co, _ := cancelled["outcome"].(map[string]any)
 	if co["outcome"] != "cancelled" {
 		t.Fatalf("cancelled outcome = %#v", cancelled)
@@ -126,6 +137,61 @@ func TestACPStrictWorkspacePermissionDoesNotRequireBrowserApproval(t *testing.T)
 	outcome, _ := result["outcome"].(map[string]any)
 	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow" {
 		t.Fatalf("strict ACP permission response = %#v", response)
+	}
+}
+
+func TestACPPermissionMatchesDecision(t *testing.T) {
+	const allowOnly = `{"options":[{"optionId":"allow","kind":"allow_once"}]}`
+	const denyOnly = `{"options":[{"optionId":"deny","kind":"reject_once"}]}`
+	const both = `{"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]}`
+	for _, tc := range []struct {
+		name     string
+		params   string
+		decision string
+		strict   bool
+		option   string
+	}{
+		{name: "accept", params: both, decision: "accept", option: "allow"},
+		{name: "decline", params: both, decision: "decline", option: "deny"},
+		{name: "cancel", params: both, decision: "cancel"},
+		{name: "decline without reject option", params: allowOnly, decision: "decline"},
+		{name: "accept without allow option", params: denyOnly, decision: "accept"},
+		{name: "accept cannot persist permission", params: `{"options":[{"optionId":"always","kind":"allow_always"}]}`, decision: "accept"},
+		{name: "conflicting option identifier", params: `{"options":[{"optionId":"one","kind":"allow_once"},{"optionId":"one","kind":"reject_once"}]}`, decision: "decline"},
+		{name: "unknown decision", params: both, decision: "other"},
+		{name: "strict without allow option", params: denyOnly, strict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Bridge.StrictWorkspace = tc.strict
+			var stdout bytes.Buffer
+			sess := &acpSession{client: &acpClient{stdin: nopWriteCloser{Buffer: &stdout}}}
+			r := NewACPRunner(&cfg)
+			req := PromptSessionRequest{Approvals: &recordingApprovals{decision: tc.decision}}
+			r.handlePermission(context.Background(), sess, acpMessage{
+				ID: json.RawMessage(`9001`), Params: json.RawMessage(tc.params),
+			}, req)
+
+			var response struct {
+				Result struct {
+					Outcome struct {
+						Outcome  string `json:"outcome"`
+						OptionID string `json:"optionId"`
+					} `json:"outcome"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			wantOutcome := "cancelled"
+			if tc.option != "" {
+				wantOutcome = "selected"
+			}
+			outcome := response.Result.Outcome
+			if outcome.Outcome != wantOutcome || outcome.OptionID != tc.option {
+				t.Fatalf("outcome = %+v, want %s with option %q", outcome, wantOutcome, tc.option)
+			}
+		})
 	}
 }
 

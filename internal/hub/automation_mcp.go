@@ -24,15 +24,19 @@ type automationToolDefinition struct {
 var automationTools = []automationToolDefinition{
 	{"get_context", "Read your account, feature gates, defaults and mail delivery mode before using ProofBuddy. Preview mail stays local and never reaches an external mailbox.", "", "", false},
 	{"list_endpoints", "Find your connected machines, workspaces and actual execution capabilities.", "online cli", "", false},
+	{"list_projects", "List your own ProofBuddy projects with an optional beforeId from the previous result.", "beforeId", "", false},
+	{"get_project", "Read an owned project and its current task and requirement versions. Optionally include the latest text for a requirement in that project.", "projectId requirementId requirementBeforeId taskBeforeId", "projectId", false},
+	{"search_project_knowledge", "Search the current approved knowledge of one owned project. Results contain source versions. Drafts and withdrawn items are excluded.", "projectId query beforeId", "projectId query", false},
+	{"propose_project_route", "Save a proposal to route a user instruction to an existing project task. The user can review it before execution.", "requestId projectId taskId requirementVersion prompt", "requestId projectId taskId requirementVersion prompt", true},
 	{"list_model_options", "List your saved model presets, native-login options and supported worker pairs for an owned endpoint.", "endpointId cli", "endpointId", false},
 	{"list_execution_presets", "List your named orchestration configurations; no credentials are returned.", "", "", false},
 	{"save_execution_preset", "Create or update your named execution configuration without starting work.", "id name config expectedVersion", "name config expectedVersion", true},
 	{"delete_execution_preset", "Delete your execution preset. Existing run snapshots are retained.", "id expectedVersion", "id expectedVersion", true},
 	{"get_preferences", "Read account or workspace defaults and notification preferences.", "scope endpointId cwd", "", false},
 	{"update_preferences", "Save defaults only when the user asks to remember them. Does not edit native CLI settings.", "scope data expectedVersion", "data expectedVersion", true},
-	{"preview_run", "Resolve endpoint, model configuration and monitoring before starting. Does not execute project commands.", "endpointId agentId cwd executionPresetId prompt mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode", "prompt", false},
-	{"start_run", "Start verification on your connected Bridge. Use one stable clientRequestId for retries; returns immediately.", "clientRequestId endpointId agentId cwd executionPresetId prompt title mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode", "clientRequestId prompt", true},
-	{"continue_run", "Continue the SAME run: explicit follow_up after it ended, or live_instruction while active. Never answer native questions with this tool.", "runId operation clientRequestId messageId deliveryMode prompt endpointId agentId cwd executionPresetId mode workerPair firstCli profile verificationMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels monitoringMode", "runId operation prompt", true},
+	{"preview_run", "Resolve endpoint, collaboration template, model configuration and monitoring before starting. Does not execute project commands.", "endpointId agentId cwd executionPresetId prompt template mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode", "prompt", false},
+	{"start_run", "Start work on your connected Bridge. Use one stable clientRequestId for retries; returns immediately.", "clientRequestId endpointId agentId cwd executionPresetId prompt title template mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode", "clientRequestId prompt", true},
+	{"continue_run", "Continue the SAME run: explicit follow_up after it ended, or live_instruction while active. Never answer native questions with this tool.", "runId operation clientRequestId messageId deliveryMode prompt endpointId agentId cwd executionPresetId template mode workerPair firstCli profile verificationMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels monitoringMode", "runId operation prompt", true},
 	{"list_runs", "Read your task history using bounded filters and a continuation cursor.", "endpointId status query cursor limit", "", false},
 	{"get_run", "Read current state or the immutable result of a particular submission; completed is not verification pass.", "runId submissionId", "runId", false},
 	{"get_run_events", "Read a bounded page of task events. Follow nextSeq and hasMore; do not infer pending native questions from logs.", "runId afterSeq limit", "runId", false},
@@ -49,7 +53,7 @@ func automationInputSchema(d automationToolDefinition) map[string]any {
 	for _, key := range strings.Fields(d.fields) {
 		typ := "string"
 		switch key {
-		case "expectedVersion", "maxTurns", "afterSeq", "limit", "timeoutMs":
+		case "expectedVersion", "maxTurns", "afterSeq", "limit", "timeoutMs", "requirementVersion":
 			typ = "integer"
 		case "online", "completionEnabled", "attentionEnabled":
 			typ = "boolean"
@@ -64,7 +68,7 @@ func automationInputSchema(d automationToolDefinition) map[string]any {
 		}
 		switch key {
 		case "config":
-			p = automationInputSchema(automationToolDefinition{fields: "mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode"})
+			p = automationInputSchema(automationToolDefinition{fields: "template mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode"})
 		case "data":
 			p = automationInputSchema(automationToolDefinition{fields: "email completionEnabled attentionEnabled defaultEndpointId defaultPresetId monitoringMode"})
 		case "workerProfilePresetIds", "workerProfileEfforts", "workerProfileModels":
@@ -105,6 +109,8 @@ func automationInputSchema(d automationToolDefinition) map[string]any {
 			p["enum"] = []string{"interactive", "background-mail"}
 		case "workerPair":
 			p["enum"] = []string{"claude-codex", "codex-codex", "claude-claude"}
+		case "template":
+			p["enum"] = []string{protocol.CollaborationTemplateThreeRuntimes}
 		case "firstCli", "cli":
 			p["enum"] = []string{"codex", "claude"}
 		case "mode":
@@ -223,24 +229,29 @@ func automationMCPResult(value any, err error) *mcp.CallToolResult {
 }
 
 type automationArguments struct {
-	EndpointID      string          `json:"endpointId"`
-	CWD             string          `json:"cwd"`
-	CLI             string          `json:"cli"`
-	Online          *bool           `json:"online"`
-	Scope           string          `json:"scope"`
-	ID              string          `json:"id"`
-	Name            string          `json:"name"`
-	ExpectedVersion int64           `json:"expectedVersion"`
-	Config          json.RawMessage `json:"config"`
-	Data            json.RawMessage `json:"data"`
-	RunID           string          `json:"runId"`
-	SubmissionID    string          `json:"submissionId"`
-	Status          string          `json:"status"`
-	Query           string          `json:"query"`
-	Cursor          string          `json:"cursor"`
-	Limit           int             `json:"limit"`
-	AfterSeq        int64           `json:"afterSeq"`
-	TimeoutMS       int             `json:"timeoutMs"`
+	EndpointID          string          `json:"endpointId"`
+	CWD                 string          `json:"cwd"`
+	CLI                 string          `json:"cli"`
+	Online              *bool           `json:"online"`
+	Scope               string          `json:"scope"`
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	ExpectedVersion     int64           `json:"expectedVersion"`
+	Config              json.RawMessage `json:"config"`
+	Data                json.RawMessage `json:"data"`
+	RunID               string          `json:"runId"`
+	SubmissionID        string          `json:"submissionId"`
+	Status              string          `json:"status"`
+	Query               string          `json:"query"`
+	Cursor              string          `json:"cursor"`
+	Limit               int             `json:"limit"`
+	AfterSeq            int64           `json:"afterSeq"`
+	TimeoutMS           int             `json:"timeoutMs"`
+	ProjectID           string          `json:"projectId"`
+	RequirementID       string          `json:"requirementId"`
+	BeforeID            string          `json:"beforeId"`
+	RequirementBeforeID string          `json:"requirementBeforeId"`
+	TaskBeforeID        string          `json:"taskBeforeId"`
 }
 
 func (s *Server) callAutomationTool(ctx context.Context, uid, name string, raw json.RawMessage) (any, error) {
@@ -273,23 +284,59 @@ func (s *Server) callAutomationTool(ctx context.Context, uid, name string, raw j
 		}
 		out := []agentResponse{}
 		for _, agent := range agents {
-			info, online := s.pool.AgentConnectionInfo(agent.ID)
-			if a.Online != nil && *a.Online != online {
+			item := s.connectedAgentResponse(agent)
+			if a.Online != nil && *a.Online != item.Online {
 				continue
 			}
-			if a.CLI != "" && (!online || info.Capabilities == nil || !info.Capabilities.Orchestration[a.CLI].Available) {
+			if a.CLI != "" && (!item.Online || item.Capabilities == nil || !item.Capabilities.Orchestration[a.CLI].Available) {
 				continue
-			}
-			item := agentResponse{Agent: agent}
-			if online {
-				item.Online = true
-				item.Capabilities = info.Capabilities
-				item.Version = info.Version
-				item.ConnectedAt = info.ConnectedAt
 			}
 			out = append(out, item)
 		}
 		return map[string]any{"endpoints": out}, nil
+	case "list_projects":
+		items, err := s.store.ListProjects(ctx, uid, a.BeforeID)
+		if err != nil {
+			return nil, err
+		}
+		items, next := projectWorkPage(items, func(project store.Project) string { return project.ID })
+		return map[string]any{"projects": items, "nextBeforeId": next}, nil
+	case "get_project":
+		out, err := s.projectWorkView(ctx, uid, a.ProjectID, a.RequirementBeforeID, a.TaskBeforeID)
+		if err != nil {
+			return nil, err
+		}
+		if a.RequirementID != "" {
+			_, history, err := s.store.RequirementHistory(ctx, uid, out.Project.ID, a.RequirementID, 0)
+			if err != nil {
+				return nil, err
+			}
+			if len(history) > 0 {
+				out.CurrentRequirement = &history[0]
+			}
+		}
+		return out, nil
+	case "search_project_knowledge":
+		query := strings.TrimSpace(a.Query)
+		if query == "" || len(query) > 256 {
+			return nil, &operationError{http.StatusBadRequest, "BAD_QUERY", "enter a knowledge search term up to 256 bytes"}
+		}
+		items, err := s.store.ListProjectKnowledge(ctx, uid, a.ProjectID, a.BeforeID, query)
+		if err != nil {
+			return nil, err
+		}
+		items, cursor := projectWorkPage(items, func(item store.ProjectKnowledge) string { return item.ID })
+		return map[string]any{"entries": items, "nextBeforeId": cursor}, nil
+	case "propose_project_route":
+		var input assistantRouteRequest
+		if err := json.Unmarshal(raw, &input); err != nil {
+			return nil, &operationError{http.StatusBadRequest, "BAD_ASSISTANT_ROUTE", "invalid route proposal"}
+		}
+		item, _, err := s.proposeAssistantRoute(ctx, uid, input)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"route": item, "startsWork": false}, nil
 	case "list_model_options":
 		return s.automationModelOptions(ctx, uid, a.EndpointID, a.CLI)
 	case "list_execution_presets":
@@ -384,6 +431,11 @@ func (s *Server) automationModelOptions(ctx context.Context, uid, endpoint, cli 
 		}
 	}
 	result := map[string]any{"endpoint": agent, "online": online, "presets": filtered, "workerPairs": pairs, "nativeDefaultAvailable": online, "officialPresetId": officialLoginPresetID}
+	templates := []string{}
+	if online && collaborationTemplateAvailable(info.Capabilities, protocol.CollaborationTemplateThreeRuntimes) {
+		templates = append(templates, protocol.CollaborationTemplateThreeRuntimes)
+	}
+	result["collaborationTemplates"] = templates
 	if online {
 		result["capabilities"] = info.Capabilities
 	}

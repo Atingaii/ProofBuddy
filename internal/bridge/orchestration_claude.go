@@ -136,6 +136,10 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 	// present in this Bridge process's HOME and project directory.
 	transcriptMissing := false
 	if state.claudeStarted(workerSlot) && !claudeSessionAvailableForResumeLocked(session, workerSlot, state.claudeSessionID(workerSlot), runtime) {
+		if payload.NativeBinding != nil {
+			session.mu.Unlock()
+			return "", nil, "claude-interactive-error", errors.New("saved Claude transcript is unavailable on this machine")
+		}
 		state.setClaudeStarted(workerSlot, false)
 		state.ClaudeResumeMode = "claude-new-after-transcript-miss"
 		transcriptMissing = true
@@ -1388,7 +1392,7 @@ func stampToolTiming(tool *RunnerToolEvent, starts map[string]time.Time) {
 
 func isRunningToolStatus(status string) bool {
 	switch normalizeToolStatus(status) {
-	case "in_progress", "running", "started":
+	case "pending", "in_progress", "running", "started":
 		return true
 	default:
 		return false

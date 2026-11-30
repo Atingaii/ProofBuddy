@@ -84,6 +84,9 @@ func (s *Server) handleReleaseHandoff(ctx context.Context, c *BridgeConn, env pr
 		}
 		c.admission.Unlock()
 		if started {
+			if agent, err := s.store.AgentByID(ctx, c.agentID); err == nil {
+				s.syncRuntimeAssetsForRegisteredAgent(ctx, agent, false)
+			}
 			s.dispatchReadyTaskGraphsForAgent(ctx, c.agentID)
 			s.scheduleHistoricalUsageBackfill(c.agentID)
 		}

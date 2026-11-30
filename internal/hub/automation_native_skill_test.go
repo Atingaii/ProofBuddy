@@ -26,7 +26,7 @@ import (
 const (
 	nativeSkillPrepareTimeout   = 30 * time.Second
 	nativeSkillInferenceTimeout = 120 * time.Second
-	nativeSkillCodexModel       = "gpt-6.1-sol"
+	nativeSkillCodexModel       = "gpt-6.2-sol"
 )
 
 // Explicit invocation is a separate opt-in mode. It must not be reported as

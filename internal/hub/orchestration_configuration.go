@@ -22,7 +22,7 @@ func (s *Server) orchestrationExecutionConfiguration(ctx context.Context, uid st
 	}
 	if len(saved) > 0 {
 		safe := map[string]json.RawMessage{}
-		for _, key := range []string{"schemaVersion", "endpointId", "agentId", "cwd", "workerPair", "mode", "firstCli", "profile", "verificationMode", "executionMode", "maxTurns", "monitoringMode", "nativeContextCompaction"} {
+		for _, key := range []string{"schemaVersion", "endpointId", "agentId", "cwd", "template", "workerPair", "mode", "firstCli", "profile", "verificationMode", "executionMode", "maxTurns", "monitoringMode", "nativeContextCompaction"} {
 			if value, ok := saved[key]; ok {
 				safe[key] = value
 			}
@@ -49,13 +49,17 @@ func (s *Server) orchestrationExecutionConfiguration(ctx context.Context, uid st
 		return nil, "", err
 	}
 	workers := map[string]any{}
-	for slot, cli := range automationWorkerSlots(run.WorkerPair) {
+	for slot, cli := range collaborationWorkerSlots(run.WorkerPair, run.Template) {
 		if b, ok := bindings[slot]; ok {
 			workers[slot] = map[string]any{"cli": cli, "nativeDefault": false, "presetId": b.PresetID, "name": b.Name, "officialLogin": b.OfficialLogin, "model": b.Model, "reasoningEffort": b.ReasoningEffort}
 		} else {
 			workers[slot] = map[string]any{"cli": cli, "nativeDefault": true}
 		}
 	}
-	raw, err := json.Marshal(map[string]any{"schemaVersion": 1, "endpointId": run.AgentID, "cwd": run.CWD, "workerPair": run.WorkerPair, "mode": run.Mode, "firstCli": run.FirstCLI, "profile": run.Profile, "verificationMode": run.VerificationMode, "executionMode": run.ExecutionMode, "maxTurns": run.MaxTurns, "nativeContextCompaction": run.NativeContextCompaction, "workers": workers})
+	configuration := map[string]any{"schemaVersion": 1, "endpointId": run.AgentID, "cwd": run.CWD, "workerPair": run.WorkerPair, "mode": run.Mode, "firstCli": run.FirstCLI, "profile": run.Profile, "verificationMode": run.VerificationMode, "executionMode": run.ExecutionMode, "maxTurns": run.MaxTurns, "nativeContextCompaction": run.NativeContextCompaction, "workers": workers}
+	if run.Template != "" {
+		configuration["template"] = run.Template
+	}
+	raw, err := json.Marshal(configuration)
 	return raw, submissionID, err
 }

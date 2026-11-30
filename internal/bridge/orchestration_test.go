@@ -1680,6 +1680,64 @@ func TestOrchestrationCodexActiveWriterRetryExhaustionPreservesReason(t *testing
 	}
 }
 
+func TestDurableTaskDuplicateDoesNotCancelActiveAttempt(t *testing.T) {
+	cfg := config.Default()
+	manager := NewOrchestrationManager(&cfg)
+	t.Cleanup(manager.CloseAll)
+	payload := protocol.OrchestrationStartPayload{
+		RunID: "run", TaskGraph: &protocol.TaskGraphPayload{ID: "graph", Tasks: []protocol.TaskPayload{{
+			ID: "task", AttemptID: "attempt", PayloadDigest: "digest",
+		}}},
+	}
+	key := orchestrationExecutionKey(payload)
+	active, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handle := &orchestrationRunHandle{cancel: cancel, done: make(chan struct{})}
+	defer close(handle.done)
+	manager.runs[key] = handle
+	manager.executions[key] = orchestrationExecution{runID: payload.RunID, task: orchestrationTaskRef(payload)}
+
+	checked := make(chan struct{})
+	go func() {
+		manager.Start(payload)
+		close(checked)
+	}()
+	select {
+	case <-checked:
+	case <-time.After(time.Second):
+		t.Fatal("duplicate waited for the active attempt to stop")
+	}
+	manager.mu.Lock()
+	preserved := manager.runs[key] == handle
+	manager.mu.Unlock()
+	if active.Err() != nil || !preserved {
+		t.Fatal("duplicate dispatch canceled or replaced the original attempt")
+	}
+}
+
+func TestDurableTaskRuntimeMismatchFailsBeforeExecution(t *testing.T) {
+	cfg := config.Default()
+	manager := NewOrchestrationManager(&cfg)
+	t.Cleanup(manager.CloseAll)
+	out := make(chan protocol.Envelope, 4)
+	manager.AttachOut(out)
+	manager.Start(protocol.OrchestrationStartPayload{
+		RunID: "run", TaskGraph: &protocol.TaskGraphPayload{ID: "graph", Tasks: []protocol.TaskPayload{{
+			ID: "task", AttemptID: "attempt", PayloadDigest: "digest", WorkerSlot: "codex-a", Runtime: "claude",
+		}}},
+	})
+	select {
+	case envelope := <-out:
+		event, err := protocol.Decode[protocol.OrchestrationEventPayload](envelope)
+		if err != nil || event.Kind != "run.error" || event.Task == nil || event.Task.AttemptID != "attempt" ||
+			!strings.Contains(event.Error, "runtime does not match") {
+			t.Fatalf("expected a runtime binding error, got %+v, %v", event, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runtime mismatch did not settle the attempt")
+	}
+}
+
 func TestDurableTaskTerminalReleasesCodexWriterBeforeDelivery(t *testing.T) {
 	tmp := t.TempDir()
 	codexPath := filepath.Join(tmp, "codex")

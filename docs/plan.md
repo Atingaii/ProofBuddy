@@ -1,5 +1,9 @@
 # ProofBuddy Plan
 
+The current expansion is tracked in the
+[14-section multi-agent plan](features/proofbuddy-multi-agent-roadmap.md).
+The phases below record the shipped baseline that the expansion inherits.
+
 Native Mac installation: platform downloads and cross-builds are implemented;
 actual Mac install/link validation remains an operator exit gate. See
 [macOS installation](features/macos-installation.md).

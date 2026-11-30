@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,7 @@ func TestEchoBridgeEndToEnd(t *testing.T) {
 	cfg.Bridge.MachineIDFile = tmp + "/machine_id"
 	cfg.Bridge.CWD = tmp
 	cfg.Bridge.Runner = "echo"
+	cfg.Bridge.CodexPath = filepath.Join(tmp, "new-codex")
 	cfg.Bridge.ReconnectMin.Duration = 50 * time.Millisecond
 	cfg.Bridge.ReconnectMax.Duration = 100 * time.Millisecond
 	cfg.Bridge.HeartbeatInterval.Duration = 200 * time.Millisecond
@@ -108,6 +110,36 @@ func TestEchoBridgeEndToEnd(t *testing.T) {
 		"password": "secret",
 	}, http.StatusOK)
 	waitAgents(t, client, cfg.Bridge.HubURL)
+
+	registration := getJSON(t, client, cfg.Bridge.HubURL+"/api/agents", http.StatusOK)["agents"].([]any)[0].(map[string]any)
+	capabilities := registration["capabilities"].(map[string]any)
+	discovery, ok := capabilities["runtimeDiscovery"].(map[string]any)
+	if !ok || discovery["version"] != float64(1) {
+		t.Fatalf("agent did not report versioned runtime discovery: %#v", discovery)
+	}
+	if _, ok := discovery["detected"].([]any); !ok {
+		t.Fatalf("runtime discovery must report an array: %#v", discovery)
+	}
+	if err := os.WriteFile(cfg.Bridge.CodexPath, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		agent := getJSON(t, client, cfg.Bridge.HubURL+"/api/agents", http.StatusOK)["agents"].([]any)[0].(map[string]any)
+		caps := agent["capabilities"].(map[string]any)
+		discovered := caps["runtimeDiscovery"].(map[string]any)["detected"].([]any)
+		if slices.Contains(discovered, "codex") {
+			chat := caps["chat"].(map[string]any)["codex"].(map[string]any)
+			if chat["available"] == true {
+				t.Fatalf("discovery granted an execution capability: %#v", chat)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("connected Bridge did not report the newly visible runtime")
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
 
 	sessionBody := postJSON(t, client, cfg.Bridge.HubURL+"/api/sessions", map[string]string{
 		"title": "integration",

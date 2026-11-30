@@ -119,6 +119,7 @@ should list names and point here for detail.
 | `BRIDGE_CWD` | Default workspace path for runner | config `bridge.cwd` |
 | `BRIDGE_RUNNER` | `echo`, `codex`, `codex-app-server`, or `acp` | config `bridge.runner` |
 | `BRIDGE_ACP_CLI` | ACP runner CLI selection: `claude` or `codex` | config `bridge.acp.cli` |
+| `BRIDGE_ACP_ANTIGRAVITY_ENABLED` | Enable the Antigravity ACP runtime for chat and supported durable collaboration on a review-required Bridge with agy 1.5.0+ | config `bridge.acp.antigravity_enabled` |
 | `BRIDGE_ACP_CLAUDE_COMMAND` | Command that launches the Claude Code ACP adapter | config `bridge.acp.claude_command` |
 | `BRIDGE_ACP_CODEX_COMMAND` | Command that launches the Codex ACP adapter | config `bridge.acp.codex_command` |
 | `BRIDGE_ACP_PREFER_NATIVE_RESUME` | Offer a local native `resume` command for ACP sessions | config `bridge.acp.prefer_native_resume` |
@@ -162,6 +163,12 @@ Siteverify and rejects unavailable, expired, replayed, wrong-action, and
 wrong-hostname results before creating a user. Never commit the secret.
 
 ## MCP and Skill access
+
+Owned project knowledge and routing proposals also use the personal MCP entry.
+See [project knowledge](features/project-knowledge.md) and
+[default Assistant](features/default-assistant.md). For MCP servers and Skills
+that should run inside OpenCode on a private machine, see
+[runtime asset sync](features/runtime-asset-sync.md).
 
 The MCP entrypoint is part of Hub at `/mcp`; it does not require a separate MCP
 service. Hub remains inside the chosen LAN/VPN boundary. A submitting Codex or
@@ -328,16 +335,18 @@ and identity.
 `POST /api/bridge-tokens` returns `setupCommand` for the settings UI. It is a
 single copyable shell line that runs `/install.sh` and then starts the Bridge;
 `installCommand` and `connectCommand` are the same flow split into two commands
-for manual fallback. Users must run the generated command from the target
-workspace as the same OS user that runs Codex CLI and Claude Code. The connect
+for manual fallback. Run the generated command from the target
+workspace as the OS user whose Agent CLIs the Bridge will use. The connect
 command prefers a restartable `systemd --user` service, falls back to `nohup`
 when user systemd is not available, writes logs under
 `~/.codex-bridge/logs/`, and keeps a per-working-directory machine id under
 `~/.codex-bridge/machines/`. The setup command clears the per-directory log
-before starting, stops any existing same-directory user service, refuses to
-continue unless `codex` and `claude` are resolvable in the shell that runs the
-command, and only prints `ProofBuddy Bridge connected` after the Bridge logs
-`[bridge] connected`; otherwise it prints recent log lines for diagnosis. It
+before starting, stops any existing same-directory user service, and records
+resolved `codex` and `claude` paths when present. Current source permits
+registration with either or neither CLI. Runtime eligibility is determined
+separately from the connection. The command only prints
+`ProofBuddy Bridge connected` after the Bridge logs `[bridge] connected`;
+otherwise it prints recent log lines for diagnosis. It
 downloads the Bridge binary into a temporary file using bounded, backed-off
 resume attempts over HTTP/1.1, so transient TLS/edge interruptions do not
 replace the existing executable or restart the transfer from zero. It

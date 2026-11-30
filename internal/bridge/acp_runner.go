@@ -22,7 +22,10 @@ import (
 // browser approval channel. It implements both Runner (one-shot Prompt) and
 // SessionRunner (interactive long session).
 type ACPRunner struct {
-	cfg *config.Config
+	cfg             *config.Config
+	antigravityPath string
+	openCodePath    string
+	managedWorker   bool
 
 	mu       sync.Mutex
 	sessions map[string]*acpSession
@@ -34,12 +37,13 @@ type acpSession struct {
 	acpSessionID string
 	nativeResume string
 	cwd          string
-	initialized  bool
-	loadSession  bool
+	resumeMethod string
+	assets       nativeRuntimeAssets
 }
 
 const (
 	acpProtocolVersion = 1
+	acpSetupTimeout    = 15 * time.Second
 	acpPromptTimeout   = 30 * time.Minute
 )
 
@@ -78,34 +82,78 @@ func (r *ACPRunner) Prompt(ctx context.Context, req RunnerRequest, onUpdate func
 
 // OpenSession starts or reuses the resident adapter process for a sid.
 func (r *ACPRunner) OpenSession(ctx context.Context, req OpenSessionRequest) (SessionHandle, error) {
+	if err := ctx.Err(); err != nil {
+		return SessionHandle{}, err
+	}
 	cwd := r.resolveCWD(req.CWD)
+	var assets nativeRuntimeAssets
+	if r.openCodePath != "" {
+		var err error
+		assets, err = loadNativeRuntimeAssets(r.cfg)
+		if err != nil {
+			return SessionHandle{}, err
+		}
+	}
 
+	var superseded *acpClient
 	r.mu.Lock()
 	if existing := r.sessions[req.SID]; existing != nil && existing.client != nil && !existing.client.isClosed() {
-		handle := r.handleFor(existing)
-		r.mu.Unlock()
-		return handle, nil
+		if req.RemoteThreadID != "" && req.RemoteThreadID != existing.acpSessionID {
+			r.mu.Unlock()
+			return SessionHandle{}, errors.New("stored ACP session ID does not match the active chat")
+		}
+		if r.openCodePath != "" && cwd != existing.cwd {
+			r.mu.Unlock()
+			return SessionHandle{}, errors.New("selected directory does not match the original OpenCode session")
+		}
+		if r.openCodePath == "" || existing.assets.Revision == assets.Revision {
+			handle := r.handleFor(existing)
+			r.mu.Unlock()
+			return handle, nil
+		}
+		req.RemoteThreadID = existing.acpSessionID
+		superseded = existing.client
+		delete(r.sessions, req.SID)
 	}
 	r.mu.Unlock()
+	if superseded != nil {
+		superseded.close()
+	}
 
+	ctx, cancel := context.WithTimeout(ctx, acpSetupTimeout)
+	defer cancel()
 	command, args, err := r.adapterCommand()
 	if err != nil {
 		return SessionHandle{}, err
 	}
-	client, err := startACPClient(ctx, command, args, cwd, nil, r.cfg)
+	// Startup requests use ctx. The adapter itself remains resident until the
+	// chat closes, even after the context of the first prompt is cancelled.
+	var env []string
+	if r.managedWorker {
+		env = append(os.Environ(), managedWorkerEnvironment)
+	}
+	if r.openCodePath != "" {
+		env, err = openCodeReviewEnvironment(assets.Skills)
+		if err != nil {
+			return SessionHandle{}, err
+		}
+	}
+	client, err := startACPClient(context.WithoutCancel(ctx), command, args, cwd, env, r.cfg)
 	if err != nil {
 		return SessionHandle{}, fmt.Errorf("start acp adapter %q: %w", command, err)
 	}
 
-	sess := &acpSession{client: client, cwd: cwd}
+	sess := &acpSession{client: client, cwd: cwd, assets: assets}
 	if err := r.initialize(ctx, sess); err != nil {
 		client.close()
 		return SessionHandle{}, err
 	}
 
-	// Resume an existing ACP session when Hub passed a persisted id and the
-	// adapter advertised session/load; otherwise create a new one.
-	if strings.TrimSpace(req.RemoteThreadID) != "" && sess.loadSession {
+	if strings.TrimSpace(req.RemoteThreadID) != "" {
+		if sess.resumeMethod == "" {
+			client.close()
+			return SessionHandle{}, fmt.Errorf("ACP adapter %q: session/resume or session/load is required to continue an existing session", command)
+		}
 		if err := r.loadSession(ctx, sess, req.RemoteThreadID); err != nil {
 			client.close()
 			return SessionHandle{}, err
@@ -118,6 +166,23 @@ func (r *ACPRunner) OpenSession(ctx context.Context, req OpenSessionRequest) (Se
 			return SessionHandle{}, err
 		}
 		sess.acpSessionID = id
+	}
+	mode := ""
+	if r.antigravityPath != "" {
+		// The native default may otherwise be auto mode on recent releases.
+		// Explicit local Ask/Deny/Allow rules still apply inside the adapter.
+		mode = "default"
+	} else if r.openCodePath != "" {
+		mode = openCodeReviewAgent
+	}
+	if mode != "" {
+		if _, err := client.request(ctx, "session/set_mode", map[string]string{
+			"sessionId": sess.acpSessionID,
+			"modeId":    mode,
+		}); err != nil {
+			client.close()
+			return SessionHandle{}, fmt.Errorf("set ACP review mode: %w", err)
+		}
 	}
 
 	sess.nativeResume = r.resolveNativeResumeID(sess.acpSessionID, cwd)
@@ -168,29 +233,55 @@ func (r *ACPRunner) PromptSession(ctx context.Context, req PromptSessionRequest,
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
-		r.pump(turnCtx, sess, req, onUpdate, &text, &result, stop)
+		r.pump(turnCtx, sess, req, onUpdate, &text, stop)
 	}()
 
-	params := map[string]any{
-		"sessionId": sess.acpSessionID,
-		"prompt": []map[string]any{
-			{"type": "text", "text": sanitizePromptText(req.Content)},
-		},
+	content := sanitizePromptText(req.Content)
+	if r.openCodePath != "" && strings.HasPrefix(strings.TrimSpace(content), "/") {
+		// Start a text prompt even when it begins with a native slash command.
+		content = "User request:\n" + content
 	}
+	prompt := []map[string]any{{"type": "text", "text": content}}
+	if sess.assets.Context != "" {
+		prompt = append(prompt, map[string]any{"type": "text", "text": sess.assets.Context, "annotations": map[string][]string{"audience": {"assistant"}}})
+	}
+	params := map[string]any{"sessionId": sess.acpSessionID, "prompt": prompt}
 	raw, err := sess.client.request(turnCtx, "session/prompt", params)
 	close(stop)
 	<-pumpDone
 	// The prompt response can race ahead of session/update notifications that
 	// the adapter emitted just before it. Drain any already-queued notifications
 	// so the final tool/message updates are not lost.
-	r.drainPending(sess, onUpdate, &text, &result)
+	r.drainPending(sess, onUpdate, &text)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := turnCtx.Err(); ctxErr != nil {
 			// Best-effort cancel notification to the adapter.
 			_ = sess.client.notify("session/cancel", map[string]any{"sessionId": sess.acpSessionID})
+			// Fence late output from the interrupted turn before allowing
+			// another prompt. The next open resumes the persisted ACP ID.
+			r.CloseSession(req.SID)
 			return result, ctxErr
 		}
 		return result, err
+	}
+	if r.antigravityPath != "" {
+		var response struct {
+			Usage *protocol.AntigravityChatUsage `json:"usage"`
+		}
+		if json.Unmarshal(raw, &response) == nil && response.Usage != nil {
+			response.Usage.Source = protocol.ChatUsageAntigravityACPTurn
+			result.Usage, _ = json.Marshal(response.Usage)
+		}
+	}
+	if r.openCodePath != "" {
+		var response struct {
+			Usage *protocol.OpenCodeChatUsage `json:"usage"`
+		}
+		if json.Unmarshal(raw, &response) == nil && response.Usage != nil {
+			response.Usage.Source = protocol.ChatUsageOpenCodeACPTurn
+			response.Usage.Breakdown = true
+			result.Usage, _ = json.Marshal(response.Usage)
+		}
 	}
 	if reason := acpStopReason(raw); reason == "cancelled" {
 		return result, context.Canceled
@@ -203,14 +294,14 @@ func (r *ACPRunner) PromptSession(ctx context.Context, req PromptSessionRequest,
 
 // drainPending consumes notifications and reverse requests that were buffered
 // before the prompt response arrived, without blocking on the channels.
-func (r *ACPRunner) drainPending(sess *acpSession, onUpdate func(update RunnerUpdate), text *strings.Builder, result *RunnerResult) {
+func (r *ACPRunner) drainPending(sess *acpSession, onUpdate func(update RunnerUpdate), text *strings.Builder) {
 	for {
 		select {
 		case msg, ok := <-sess.client.notifs:
 			if !ok {
 				return
 			}
-			r.handleNotification(msg, onUpdate, text, result)
+			r.handleNotification(sess.acpSessionID, msg, onUpdate, text)
 		default:
 			return
 		}
@@ -218,7 +309,7 @@ func (r *ACPRunner) drainPending(sess *acpSession, onUpdate func(update RunnerUp
 }
 
 // pump reads agent->client notifications and reverse requests during a turn.
-func (r *ACPRunner) pump(ctx context.Context, sess *acpSession, req PromptSessionRequest, onUpdate func(update RunnerUpdate), text *strings.Builder, result *RunnerResult, stop <-chan struct{}) {
+func (r *ACPRunner) pump(ctx context.Context, sess *acpSession, req PromptSessionRequest, onUpdate func(update RunnerUpdate), text *strings.Builder, stop <-chan struct{}) {
 	for {
 		select {
 		case <-stop:
@@ -229,7 +320,7 @@ func (r *ACPRunner) pump(ctx context.Context, sess *acpSession, req PromptSessio
 			if !ok {
 				return
 			}
-			r.handleNotification(msg, onUpdate, text, result)
+			r.handleNotification(sess.acpSessionID, msg, onUpdate, text)
 		case msg, ok := <-sess.client.requests:
 			if !ok {
 				return
@@ -239,14 +330,15 @@ func (r *ACPRunner) pump(ctx context.Context, sess *acpSession, req PromptSessio
 	}
 }
 
-func (r *ACPRunner) handleNotification(msg acpMessage, onUpdate func(update RunnerUpdate), text *strings.Builder, result *RunnerResult) {
+func (r *ACPRunner) handleNotification(sessionID string, msg acpMessage, onUpdate func(update RunnerUpdate), text *strings.Builder) {
 	if msg.Method != "session/update" {
 		return
 	}
 	var params struct {
-		Update json.RawMessage `json:"update"`
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
 	}
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
+	if err := json.Unmarshal(msg.Params, &params); err != nil || params.SessionID != sessionID {
 		return
 	}
 	if update, tool, kind := mapACPUpdate(params.Update); kind != "" {
@@ -265,6 +357,10 @@ func (r *ACPRunner) handleNotification(msg acpMessage, onUpdate func(update Runn
 func (r *ACPRunner) handleReverseRequest(ctx context.Context, sess *acpSession, msg acpMessage, req PromptSessionRequest) {
 	switch msg.Method {
 	case "session/request_permission":
+		if acpSessionID(msg.Params) != sess.acpSessionID {
+			_ = sess.client.respond(msg.ID, acpPermissionOutcome(""))
+			return
+		}
 		r.handlePermission(ctx, sess, msg, req)
 	default:
 		// Unsupported client method (for example fs/* or terminal/* when we did
@@ -275,19 +371,16 @@ func (r *ACPRunner) handleReverseRequest(ctx context.Context, sess *acpSession, 
 }
 
 func (r *ACPRunner) handlePermission(ctx context.Context, sess *acpSession, msg acpMessage, req PromptSessionRequest) {
-	options, allowID, rejectID := acpPermissionOptions(msg.Params)
+	allowID, rejectID := acpPermissionOptions(msg.Params)
 	if r.cfg.Bridge.StrictWorkspace {
 		// Strict mode needs no browser approval: the adapter and every command it
 		// starts already inherit the kernel-enforced workspace boundary.
-		if allowID == "" && len(options) > 0 {
-			allowID = options[0]
-		}
-		_ = sess.client.respond(msg.ID, acpPermissionOutcome("selected", allowID))
+		_ = sess.client.respond(msg.ID, acpPermissionOutcome(allowID))
 		return
 	}
 	if req.Approvals == nil {
 		// No browser approval channel: cancel safely.
-		_ = sess.client.respond(msg.ID, acpPermissionOutcome("cancelled", ""))
+		_ = sess.client.respond(msg.ID, acpPermissionOutcome(""))
 		return
 	}
 	payload := protocol.ApprovalRequestPayload{
@@ -301,18 +394,16 @@ func (r *ACPRunner) handlePermission(ctx context.Context, sess *acpSession, msg 
 		Params:    msg.Params,
 	}
 	res, err := req.Approvals.RequestApproval(ctx, payload)
-	if err != nil || res.Decision == "cancel" {
-		_ = sess.client.respond(msg.ID, acpPermissionOutcome("cancelled", ""))
-		return
+	var optionID string
+	if err == nil {
+		switch res.Decision {
+		case "accept":
+			optionID = allowID
+		case "decline":
+			optionID = rejectID
+		}
 	}
-	optionID := rejectID
-	if res.Decision == "accept" {
-		optionID = allowID
-	}
-	if optionID == "" && len(options) > 0 {
-		optionID = options[0]
-	}
-	_ = sess.client.respond(msg.ID, acpPermissionOutcome("selected", optionID))
+	_ = sess.client.respond(msg.ID, acpPermissionOutcome(optionID))
 }
 
 // CloseSession releases the resident adapter process for a sid.
@@ -354,15 +445,20 @@ func (r *ACPRunner) initialize(ctx context.Context, sess *acpSession) error {
 	if err != nil {
 		return fmt.Errorf("acp initialize: %w", err)
 	}
-	sess.initialized = true
-	sess.loadSession = acpAdvertisesLoadSession(raw)
+	var response struct {
+		ProtocolVersion int `json:"protocolVersion"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || response.ProtocolVersion != acpProtocolVersion {
+		return fmt.Errorf("ACP adapter did not negotiate protocol version %d", acpProtocolVersion)
+	}
+	sess.resumeMethod = acpResumeMethod(raw)
 	return nil
 }
 
 func (r *ACPRunner) newSession(ctx context.Context, sess *acpSession) (string, error) {
 	raw, err := sess.client.request(ctx, "session/new", map[string]any{
 		"cwd":        sess.cwd,
-		"mcpServers": []any{},
+		"mcpServers": acpSessionMCPServers(sess),
 	})
 	if err != nil {
 		return "", fmt.Errorf("acp session/new: %w", err)
@@ -375,15 +471,22 @@ func (r *ACPRunner) newSession(ctx context.Context, sess *acpSession) (string, e
 }
 
 func (r *ACPRunner) loadSession(ctx context.Context, sess *acpSession, sessionID string) error {
-	_, err := sess.client.request(ctx, "session/load", map[string]any{
+	_, err := sess.client.request(ctx, sess.resumeMethod, map[string]any{
 		"sessionId":  sessionID,
 		"cwd":        sess.cwd,
-		"mcpServers": []any{},
+		"mcpServers": acpSessionMCPServers(sess),
 	})
 	if err != nil {
-		return fmt.Errorf("acp session/load: %w", err)
+		return fmt.Errorf("acp %s: %w", sess.resumeMethod, err)
 	}
 	return nil
+}
+
+func acpSessionMCPServers(sess *acpSession) []acpMCPServer {
+	if sess.assets.MCP == nil {
+		return []acpMCPServer{}
+	}
+	return sess.assets.MCP
 }
 
 func (r *ACPRunner) handleFor(sess *acpSession) SessionHandle {
@@ -411,6 +514,12 @@ func (r *ACPRunner) resolveCWD(reqCWD string) string {
 // adapterCommand returns the configured adapter command and args for the
 // selected CLI.
 func (r *ACPRunner) adapterCommand() (string, []string, error) {
+	if r.antigravityPath != "" {
+		return r.antigravityPath, []string{"acp", "--sandbox"}, nil
+	}
+	if r.openCodePath != "" {
+		return r.openCodePath, []string{"acp"}, nil
+	}
 	switch r.acpCLI() {
 	case "codex":
 		command := strings.TrimSpace(r.cfg.Bridge.ACP.CodexCommand)
@@ -438,7 +547,7 @@ func (r *ACPRunner) acpCLI() string {
 // resolveNativeResumeID returns the underlying CLI's own session id used for a
 // local resume command (target B), or "" when it cannot be honestly resolved.
 func (r *ACPRunner) resolveNativeResumeID(acpSessionID, cwd string) string {
-	if !r.cfg.Bridge.ACP.PreferNativeResume {
+	if r.antigravityPath != "" || r.openCodePath != "" || !r.cfg.Bridge.ACP.PreferNativeResume {
 		return ""
 	}
 	switch r.acpCLI() {
@@ -477,16 +586,23 @@ func (r *ACPRunner) nativeResumeCommand(nativeID string) string {
 
 // ---- ACP payload parsing helpers ----
 
-func acpAdvertisesLoadSession(raw json.RawMessage) bool {
+func acpResumeMethod(raw json.RawMessage) string {
 	var out struct {
 		AgentCapabilities struct {
-			LoadSession bool `json:"loadSession"`
+			LoadSession         bool                      `json:"loadSession"`
+			SessionCapabilities map[string]map[string]any `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return false
+		return ""
 	}
-	return out.AgentCapabilities.LoadSession
+	if out.AgentCapabilities.SessionCapabilities["resume"] != nil {
+		return "session/resume"
+	}
+	if out.AgentCapabilities.LoadSession || out.AgentCapabilities.SessionCapabilities["load"] != nil {
+		return "session/load"
+	}
+	return ""
 }
 
 func acpSessionID(raw json.RawMessage) string {
@@ -550,9 +666,11 @@ type acpContentBlock struct {
 func acpToolEvent(raw json.RawMessage) *RunnerToolEvent {
 	var u struct {
 		ToolCallID string          `json:"toolCallId"`
+		Name       string          `json:"name"`
+		Kind       string          `json:"kind"`
 		Title      string          `json:"title"`
 		Status     string          `json:"status"`
-		RawInput   json.RawMessage `json:"rawInput"`
+		RawOutput  json.RawMessage `json:"rawOutput"`
 		Content    []struct {
 			Type    string `json:"type"`
 			Content struct {
@@ -567,6 +685,14 @@ func acpToolEvent(raw json.RawMessage) *RunnerToolEvent {
 		return nil
 	}
 	tool := &RunnerToolEvent{ID: u.ToolCallID, Command: u.Title, Status: u.Status}
+	if u.Kind == "execute" && u.Name == "run_command" {
+		var output struct {
+			ExitCode *int `json:"exit_code"`
+		}
+		if json.Unmarshal(u.RawOutput, &output) == nil {
+			tool.ExitCode = output.ExitCode
+		}
+	}
 	var out strings.Builder
 	for _, c := range u.Content {
 		out.WriteString(c.Content.Text)
@@ -587,9 +713,8 @@ func acpToolCallTitle(raw json.RawMessage) string {
 	return u.ToolCall.Title
 }
 
-// acpPermissionOptions returns the available option ids plus the best
-// allow/reject candidates based on each option's kind.
-func acpPermissionOptions(raw json.RawMessage) (all []string, allowID, rejectID string) {
+// The browser gives a decision for the current operation only.
+func acpPermissionOptions(raw json.RawMessage) (allowID, rejectID string) {
 	var u struct {
 		Options []struct {
 			OptionID string `json:"optionId"`
@@ -597,30 +722,36 @@ func acpPermissionOptions(raw json.RawMessage) (all []string, allowID, rejectID 
 		} `json:"options"`
 	}
 	if err := json.Unmarshal(raw, &u); err != nil {
-		return nil, "", ""
+		return "", ""
 	}
+	seen := make(map[string]struct{}, len(u.Options))
 	for _, o := range u.Options {
-		all = append(all, o.OptionID)
+		if strings.TrimSpace(o.OptionID) == "" {
+			continue
+		}
+		if _, duplicate := seen[o.OptionID]; duplicate {
+			return "", ""
+		}
+		seen[o.OptionID] = struct{}{}
 		switch o.Kind {
-		case "allow_once", "allow_always":
+		case "allow_once":
 			if allowID == "" {
 				allowID = o.OptionID
 			}
-		case "reject_once", "reject_always":
+		case "reject_once":
 			if rejectID == "" {
 				rejectID = o.OptionID
 			}
 		}
 	}
-	return all, allowID, rejectID
+	return allowID, rejectID
 }
 
-func acpPermissionOutcome(outcome, optionID string) map[string]any {
-	body := map[string]any{"outcome": outcome}
-	if outcome == "selected" {
-		body["optionId"] = optionID
+func acpPermissionOutcome(optionID string) map[string]any {
+	if optionID == "" {
+		return map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
 	}
-	return map[string]any{"outcome": body}
+	return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": optionID}}
 }
 
 // ---- native resume id resolution ----

@@ -3,6 +3,40 @@
 This is the single overview for runtime architecture. Detailed rationale lives
 in ADRs; implementation paths live in [docs/code-map.md](code-map.md).
 
+The planned multi-agent expansion is tracked in
+[ADR 034](adr/034-machine-runtime-and-task-boundaries.md) and the
+[implementation plan](features/proofbuddy-multi-agent-roadmap.md).
+Bridge registration and heartbeat can report a
+[passive runtime inventory](features/native-runtime-discovery.md).
+It is separate from the capabilities that allow a runtime to execute work.
+The [chat turn usage contract](features/chat-turn-usage.md) binds new Codex
+app-server counters to the native turn and reads them from the owning chat's
+terminal runs. Unattributed history remains available with unknown usage.
+An explicitly selected [chat runtime](adr/035-chat-runtime-binding.md) stays
+bound to its session. Optional Antigravity and OpenCode ACP adapters can run
+alongside the existing default runner on the same Bridge.
+The [machine-scoped connection](features/machine-scoped-registration.md) keys
+opt-in installations by Hub origin and account and preserves the previous
+directory-based registrations.
+The versioned [collaboration template](adr/036-collaboration-template-bindings.md)
+uses the durable graph for Codex and Claude implementation and Antigravity
+review. Each graph lane restores its last confirmed native binding. Review
+evidence keeps the structured exit code and actual ACP prompt usage.
+[Project work](features/project-work.md) binds an owned machine directory,
+immutable requirement revisions, task prompts and delivery evidence to the
+same account. The Hub stores the user's explicit acceptance separately from
+the Bridge's verification result.
+[Knowledge revisions and task context](features/project-knowledge.md) keep
+approved sources, the requirement revision and the exact snapshot used by each
+new task instruction. Resumable native lanes receive changes from their own
+previous successful instruction. [Default Assistant](features/default-assistant.md)
+reuses an owned chat session and records user-adopted task proposals.
+[Action Inbox](features/action-inbox.md) projects live native interactions and
+project deliveries into one account-scoped view.
+[Runtime asset sync](features/runtime-asset-sync.md) sends OpenCode-compatible
+MCP and Skill configuration to an owned machine. The Bridge materializes the
+files and resolves credential references from its local environment.
+
 Implemented on the MCP feature branch and running locally at `http://127.0.0.1:8088`; laboratory/VPN and public production deployment remain unverified: [MCP + Skill access and task email](features/mcp-skill-task-notifications.md), [ADR-029](adr/029-hub-mcp-and-submission-notifications.md). User-owned Bridges retain workspace execution; Hub adds an authenticated automation entry and submission-level notification outbox. [The local validation record](reviews/proofbridge-mcp-local-validation.md) separates code checks, client calls, Skill loading, proof results and mail delivery. [The source audit](reviews/proofbridge-mcp-current-state.md) records historical wording that must not be mistaken for current implementation facts.
 
 Recommended Skill installation downloads the installer and assets from a fixed
@@ -706,7 +740,7 @@ canonical configuration contract remains in [the development workflow](dev-workf
 
 `POST /api/automation/mail/test` is a browser-account operation in
 `internal/hub/automation_mail_test_send.go:handleAutomationMailTest`, separate
-from the 20 MCP tools. It sends fixed content only to the current user's saved
+from the MCP tools. It sends fixed content only to the current user's saved
 email, rejects custom recipients or text, limits each user to one attempt per
 minute and bounds SMTP work to at most 15 seconds. A successful response means
 SMTP accepted the message; it does not prove inbox delivery. See

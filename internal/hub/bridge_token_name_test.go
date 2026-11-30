@@ -2,16 +2,78 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os/exec"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/store"
 )
+
+func TestMachineLinkCommandScopeAndRepairAreBound(t *testing.T) {
+	s, st := newAuthTestServer(t)
+	ctx := context.Background()
+	admin, err := st.UserByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertUser(ctx, "another-machine-user", "another12345"); err != nil {
+		t.Fatal(err)
+	}
+	owner := loginCookie(t, s, map[string]string{"username": "admin", "password": "secret12345"})
+	other := loginCookie(t, s, map[string]string{"username": "another-machine-user", "password": "another12345"})
+	const mode = protocol.BridgeConnectionModeMachine
+	params := map[string]string{"connectionMode": mode}
+	first := authJSONRequestWithCookie(t, s, http.MethodPost, "/api/bridge-tokens", owner, params, http.StatusCreated)
+	second := authJSONRequestWithCookie(t, s, http.MethodPost, "/api/bridge-tokens", owner, params, http.StatusCreated)
+	separate := authJSONRequestWithCookie(t, s, http.MethodPost, "/api/bridge-tokens", other, params, http.StatusCreated)
+	scopePattern := regexp.MustCompile("--machine-scope '([a-f0-9]{32})'")
+	scope := func(body map[string]any) string {
+		t.Helper()
+		match := scopePattern.FindStringSubmatch(body["connectCommand"].(string))
+		if len(match) != 2 || body["connectionMode"] != mode || len(body["commands"].([]any)) != 2 {
+			t.Fatal("machine link response lacks the scoped two-command flow")
+		}
+		return match[1]
+	}
+	if scope(first) != scope(second) || scope(first) == scope(separate) {
+		t.Fatal("connection scope is not stable within the account and distinct across accounts")
+	}
+	const machineID = "test-scoped-machine"
+	token := first["token"].(string)
+	if _, err := st.ConsumeEnrollTokenInfo(ctx, token, "legacy-device"); !errors.Is(err, store.ErrUnauthorized) {
+		t.Fatalf("legacy registration with machine token error = %v", err)
+	}
+	info, err := st.ConsumeEnrollTokenInfoWithMode(ctx, token, machineID, mode)
+	if err != nil || info.UserID != admin.ID {
+		t.Fatalf("machine token not available after rejection: %v", err)
+	}
+	agent, err := st.UpsertAgentForUserWithMode(ctx, admin.ID, "Machine", machineID, "", "first", []string{"/workspace"}, mode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgentForUser(ctx, admin.ID, "Legacy", machineID, "", "second", nil); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("legacy Bridge rebound machine-mode agent: %v", err)
+	}
+	repaired := authJSONRequestWithCookie(t, s, http.MethodPost, "/api/agents/"+agent.ID+"/repair-token", owner,
+		map[string]string{}, http.StatusCreated)
+	if scope(repaired) != scope(first) || repaired["machineId"] != machineID {
+		t.Fatal("repair lost the original machine scope or identity")
+	}
+	repairToken := repaired["token"].(string)
+	if _, err := st.ConsumeEnrollTokenInfoWithMode(ctx, repairToken, "wrong-machine", mode); !errors.Is(err, store.ErrUnauthorized) {
+		t.Fatalf("repair token worked with wrong machine: %v", err)
+	}
+	if _, err := st.ConsumeEnrollTokenInfoWithMode(ctx, repairToken, machineID, mode); err != nil {
+		t.Fatalf("repair token was consumed during rejection: %v", err)
+	}
+}
 
 func TestBridgeTokenOptionalMachineName(t *testing.T) {
 	s, st := newAuthTestServer(t)

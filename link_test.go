@@ -196,11 +196,23 @@ func TestResolveLinkCLIsResolvesCodexAndClaude(t *testing.T) {
 	t.Setenv("HOME", tmp)
 
 	opts := linkOptions{Home: tmp}
-	if err := resolveLinkCLIs(&opts); err != nil {
+	resolveLinkCLIs(&opts)
+	if opts.CodexPath != filepath.Join(binDir, "codex") || opts.ClaudePath != filepath.Join(binDir, "claude") {
+		t.Fatalf("resolved CLI paths = codex:%q claude:%q", opts.CodexPath, opts.ClaudePath)
+	}
+	if err := os.Remove(opts.ClaudePath); err != nil {
 		t.Fatal(err)
 	}
-	if opts.CodexPath == "" || opts.ClaudePath == "" {
-		t.Fatalf("resolved CLI paths = codex:%q claude:%q", opts.CodexPath, opts.ClaudePath)
+	resolveLinkCLIs(&opts)
+	if opts.CodexPath == "" || opts.ClaudePath != "" {
+		t.Fatalf("single CLI paths = codex:%q claude:%q", opts.CodexPath, opts.ClaudePath)
+	}
+	if err := os.Remove(opts.CodexPath); err != nil {
+		t.Fatal(err)
+	}
+	resolveLinkCLIs(&opts)
+	if opts.CodexPath != "" || opts.ClaudePath != "" {
+		t.Fatalf("missing CLI paths = codex:%q claude:%q", opts.CodexPath, opts.ClaudePath)
 	}
 }
 

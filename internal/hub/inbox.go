@@ -1,0 +1,94 @@
+package hub
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/serverutil"
+	"github.com/tencent/codex-bridge/internal/store"
+)
+
+type inboxRunSnapshot struct {
+	store.InboxRun
+	Approvals []protocol.ApprovalRequestPayload  `json:"approvals"`
+	Questions []protocol.UserInputRequestPayload `json:"questions"`
+	Available bool                               `json:"-"`
+}
+
+func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string) {
+	ctx := r.Context()
+	runs, err := s.store.ActiveInboxRuns(ctx, uid)
+	if err != nil {
+		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "pending runs could not be listed")
+		return
+	}
+	deliveries, err := s.store.PendingInboxDeliveries(ctx, uid)
+	if err != nil {
+		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "pending deliveries could not be listed")
+		return
+	}
+	moreRuns := len(runs) > store.InboxRunLimit
+	if moreRuns {
+		runs = runs[:store.InboxRunLimit]
+	}
+	moreDeliveries := len(deliveries) > store.ProjectPageSize
+	if moreDeliveries {
+		deliveries = deliveries[:store.ProjectPageSize]
+	}
+	interactions := make([]inboxRunSnapshot, 0, len(runs))
+	unavailable := []string{}
+	for _, item := range s.inboxSnapshots(ctx, uid, runs) {
+		if !item.Available {
+			unavailable = append(unavailable, item.ID)
+		} else if len(item.Approvals) > 0 || len(item.Questions) > 0 {
+			interactions = append(interactions, item)
+		}
+	}
+	serverutil.WriteJSON(w, http.StatusOK, map[string]any{
+		"interactions": interactions, "deliveries": deliveries, "unavailableRunIds": unavailable,
+		"hasMoreRuns": moreRuns, "hasMoreDeliveries": moreDeliveries,
+	})
+}
+
+func (s *Server) inboxSnapshots(parent context.Context, uid string, runs []store.InboxRun) []inboxRunSnapshot {
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	results := make([]inboxRunSnapshot, len(runs))
+	concurrency := make(chan struct{}, 6)
+	var pending sync.WaitGroup
+	for i, run := range runs {
+		results[i] = inboxRunSnapshot{InboxRun: run, Approvals: []protocol.ApprovalRequestPayload{}, Questions: []protocol.UserInputRequestPayload{}}
+		pending.Go(func() {
+			select {
+			case concurrency <- struct{}{}:
+				defer func() { <-concurrency }()
+			case <-ctx.Done():
+				return
+			}
+			response, err := s.automationGetInteractions(ctx, uid, run.ID)
+			snapshot, ok := response.(automationInteractionResult)
+			if err != nil || !ok {
+				return
+			}
+			current, err := s.store.OrchestrationRunByID(ctx, run.ID, uid)
+			if err != nil {
+				return
+			}
+			results[i].Available = true
+			if current.Status != store.OrchestrationRunning && current.Status != store.OrchestrationQueued {
+				return
+			}
+			if snapshot.Approvals != nil && len(snapshot.Approvals.Requests) > 0 {
+				results[i].Approvals = snapshot.Approvals.Requests
+			}
+			if snapshot.Questions != nil && len(snapshot.Questions.Requests) > 0 {
+				results[i].Questions = snapshot.Questions.Requests
+			}
+		})
+	}
+	pending.Wait()
+	return results
+}

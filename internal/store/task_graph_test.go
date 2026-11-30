@@ -265,7 +265,7 @@ func TestRecoverTaskGraphsForAgentOnlyTouchesOfflineEndpoint(t *testing.T) {
 	if _, _, claimed, err := st.ClaimReadyTask(ctx, second.Tasks[0].ID, ""); err != nil || !claimed {
 		t.Fatalf("claim second: %v %v", claimed, err)
 	}
-	count, err := st.RecoverTaskGraphsForAgent(ctx, firstRun.AgentID)
+	count, err := st.RecoverTaskGraphsForAgent(ctx, firstRun.AgentID, "Bridge lost")
 	if err != nil || count != 1 {
 		t.Fatalf("recover first agent count=%d err=%v", count, err)
 	}

@@ -116,6 +116,7 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 	runner := fs.String("runner", "codex", "runner: codex, codex-app-server, acp, echo")
 	machineIDFile := fs.String("machine-id-file", cfg.Bridge.MachineIDFile, "machine id file")
 	machineID := fs.String("machine-id", "", "existing machine id to write before connecting")
+	machineInstanceLock := fs.String("machine-instance-lock", "", "lock for a machine-scoped linked service")
 	sandbox := fs.String("sandbox", cfg.Bridge.Sandbox, "runner sandbox")
 	approvalPolicy := fs.String("approval-policy", cfg.Bridge.ApprovalPolicy, "runner approval policy")
 	strictWorkspace := fs.Bool("strict-workspace", cfg.Bridge.StrictWorkspace, "restrict managed CLI processes to the configured workspace")
@@ -134,6 +135,13 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 	}
 	if token == "" {
 		return errors.New("connect requires exactly one enroll token")
+	}
+	if *machineInstanceLock != "" && instance == "" {
+		lock, err := lockMachineLink(*machineInstanceLock, true)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
 	}
 	if *hubURL == "" {
 		*hubURL = "https://sparkapi.tech"
@@ -180,6 +188,9 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 		return err
 	}
 	client := bridge.NewClient(cfg, Version)
+	if *machineInstanceLock != "" {
+		client.UseMachineConnection()
+	}
 	if instance != "" {
 		control := bridgeupdate.OpenChild()
 		client.ConfigureManagedRelease(instance, control.Registered, control.Confirmed, control.Requests())

@@ -19,7 +19,7 @@ import (
 // Only non-secret execution choices can enter a named preset. Task text,
 // credentials, privilege policy and native context identities are excluded.
 var automationExecutionFields = map[string]bool{
-	"mode": true, "workerPair": true, "firstCli": true, "profile": true, "verificationMode": true,
+	"template": true, "mode": true, "workerPair": true, "firstCli": true, "profile": true, "verificationMode": true,
 	"executionMode": true, "maxTurns": true, "workerProfilePresetIds": true, "workerProfileEfforts": true,
 	"workerProfileModels": true, "nativeContextCompaction": true, "monitoringMode": true,
 }
@@ -118,6 +118,14 @@ func automationWorkerSlots(pair string) map[string]string {
 		return map[string]string{"claude": "claude", "codex": "codex"}
 	}
 }
+
+func collaborationWorkerSlots(pair, template string) map[string]string {
+	slots := automationWorkerSlots(pair)
+	if template == protocol.CollaborationTemplateThreeRuntimes {
+		slots[protocol.OrchestrationAntigravitySlot] = protocol.ChatRuntimeAntigravity
+	}
+	return slots
+}
 func (s *Server) validateAutomationPresetModels(ctx context.Context, uid string, req orchestrationCreateRequest) error {
 	fail := func(message string) error { return &operationError{400, "INVALID_PRESET", message} }
 	slots := automationWorkerSlots(req.WorkerPair)
@@ -167,6 +175,7 @@ func (s *Server) validateAutomationPresetModels(ctx context.Context, uid string,
 }
 func validateAutomationChoices(values map[string]any) error {
 	enums := map[string][]string{
+		"template":   {protocol.CollaborationTemplateThreeRuntimes},
 		"workerPair": {protocol.WorkerPairClaudeCodex, protocol.WorkerPairCodexCodex, protocol.WorkerPairClaudeClaude},
 		"firstCli":   {"codex", "claude"}, "mode": {"collaboration", "debate"}, "profile": {"default", "formal-proof"},
 		"verificationMode": {"agent"}, "executionMode": {"bounded", "dynamic"},
@@ -242,7 +251,7 @@ func (s *Server) resolveAutomationRun(ctx context.Context, uid string, raw json.
 			cwd = previous.RunCWD
 		}
 		presetID = ""
-		automationMerge(values, automationRequestObject(orchestrationCreateRequest{AgentID: previous.AgentID, CWD: previous.CWD, Mode: previous.Mode, WorkerPair: previous.WorkerPair, FirstCLI: previous.FirstCLI, Profile: previous.Profile, VerificationMode: previous.VerificationMode, ExecutionMode: previous.ExecutionMode, NativeContextCompaction: previous.NativeContextCompaction, MaxTurns: previous.MaxTurns}))
+		automationMerge(values, automationRequestObject(orchestrationCreateRequest{AgentID: previous.AgentID, CWD: previous.CWD, Template: previous.Template, Mode: previous.Mode, WorkerPair: previous.WorkerPair, FirstCLI: previous.FirstCLI, Profile: previous.Profile, VerificationMode: previous.VerificationMode, ExecutionMode: previous.ExecutionMode, NativeContextCompaction: previous.NativeContextCompaction, MaxTurns: previous.MaxTurns}))
 		sources["continuation"] = "saved run settings and worker bindings"
 	} else {
 		if endpoint == "" {
@@ -354,8 +363,19 @@ func (s *Server) resolveAutomationRun(ctx context.Context, uid string, raw json.
 	if previous != nil && args.ExecutionMode != previous.ExecutionMode {
 		return automationRunPlan{}, &operationError{409, "EXECUTION_MODE_CONFLICT", "继续任务不能改变原执行模式。"}
 	}
+	if previous != nil {
+		if args.Template != previous.Template {
+			return automationRunPlan{}, &operationError{400, "BAD_COLLABORATION_TEMPLATE", "follow-up must retain the original collaboration template"}
+		}
+		if err := validateTemplateFollowUp(*previous, args.orchestrationCreateRequest); err != nil {
+			return automationRunPlan{}, &operationError{400, "BAD_COLLABORATION_TEMPLATE", err.Error()}
+		}
+		if previous.Template != "" {
+			args.WorkerProfilePresetIDs = nil
+		}
+	}
 	response := &operationValidation{}
-	normalized, ok := s.normalizeOrchestrationStart(response, orchestrationStartRequest{ExecutionMode: args.ExecutionMode, NativeUserInputClientVersion: 3, AgentID: endpoint, Title: args.Title, Mode: args.Mode, WorkerPair: args.WorkerPair, FirstCLI: args.FirstCLI, Profile: args.Profile, VerificationMode: args.VerificationMode, NativeContextCompaction: args.NativeContextCompaction, Prompt: args.Prompt, CWD: cwd, MaxTurns: args.MaxTurns})
+	normalized, ok := s.normalizeOrchestrationStart(response, orchestrationStartRequest{ExecutionMode: args.ExecutionMode, Template: args.Template, NativeUserInputClientVersion: 3, AgentID: endpoint, Title: args.Title, Mode: args.Mode, WorkerPair: args.WorkerPair, FirstCLI: args.FirstCLI, Profile: args.Profile, VerificationMode: args.VerificationMode, NativeContextCompaction: args.NativeContextCompaction, Prompt: args.Prompt, CWD: cwd, MaxTurns: args.MaxTurns})
 	if !ok {
 		return automationRunPlan{}, response.failure()
 	}
@@ -377,6 +397,9 @@ func (s *Server) resolveAutomationRun(ctx context.Context, uid string, raw json.
 	}
 	if err = s.validateOrchestrationCapabilities(endpoint, req.WorkerPair); err != nil {
 		return automationRunPlan{}, &operationError{409, "CAPABILITY_UNAVAILABLE", err.Error()}
+	}
+	if req.Template != "" && !collaborationTemplateAvailable(caps, req.Template) {
+		return automationRunPlan{}, &operationError{409, "CAPABILITY_UNAVAILABLE", errCollaborationTemplateUnavailable.Error()}
 	}
 	if err = s.validateVerificationCapability(endpoint, req.Profile, req.VerificationMode); err != nil {
 		return automationRunPlan{}, &operationError{409, "CAPABILITY_UNAVAILABLE", err.Error()}
@@ -444,7 +467,7 @@ func (s *Server) resolveAutomationRun(ctx context.Context, uid string, raw json.
 		}
 	}
 	workers := map[string]any{}
-	slots := automationWorkerSlots(req.WorkerPair)
+	slots := collaborationWorkerSlots(req.WorkerPair, req.Template)
 	for slot, cli := range slots {
 		binding, exists := bindings[slot]
 		if !exists {

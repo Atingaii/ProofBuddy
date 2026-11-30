@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,6 +26,7 @@ type SessionManager struct {
 
 type Session struct {
 	sid            string
+	runtime        string
 	remoteThreadID string
 	runner         Runner
 	cancel         context.CancelFunc
@@ -49,11 +51,19 @@ func NewSessionManager(cfg *config.Config) *SessionManager {
 }
 
 func (m *SessionManager) Open(sid, remoteThreadID, cwd string, out chan<- protocol.Envelope) error {
+	return m.open(sid, remoteThreadID, cwd, "", out)
+}
+
+func (m *SessionManager) open(sid, remoteThreadID, cwd, runtime string, out chan<- protocol.Envelope) error {
 	if sid == "" {
 		return errors.New("sid is required")
 	}
 	m.mu.Lock()
 	if existing := m.sessions[sid]; existing != nil {
+		if existing.runtime != runtime {
+			m.mu.Unlock()
+			return errors.New("chat runtime does not match the original session")
+		}
 		if remoteThreadID != "" {
 			existing.remoteThreadID = remoteThreadID
 		}
@@ -65,7 +75,7 @@ func (m *SessionManager) Open(sid, remoteThreadID, cwd string, out chan<- protoc
 		existing.pending = nil
 		opened := protocol.MustEnvelope(protocol.TypeSessionOpened, sid, protocol.SessionOpenedPayload{
 			RemoteThreadID:      existing.remoteThreadID,
-			Runner:              m.cfg.Bridge.Runner,
+			Runner:              existing.runner.Name(),
 			NativeResumeID:      existing.nativeResumeID,
 			NativeResumeCommand: existing.nativeResumeCommand,
 		})
@@ -80,12 +90,12 @@ func (m *SessionManager) Open(sid, remoteThreadID, cwd string, out chan<- protoc
 		m.mu.Unlock()
 		return fmt.Errorf("max sessions reached (%d)", max)
 	}
-	runner, err := NewRunner(m.cfg)
+	runner, err := m.runnerForChat(runtime)
 	if err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	s := &Session{sid: sid, remoteThreadID: remoteThreadID, runner: runner, out: out, cwd: cwd, approvals: make(map[string]chan protocol.ApprovalResponsePayload)}
+	s := &Session{sid: sid, runtime: runtime, remoteThreadID: remoteThreadID, runner: runner, out: out, cwd: cwd, approvals: make(map[string]chan protocol.ApprovalResponsePayload)}
 	m.sessions[sid] = s
 	m.mu.Unlock()
 	send(out, protocol.MustEnvelope(protocol.TypeSessionOpened, sid, protocol.SessionOpenedPayload{
@@ -93,6 +103,31 @@ func (m *SessionManager) Open(sid, remoteThreadID, cwd string, out chan<- protoc
 		Runner:         runner.Name(),
 	}))
 	return nil
+}
+
+func (m *SessionManager) runnerForChat(runtime string) (Runner, error) {
+	switch runtime {
+	case "":
+		return NewRunner(m.cfg)
+	case protocol.ChatRuntimeAntigravity:
+		command, err := antigravityChatCommand(m.cfg)
+		if err != nil {
+			return nil, err
+		}
+		runner := NewACPRunner(m.cfg)
+		runner.antigravityPath = command
+		return runner, nil
+	case protocol.ChatRuntimeOpenCode:
+		command, err := openCodeChatCommand(m.cfg)
+		if err != nil {
+			return nil, err
+		}
+		runner := NewACPRunner(m.cfg)
+		runner.openCodePath = command
+		return runner, nil
+	default:
+		return nil, fmt.Errorf("unsupported chat runtime %q", runtime)
+	}
 }
 
 func (m *SessionManager) Prompt(parent context.Context, sid string, payload protocol.PromptPayload, out chan<- protocol.Envelope) {
@@ -159,6 +194,17 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 		if err == nil {
 			nativeID = handle.NativeResumeID
 			nativeCmd = handle.NativeResumeCommand
+			if handle.ACPSessionID != "" && handle.ACPSessionID != remoteThreadID {
+				m.mu.Lock()
+				s.remoteThreadID = handle.ACPSessionID
+				m.mu.Unlock()
+				m.sendSessionEnvelope(sid, protocol.MustEnvelope(protocol.TypeSessionOpened, sid, protocol.SessionOpenedPayload{
+					RemoteThreadID:      handle.ACPSessionID,
+					Runner:              s.runner.Name(),
+					NativeResumeID:      nativeID,
+					NativeResumeCommand: nativeCmd,
+				}))
+			}
 		}
 	}
 
@@ -195,6 +241,7 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 					cwd:            cwd,
 					approvals:      approvals,
 				}, accumulated)
+				result.Usage = partialChatTurnUsage(result.Usage)
 				if result.RemoteThreadID != "" {
 					currentThreadID = result.RemoteThreadID
 				} else {
@@ -239,7 +286,9 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 		if code == "CANCELED" {
 			message = "canceled by user"
 		}
-		m.sendSessionEnvelope(sid, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{Code: code, Message: message, RunID: runID, PromptID: promptID}))
+		m.sendSessionEnvelope(sid, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{
+			Code: code, Message: message, RunID: runID, PromptID: promptID, Usage: recognizedChatTurnUsage(result.Usage),
+		}))
 		return
 	}
 	if strings.TrimSpace(result.Content) == "" {
@@ -248,6 +297,7 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 			Message:  "runner completed without an assistant response",
 			RunID:    runID,
 			PromptID: promptID,
+			Usage:    recognizedChatTurnUsage(result.Usage),
 		}))
 		return
 	}
@@ -260,6 +310,43 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 		NativeResumeID:      nativeID,
 		NativeResumeCommand: nativeCmd,
 	}))
+}
+
+func partialChatTurnUsage(raw json.RawMessage) json.RawMessage {
+	usage := chatTurnUsageFields(raw)
+	if usage == nil {
+		return raw
+	}
+	usage["partial"] = json.RawMessage("true")
+	encoded, err := json.Marshal(usage)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+func recognizedChatTurnUsage(raw json.RawMessage) json.RawMessage {
+	if chatTurnUsageFields(raw) == nil {
+		return nil
+	}
+	return raw
+}
+
+func chatTurnUsageFields(raw json.RawMessage) map[string]json.RawMessage {
+	var usage map[string]json.RawMessage
+	if json.Unmarshal(raw, &usage) != nil {
+		return nil
+	}
+	var source string
+	if json.Unmarshal(usage["source"], &source) != nil {
+		return nil
+	}
+	switch source {
+	case protocol.ChatUsageCodexAppServerTurn, protocol.ChatUsageAntigravityACPTurn, protocol.ChatUsageOpenCodeACPTurn:
+		return usage
+	default:
+		return nil
+	}
 }
 
 func (m *SessionManager) beginPrompt(sid, runID, promptID string, out chan<- protocol.Envelope) (*Session, string, context.Context, context.CancelFunc, error) {

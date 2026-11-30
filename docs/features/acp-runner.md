@@ -54,6 +54,26 @@ Browser --WSS--> Hub --reverse WS (Envelope)--> Bridge --stdio (ACP JSON-RPC)-->
 The ACP runner is a new `Runner` implementation living beside the existing ones.
 Selecting it is opt-in via `bridge.runner: acp`.
 
+### Existing sessions and permission choices
+
+When Hub supplies an existing ACP session ID, the adapter must advertise
+`session/resume` or `session/load`. Prefer resume without replay. Discard
+setup updates before sending a new prompt, including replay from load-only ACP
+adapters. An adapter without either capability produces a visible run error
+with the original binding preserved. An explicit new session can still use
+that adapter. See the [ACP session setup contract](https://agentclientprotocol.com/protocol/v1/session-setup).
+
+The resident process belongs to its chat session. Turn completion or
+cancellation ends the RPC, while closing the session or the Bridge releases
+the process. A startup failure also closes the process. Setup reverse requests
+have no active turn approval context and receive a bounded rejection.
+
+Browser approvals apply once to the current operation. Bridge selects a
+matching `allow_once` or `reject_once` option by ID. A missing, invalid or
+ambiguous match returns the ACP `cancelled` outcome. In strict-workspace mode,
+Bridge selects `allow_once` when the isolated adapter offers it. See the
+[ACP permission contract](https://agentclientprotocol.com/protocol/v1/tool-calls#permission-options).
+
 ### Dual-ID model (the heart of target B)
 
 | ID | Source | Used for |

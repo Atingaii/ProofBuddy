@@ -220,6 +220,9 @@ func (m *OrchestrationManager) workerModelForPayload(payload protocol.Orchestrat
 	if cli == "claude" {
 		return claudeBridgeModel(m.cfg)
 	}
+	if cli == protocol.ChatRuntimeAntigravity {
+		return ""
+	}
 	return codexBridgeModel(m.cfg)
 }
 

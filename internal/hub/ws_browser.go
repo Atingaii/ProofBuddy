@@ -56,8 +56,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, uid str
 	openPayload := protocol.OpenSessionPayload{
 		Sid:            sid,
 		RemoteThreadID: session.RemoteThreadID,
+		Runtime:        session.Runtime,
 	}
-	if err := s.pool.SendToAgent(session.AgentID, protocol.MustEnvelope(protocol.TypeOpenSession, sid, openPayload)); err != nil {
+	if err := s.pool.sendToChatAgent(session.AgentID, session.Runtime, protocol.MustEnvelope(protocol.TypeOpenSession, sid, openPayload)); err != nil {
 		_ = conn.Send(s.bridgeErrorToBrowser(sid, err))
 	} else {
 		status := "opening"
@@ -164,7 +165,7 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 		payload.PromptID = run.PromptID
 		env = protocol.MustEnvelope(protocol.TypePrompt, session.ID, payload)
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "running", "runId": run.ID, "promptId": run.PromptID}))
-		if err := s.pool.SendToAgent(session.AgentID, env); err != nil {
+		if err := s.pool.sendToChatAgent(session.AgentID, session.Runtime, env); err != nil {
 			_ = s.store.UpdateRunStatus(r.Context(), run.ID, store.RunFailed, err.Error(), "")
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))
 			return

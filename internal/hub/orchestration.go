@@ -23,6 +23,7 @@ import (
 
 type orchestrationCreateRequest struct {
 	ExecutionMode                string                       `json:"executionMode"`
+	Template                     string                       `json:"template,omitempty"`
 	NativeUserInputClientVersion int                          `json:"nativeUserInputClientVersion"`
 	AgentID                      string                       `json:"agentId"`
 	Title                        string                       `json:"title"`
@@ -39,12 +40,14 @@ type orchestrationCreateRequest struct {
 	WorkerProfilePresetIDs       map[string]string            `json:"workerProfilePresetIds"`
 	WorkerProfileEfforts         map[string]string            `json:"workerProfileEfforts"`
 	WorkerProfileModels          map[string]string            `json:"workerProfileModels"`
+	ProjectTask                  *store.ProjectTaskExecution  `json:"-"`
 }
 
 const officialLoginPresetID = "__official__"
 
 type orchestrationStartRequest struct {
 	ExecutionMode                string
+	Template                     string
 	NativeUserInputClientVersion int
 	AgentID                      string
 	Title                        string
@@ -62,6 +65,7 @@ type orchestrationStartRequest struct {
 	PlanWorkspace                bool
 	WorkerProfiles               map[string]protocol.WorkerProfileBinding
 	WorkerProfileEfforts         map[string]string
+	ProjectTask                  *store.ProjectTaskExecution
 }
 
 const orchestrationCancelAckTimeout = 5 * time.Second
@@ -298,6 +302,12 @@ func (s *Server) normalizeOrchestrationStart(w http.ResponseWriter, req orchestr
 	if req.ExecutionMode != "bounded" && req.ExecutionMode != "dynamic" {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_EXECUTION_MODE", "executionMode must be bounded or dynamic")
 		return req, false
+	}
+	if req.Template != "" {
+		if req.Template != protocol.CollaborationTemplateThreeRuntimes || req.Mode != "collaboration" || req.Profile != "default" || req.WorkerPair != protocol.WorkerPairClaudeCodex || req.ExecutionMode != "bounded" || req.FirstCLI != "claude" {
+			serverutil.WriteError(w, http.StatusBadRequest, "BAD_COLLABORATION_TEMPLATE", "this template requires bounded collaboration, the default profile and the fixed Claude, Codex and Antigravity roles")
+			return req, false
+		}
 	}
 	req.NativeContextCompaction = protocol.NormalizeNativeContextCompaction(req.NativeContextCompaction)
 	if req.MaxTurns <= 0 {
@@ -942,6 +952,7 @@ func buildOrchestrationRunStatsWithLedger(run store.OrchestrationRun, events []s
 		stats.OutputTokens += usage.OutputTokens
 		stats.CacheReadTokens += usage.CacheReadTokens
 		stats.CacheWriteTokens += usage.CacheWriteTokens
+		stats.ReasoningTokens += usage.ReasoningTokens
 		round := usageRoundNumber(event.Data)
 		if round == 0 {
 			round = orchestrationRoundForTime(boundaries, event.CreatedAt)
@@ -977,6 +988,7 @@ func buildOrchestrationRunStatsWithLedger(run store.OrchestrationRun, events []s
 		item.OutputTokens += usage.OutputTokens
 		item.CacheReadTokens += usage.CacheReadTokens
 		item.CacheWriteTokens += usage.CacheWriteTokens
+		item.ReasoningTokens += usage.ReasoningTokens
 		item.EstimatedCostUSD += usage.EstimatedCostUSD
 		item.Estimated = item.Estimated || usage.Estimated
 		item.Native = item.Native || usage.Native
@@ -1034,7 +1046,7 @@ func shouldUseOrchestrationUsageLedger(timeline []store.OrchestrationEvent, ledg
 	// Worker-session logs do not cover independent verifier invocations or
 	// provider billing amounts. Replacing these snapshots would lose usage/cost.
 	for _, event := range timeline {
-		if event.Kind == "turn.usage" && (event.Role == "verifier" || (event.Data != nil && event.Data["costSource"] == "provider")) {
+		if event.Kind == "turn.usage" && (event.CLI == protocol.ChatRuntimeAntigravity || event.Role == "verifier" || (event.Data != nil && event.Data["costSource"] == "provider")) {
 			return false
 		}
 	}
@@ -1372,7 +1384,7 @@ func orchestrationUsageFromData(data map[string]any) orchestrationUsageStats {
 	estimated, _ := data["estimated"].(bool)
 	native, _ := data["native"].(bool)
 	costKnown, _ := data["costKnown"].(bool)
-	return orchestrationUsageStats{WorkerSlot: text("workerSlot"), CLI: text("cli"), Model: text("model"), ModelSource: text("modelSource"), InputTokens: value("inputTokens"), OutputTokens: value("outputTokens"), CacheReadTokens: value("cacheReadTokens"), CacheWriteTokens: value("cacheWriteTokens"), EstimatedCostUSD: decimal("estimatedCostUsd"), Estimated: estimated, Native: native, CostKnown: costKnown, CostSource: text("costSource"), PricingModel: text("pricingModel")}
+	return orchestrationUsageStats{WorkerSlot: text("workerSlot"), CLI: text("cli"), Model: text("model"), ModelSource: text("modelSource"), InputTokens: value("inputTokens"), OutputTokens: value("outputTokens"), CacheReadTokens: value("cacheReadTokens"), CacheWriteTokens: value("cacheWriteTokens"), ReasoningTokens: value("reasoningTokens"), EstimatedCostUSD: decimal("estimatedCostUsd"), Estimated: estimated, Native: native, CostKnown: costKnown, CostSource: text("costSource"), PricingModel: text("pricingModel")}
 }
 
 func (usage *orchestrationUsageStats) applyOfficialCatalogFallback() {
@@ -1402,7 +1414,7 @@ func appendUnique(values []string, value string) []string {
 }
 
 func (s *Server) startOrchestration(ctx context.Context, run store.OrchestrationRun, req orchestrationStartRequest, contextParts []string, resume bool) error {
-	event, err := s.store.AddOrchestrationEvent(ctx, store.OrchestrationEvent{
+	message := store.OrchestrationEvent{
 		RunID:   run.ID,
 		Kind:    "user.message",
 		Source:  "user",
@@ -1410,7 +1422,14 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		Content: req.Prompt,
 		Status:  store.OrchestrationQueued,
 		Data:    orchestrationUserMessageData(req.Files),
-	})
+	}
+	var event store.OrchestrationEvent
+	var err error
+	if scope := req.ProjectTask; scope != nil {
+		event, err = s.store.AddProjectTaskPrompt(ctx, message, scope)
+	} else {
+		event, err = s.store.AddOrchestrationEvent(ctx, message)
+	}
 	if err != nil {
 		return err
 	}
@@ -1419,7 +1438,7 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		slog.Error("[hub] update orchestration status failed", "run_id", run.ID, "error", err)
 	}
 	payload := protocol.OrchestrationStartPayload{
-		ExecutionMode: req.ExecutionMode, RunID: run.ID,
+		ExecutionMode: req.ExecutionMode, Template: run.Template, RunID: run.ID,
 		Mode:                    req.Mode,
 		WorkerPair:              req.WorkerPair,
 		FirstCLI:                req.FirstCLI,
@@ -1444,13 +1463,16 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		PlanWorkspace:           req.PlanWorkspace,
 		WorkerProfiles:          req.WorkerProfiles,
 	}
+	if scope := req.ProjectTask; scope != nil {
+		payload.ProjectTask = &protocol.ProjectTaskRef{TaskID: scope.TaskID, RequirementVersion: scope.RequirementVersion}
+	}
 	if user, err := s.store.UserByID(ctx, run.UserID); err == nil {
 		payload.NativeUserInput = req.NativeUserInputClientVersion == 3 && s.featureEnabled(rollout.FeatureNativeUserInput, user) && s.nativeUserInputV3(run.AgentID, "")
 		if payload.NativeUserInput {
 			payload.NativeUserInputProtocolVersion = 3
 		}
 	}
-	if s.durableTaskGraphEnabled(run.AgentID) {
+	if run.Template != "" || req.ProjectTask != nil || s.durableTaskGraphEnabled(run.AgentID) {
 		if err := s.createAndDispatchTaskGraph(ctx, run, payload); err != nil {
 			_ = s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationFailed, err.Error())
 			return err
@@ -1737,6 +1759,9 @@ func (s *Server) handleOrchestrationEvents(w http.ResponseWriter, r *http.Reques
 			hasMoreBefore = prefix.HasMoreBefore
 			startsInsideReply = prefix.StartsInsideReply
 		}
+	}
+	for i := range events {
+		events[i].RunEndData = browserRunEndData(events[i].RunEndData)
 	}
 	response := map[string]any{"events": events, "hasMoreBefore": hasMoreBefore, "hasMoreAfter": hasMoreAfter}
 	if !hasAfterSeq {
@@ -2571,11 +2596,20 @@ func eventToPayload(event store.OrchestrationEvent) protocol.OrchestrationEventP
 		RunStartData:   event.RunStartData,
 		TurnStartData:  event.TurnStartData,
 		TurnEndData:    event.TurnEndData,
-		RunEndData:     event.RunEndData,
+		RunEndData:     browserRunEndData(event.RunEndData),
 		BridgeNoteData: event.BridgeNoteData,
 		RunConclusion:  event.RunConclusion,
 		Task:           event.Task,
 		Data:           event.Data,
 		CreatedAt:      event.CreatedAt,
 	}
+}
+
+func browserRunEndData(data *protocol.RunEndData) *protocol.RunEndData {
+	if data == nil || data.NativeBinding == nil {
+		return data
+	}
+	projected := *data
+	projected.NativeBinding = nil
+	return &projected
 }

@@ -89,6 +89,8 @@ type orchestrationRunHandle struct {
 }
 
 type orchestrationSessionState struct {
+	ACPSessionID         string
+	ACPRunner            *ACPRunner
 	WorkerPair           string
 	CodexThreadID        string
 	CodexThreadIDs       map[string]string
@@ -231,6 +233,7 @@ func (m *OrchestrationManager) Start(payload protocol.OrchestrationStartPayload)
 	}
 	executionKey := orchestrationExecutionKey(payload)
 	publicRunID := payload.RunID
+	taskRef := orchestrationTaskRef(payload)
 	// A run belongs to the Bridge process, not to the reverse WebSocket that
 	// delivered this frame. Transport loss only detaches output and must never
 	// cancel the native CLI process.
@@ -243,6 +246,12 @@ func (m *OrchestrationManager) Start(payload protocol.OrchestrationStartPayload)
 		old := m.runs[executionKey]
 		if old == nil {
 			break
+		}
+		if taskRef != nil && taskRef.AttemptID != "" {
+			m.mu.Unlock()
+			cancel()
+			slog.Warn("[bridge] ignoring duplicate active task attempt", "run_id", publicRunID, "attempt_id", taskRef.AttemptID)
+			return
 		}
 		oldSession := m.sessions[executionKey]
 		delete(m.sessions, executionKey)
@@ -257,7 +266,7 @@ func (m *OrchestrationManager) Start(payload protocol.OrchestrationStartPayload)
 	}
 	handle := &orchestrationRunHandle{cancel: cancel, done: make(chan struct{})}
 	m.runs[executionKey] = handle
-	m.executions[executionKey] = orchestrationExecution{runID: publicRunID, task: orchestrationTaskRef(payload)}
+	m.executions[executionKey] = orchestrationExecution{runID: publicRunID, task: taskRef}
 	delete(m.conclusions, executionKey)
 	m.mu.Unlock()
 	payload.RunID = executionKey
@@ -327,6 +336,7 @@ func orchestrationTaskRef(payload protocol.OrchestrationStartPayload) *protocol.
 		Name:          task.Name,
 		Role:          task.Role,
 		WorkerSlot:    task.WorkerSlot,
+		Runtime:       task.Runtime,
 		Round:         payload.TaskGraph.Round,
 		MaxRounds:     payload.TaskGraph.MaxRounds,
 		PayloadDigest: task.PayloadDigest,
@@ -828,6 +838,25 @@ func (m *OrchestrationManager) cancelApprovals(runID string) {
 
 func (m *OrchestrationManager) run(ctx context.Context, payload protocol.OrchestrationStartPayload) {
 	runCWD := m.cwd(payload)
+	var taskRuntime string
+	if payload.TaskGraph != nil && len(payload.TaskGraph.Tasks) == 1 {
+		task := payload.TaskGraph.Tasks[0]
+		taskRuntime = protocol.OrchestrationSlotCLI(payload.Template, task.WorkerSlot)
+		if task.Runtime != "" && task.Runtime != taskRuntime {
+			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+				Kind: "run.error", Status: store.OrchestrationFailed,
+				Error: "task runtime does not match a supported worker slot",
+			})
+			return
+		}
+	}
+	if err := validateCollaborationTask(payload, taskRuntime, runCWD); err != nil {
+		m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
+		return
+	}
+	if payload.Template != "" || (payload.ProjectTask != nil && payload.TaskGraph != nil) {
+		defer m.closeNativeSession(payload.RunID)
+	}
 	leanAudit := m.leanSubmissionScope(ctx, payload, runCWD)
 	profile := normalizeOrchestrationProfile(payload.Profile)
 	verificationMode := protocol.NormalizeVerificationMode(payload.VerificationMode)
@@ -903,6 +932,17 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		NativeSession:       nativeSession,
 		CommandFingerprints: map[string]bridgeprofiles.CommandFingerprint{},
 	}
+	if taskRuntime == protocol.ChatRuntimeAntigravity {
+		command, err := antigravityOrchestrationCommand(m.cfg)
+		if err != nil {
+			m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
+			return
+		}
+		sessionState.ACPRunner = NewACPRunner(m.cfg)
+		sessionState.ACPRunner.antigravityPath = command
+		sessionState.ACPRunner.managedWorker = true
+		defer sessionState.ACPRunner.Close()
+	}
 	if payload.Resume {
 		sessionState.CodexThreadID = payload.CodexThreadID
 		if sessionState.CodexThreadID != "" && len(sessionState.CodexThreadIDs) == 0 {
@@ -937,6 +977,9 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	}
 	if sessionState.CodexThreadID == "" {
 		sessionState.CodexThreadID = firstNonEmpty(sessionState.CodexThreadIDs[orchestrationCodexDefaultSlot], sessionState.CodexThreadIDs[orchestrationCodexSlotA])
+	}
+	if binding := payload.NativeBinding; binding != nil {
+		sessionState.restoreTaskBinding(binding)
 	}
 	m.emit(payload.RunID, protocol.OrchestrationEventPayload{
 		Kind:    "run.start",
@@ -995,6 +1038,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	var terminalReason string
 	var verifierVerdict *protocol.VerifierVerdict
 	var completionObservation *protocol.CompletionObservation
+	var projectEvidence *protocol.ProjectVerificationSnapshot
 	for turn := 1; turn <= maxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
 			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
@@ -1009,11 +1053,8 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			task := payload.TaskGraph.Tasks[0]
 			turnPlan.Role = task.Role
 			turnPlan.WorkerSlot = task.WorkerSlot
-			switch task.WorkerSlot {
-			case orchestrationCodexDefaultSlot, orchestrationCodexSlotA, orchestrationCodexSlotB:
-				turnPlan.CLI = "codex"
-			case orchestrationClaudeDefaultSlot, orchestrationClaudeSlotA, orchestrationClaudeSlotB:
-				turnPlan.CLI = "claude"
+			if taskRuntime != "" {
+				turnPlan.CLI = taskRuntime
 			}
 		}
 		role, cli, workerSlot := turnPlan.Role, turnPlan.CLI, turnPlan.WorkerSlot
@@ -1027,7 +1068,8 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		var taskScope *durableTaskPromptScope
 		if payload.TaskGraph != nil && len(payload.TaskGraph.Tasks) == 1 {
 			task := payload.TaskGraph.Tasks[0]
-			taskScope = &durableTaskPromptScope{Name: task.Name, Role: task.Role, Round: payload.TaskGraph.Round, MaxRounds: payload.TaskGraph.MaxRounds}
+			taskScope = &durableTaskPromptScope{Name: task.Name, Role: task.Role, Round: payload.TaskGraph.Round, MaxRounds: payload.TaskGraph.MaxRounds,
+				ReadOnlyReview: taskRuntime == protocol.ChatRuntimeAntigravity, ProjectInputContext: payload.ProjectInputContext}
 		}
 		prompt := composeRelayPromptWithTaskScope(mode, firstCLI, profile, payload.Prompt, payload.Context, payload.Resume, role, cli, workerSlot, turn, maxTurns, history, taskScope)
 		prompt += leanAudit.turnGuidance(ctx, role, workerSlot)
@@ -1089,6 +1131,14 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				"resumeMode": resumeMode,
 			},
 		})
+		var reviewSource string
+		var projectSource projectSourceSnapshot
+		if taskRuntime == protocol.ChatRuntimeAntigravity {
+			reviewSource = completionSourceDigest(ctx, runCWD)
+		}
+		if payload.ProjectTask != nil && shouldRunAgentVerifier(payload) {
+			projectSource = verifyProjectSource(ctx, runCWD)
+		}
 		record, turnStatus, err := m.reviewedRelayTurn(ctx, leanAudit, payload, turnID, role, cli, workerSlot, prompt, &sessionState, runCWD)
 		turnCompletedAt := time.Now()
 		turnEndData := &protocol.TurnEndData{
@@ -1118,6 +1168,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 					Status:        store.OrchestrationCanceled,
 					Error:         "canceled",
 					RunConclusion: runConclusionForStatus(store.OrchestrationCanceled, "canceled", history),
+					RunEndData:    sessionState.taskBindingEndData(payload, taskRuntime, runCWD),
 				})
 				return
 			}
@@ -1128,6 +1179,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				Error:         record.Err,
 				Content:       relayTerminalContent(history),
 				RunConclusion: runConclusionForStatus(store.OrchestrationFailed, record.Err, history),
+				RunEndData:    sessionState.taskBindingEndData(payload, taskRuntime, runCWD),
 				Data: map[string]any{
 					"relayOnly": true,
 					"error":     record.Err,
@@ -1153,7 +1205,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			Data:        relayTurnEndData(cli, workerSlot, sessionState),
 		})
 		reviewerBoundary := shouldRunAgentVerifier(payload)
-		shouldRunVerifier := turnStatus == "success" && (reviewerBoundary || (leanAudit == nil && completionCandidate(payload, record)))
+		shouldRunVerifier := turnStatus == "success" && (reviewerBoundary || (payload.Template == "" && payload.ProjectTask == nil && leanAudit == nil && completionCandidate(payload, record)))
 		if shouldRunVerifier {
 			sourceBefore := verificationSourceDigest(ctx, runCWD, leanAudit)
 			sample := completionSample(payload, record, sourceBefore)
@@ -1172,6 +1224,10 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			sourceAfter := verificationSourceDigest(ctx, runCWD, leanAudit)
 			if (leanAudit != nil && (sourceBefore == "" || sourceAfter == "")) || (sourceBefore != "" && sourceAfter != "" && sourceBefore != sourceAfter) {
 				verdict = protocol.VerifierVerdict{Status: verifierVerdictContinue, Reason: "source changed during independent verification; rerun verification on the final source", Checkers: []protocol.VerifierCheck{verifierCheckContinue("source-integrity", "source changed during verification")}}
+			}
+			if taskRuntime == protocol.ChatRuntimeAntigravity && (reviewSource == "" || sourceAfter != reviewSource) {
+				const reason = "Independent review requires evidence against an unchanged workspace snapshot."
+				verdict = protocol.VerifierVerdict{Status: verifierVerdictContinue, Reason: reason, Checkers: []protocol.VerifierCheck{verifierCheckContinue("source-integrity", reason)}}
 			}
 			sample.SourceDigest = sourceAfter
 			sample.BlockerKey = completionBlockerKey(verdict, verifierAgents)
@@ -1201,7 +1257,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				m.emit(payload.RunID, protocol.OrchestrationEventPayload{
 					Kind: "run.error", Status: store.OrchestrationFailed,
 					Error: reason, Content: reason,
-					RunEndData:    &protocol.RunEndData{TerminalReason: terminal, VerifierVerdict: &verdict},
+					RunEndData:    &protocol.RunEndData{TerminalReason: terminal, VerifierVerdict: &verdict, NativeBinding: sessionState.taskBinding(payload, taskRuntime, runCWD)},
 					RunConclusion: conclusion,
 				})
 				return
@@ -1211,6 +1267,9 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				break
 			}
 			if verdict.Status == verifierVerdictPass {
+				if payload.ProjectTask != nil && reviewerBoundary && projectSource.head != "" {
+					projectEvidence = projectVerification(payload, projectSource, verifyProjectSource(ctx, runCWD), record.Tools)
+				}
 				terminalReason = "verified-early"
 				break
 			}
@@ -1235,6 +1294,8 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		terminalReason = "max-turns"
 	}
 	finalRunEndData := m.runEndDataWithNativeResumeForSession(&protocol.RunEndData{
+		ProjectVerification:   projectEvidence,
+		NativeBinding:         sessionState.taskBinding(payload, taskRuntime, runCWD),
 		WorkerPair:            workerPair,
 		CodexThreadID:         sessionState.CodexThreadID,
 		CodexThreadIDs:        cleanCodexThreadIDs(sessionState.CodexThreadIDs),
@@ -1246,6 +1307,14 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		VerifierVerdict:       verifierVerdict,
 		CompletionObservation: completionObservation,
 	}, runCWD, sessionState.NativeSession)
+	if payload.Template != "" || (payload.ProjectTask != nil && payload.TaskGraph != nil) {
+		last := history[len(history)-1]
+		m.runPostTurnNativeMaintenance(ctx, payload.RunID, last.TurnID, last.Role, last.CLI, last.WorkerSlot, &sessionState)
+		if sessionState.ACPRunner != nil {
+			sessionState.ACPRunner.Close()
+		}
+		m.closeNativeSession(payload.RunID)
+	}
 	m.emit(payload.RunID, protocol.OrchestrationEventPayload{
 		Kind:          "run.end",
 		Status:        store.OrchestrationCompleted,
@@ -1267,7 +1336,9 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			"verifierVerdict":    finalRunEndData.VerifierVerdict,
 		},
 	})
-	m.runFinalNativeMaintenance(ctx, workerPair, mode, firstCLI, len(history), &sessionState)
+	if payload.Template == "" && (payload.ProjectTask == nil || payload.TaskGraph == nil) {
+		m.runFinalNativeMaintenance(ctx, workerPair, mode, firstCLI, len(history), &sessionState)
+	}
 }
 
 func shouldRunAgentVerifier(payload protocol.OrchestrationStartPayload) bool {
@@ -1421,6 +1492,9 @@ func (m *OrchestrationManager) runRelayTurnWithContinuations(ctx context.Context
 		record := combined
 		if err == nil && !orchestrationTurnNeedsContinuation(record, err) {
 			return combined, status, nil
+		}
+		if cli == protocol.ChatRuntimeAntigravity && err != nil {
+			return combined, status, err
 		}
 		if recoverableRelayCLIError(cli, record.Content, err) && orchestrationTurnHasFinalConclusion(record) {
 			warning := visibleCLIError(err)

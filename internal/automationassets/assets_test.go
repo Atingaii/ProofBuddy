@@ -315,7 +315,7 @@ func TestSkillHasAllPublicToolsAndWorkerGuard(t *testing.T) {
 			count++
 		}
 	}
-	if count != 20 {
+	if count != 24 {
 		t.Fatalf("public tool map contains %d tools", count)
 	}
 }

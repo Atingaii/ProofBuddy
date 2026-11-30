@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tencent/codex-bridge/internal/config"
+	"github.com/tencent/codex-bridge/internal/protocol"
 )
 
 func TestAppServerTurnUsageCountsResponsesWithoutPriorTurns(t *testing.T) {
@@ -19,6 +20,7 @@ func TestAppServerTurnUsageCountsResponsesWithoutPriorTurns(t *testing.T) {
 	}
 	update := map[string]any{"tokenUsage": map[string]any{"total": usage(1100, 880, 110), "last": usage(100, 80, 10)}}
 	push("thread/tokenUsage/updated", "old-turn", update)
+	push("thread/tokenUsage/updated", "", map[string]any{"tokenUsage": map[string]any{"last": usage(999, 499, 99)}})
 	push("thread/tokenUsage/updated", "turn-1", update)
 	push("thread/tokenUsage/updated", "turn-1", update)
 	push("thread/tokenUsage/updated", "turn-1", map[string]any{"tokenUsage": map[string]any{"total": usage(1300, 1030, 130), "last": usage(200, 150, 20)}})
@@ -38,6 +40,13 @@ func TestAppServerTurnUsageCountsResponsesWithoutPriorTurns(t *testing.T) {
 	got, ok := normalizeNativeUsage("codex", "gpt-5.6-sol", result.result.Usage)
 	if !ok || got.InputTokens != 300 || got.CacheReadTokens != 230 || got.OutputTokens != 30 {
 		t.Fatalf("usage = %#v, raw=%s", got, result.result.Usage)
+	}
+	var native protocol.CodexChatUsage
+	if err := json.Unmarshal(result.result.Usage, &native); err != nil {
+		t.Fatal(err)
+	}
+	if native.Source != protocol.ChatUsageCodexAppServerTurn || native.CacheWrite != nil || native.Reasoning != nil {
+		t.Fatalf("usage should preserve source and keep missing fields unknown: %s", result.result.Usage)
 	}
 }
 

@@ -32,6 +32,11 @@ func write(v map[string]any) {
 }
 
 func main() {
+	rejectNewSessionPath := ""
+	resumeOnly := len(os.Args) == 2 && os.Args[1] == "resume-only"
+	if len(os.Args) == 2 && !resumeOnly {
+		rejectNewSessionPath = os.Args[1]
+	}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for in.Scan() {
@@ -43,19 +48,51 @@ func main() {
 		id, hasID := msg["id"]
 		switch method {
 		case "initialize":
+			capabilities := map[string]any{"loadSession": rejectNewSessionPath == "" && !resumeOnly}
+			if resumeOnly {
+				capabilities["sessionCapabilities"] = map[string]any{"resume": map[string]any{}}
+			}
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
 				"protocolVersion":   1,
-				"agentCapabilities": map[string]any{"loadSession": true},
+				"agentCapabilities": capabilities,
 			}})
 		case "session/new":
+			if rejectNewSessionPath != "" {
+				if err := os.WriteFile(rejectNewSessionPath, []byte("session/new"), 0o600); err != nil {
+					panic(err)
+				}
+			}
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
 				"sessionId": "11111111-1111-1111-1111-111111111111",
 			}})
-		case "session/load":
+		case "session/load", "session/resume":
+			if (method == "session/resume") != resumeOnly {
+				write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+					"code": -32601, "message": "incorrect resume method",
+				}})
+				continue
+			}
+			params, _ := msg["params"].(map[string]any)
+			if !resumeOnly {
+				// Exceed the client's live update buffer. History should neither
+				// delay session/load nor enter the next assistant message.
+				for i := 0; i < 160; i++ {
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"sessionId": params["sessionId"],
+						"update": map[string]any{"sessionUpdate": "agent_message_chunk",
+							"content": map[string]any{"type": "text", "text": "old assistant reply"}},
+					}})
+				}
+			}
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/prompt":
 			params, _ := msg["params"].(map[string]any)
 			sid, _ := params["sessionId"].(string)
+			write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+				"sessionId": "other-native-session",
+				"update": map[string]any{"sessionUpdate": "agent_message_chunk",
+					"content": map[string]any{"type": "text", "text": "unrelated assistant reply"}},
+			}})
 			// Stream an agent message chunk.
 			write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
 				"sessionId": sid,
@@ -89,7 +126,11 @@ func main() {
 				},
 			}})
 			// Complete the turn.
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": "end_turn"}})
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+				"stopReason": "end_turn", "usage": map[string]int{
+					"inputTokens": 10, "cachedReadTokens": 20, "cachedWriteTokens": 0, "outputTokens": 8, "thoughtTokens": 3, "totalTokens": 38,
+				},
+			}})
 		default:
 			if hasID {
 				write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
@@ -156,7 +197,9 @@ func TestACPRunnerEndToEndWithFakeAdapter(t *testing.T) {
 	defer cancel()
 
 	approvals := &recordingApprovals{decision: "accept"}
-	handle, err := r.OpenSession(ctx, OpenSessionRequest{SID: "s1", CWD: cfg.Bridge.CWD, Approvals: approvals})
+	firstTurn, endFirstTurn := context.WithCancel(ctx)
+	defer endFirstTurn()
+	handle, err := r.OpenSession(firstTurn, OpenSessionRequest{SID: "s1", CWD: cfg.Bridge.CWD, Approvals: approvals})
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -173,7 +216,7 @@ func TestACPRunnerEndToEndWithFakeAdapter(t *testing.T) {
 
 	var deltas strings.Builder
 	var tools []RunnerToolEvent
-	result, err := r.PromptSession(ctx, PromptSessionRequest{SID: "s1", Content: "hi", Approvals: approvals}, func(u RunnerUpdate) {
+	result, err := r.PromptSession(firstTurn, PromptSessionRequest{SID: "s1", Content: "hi", Approvals: approvals}, func(u RunnerUpdate) {
 		deltas.WriteString(u.Delta)
 		if u.Tool != nil {
 			tools = append(tools, *u.Tool)
@@ -200,12 +243,60 @@ func TestACPRunnerEndToEndWithFakeAdapter(t *testing.T) {
 	}
 
 	// Re-opening the same sid reuses the resident session (same process/id).
+	client := r.sessions["s1"].client
+	endFirstTurn()
 	handle2, err := r.OpenSession(ctx, OpenSessionRequest{SID: "s1", CWD: cfg.Bridge.CWD, Approvals: approvals})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	if handle2.ACPSessionID != handle.ACPSessionID {
 		t.Fatalf("reopen changed session id: %q -> %q", handle.ACPSessionID, handle2.ACPSessionID)
+	}
+	if r.sessions["s1"].client != client {
+		t.Fatal("ending one turn replaced the resident process")
+	}
+	if second, err := r.PromptSession(ctx, PromptSessionRequest{SID: "s1", Content: "continue", Approvals: approvals}, func(u RunnerUpdate) {}); err != nil || second.Content != "hello from acp" {
+		t.Fatalf("second prompt = %+v, %v", second, err)
+	}
+
+	r.CloseSession("s1")
+	const originalID = "22222222-2222-2222-2222-222222222222"
+	restored, err := r.OpenSession(ctx, OpenSessionRequest{SID: "s1", CWD: cfg.Bridge.CWD, RemoteThreadID: originalID})
+	if err != nil || restored.ACPSessionID != originalID {
+		t.Fatalf("restored ACP session = %q, err = %v; want %q", restored.ACPSessionID, err, originalID)
+	}
+	if next, err := r.PromptSession(ctx, PromptSessionRequest{SID: "s1", Content: "after load", Approvals: approvals}, func(u RunnerUpdate) {}); err != nil || next.Content != "hello from acp" {
+		t.Fatalf("restored prompt included history: %+v, %v", next, err)
+	}
+
+	cfg.Bridge.ACP.ClaudeArgs = []string{"resume-only"}
+	resumeRunner := NewACPRunner(&cfg)
+	defer resumeRunner.Close()
+	resumed, err := resumeRunner.OpenSession(ctx, OpenSessionRequest{SID: "resume", CWD: cfg.Bridge.CWD, RemoteThreadID: originalID})
+	if err != nil || resumed.ACPSessionID != originalID {
+		t.Fatalf("session/resume handle = %+v, %v", resumed, err)
+	}
+}
+
+func TestACPRunnerPreservesExistingSessionWithoutLoadCapability(t *testing.T) {
+	bin := buildFakeACPAdapter(t)
+	cwd := t.TempDir()
+	unexpectedNewSession := filepath.Join(cwd, "unexpected-new-session")
+	cfg := config.Default()
+	cfg.Bridge.ACP.CLI = "claude"
+	cfg.Bridge.ACP.ClaudeCommand = bin
+	cfg.Bridge.ACP.ClaudeArgs = []string{unexpectedNewSession}
+	r := NewACPRunner(&cfg)
+	defer r.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req := OpenSessionRequest{SID: "s1", CWD: cwd, RemoteThreadID: "stored-session-id"}
+	if _, err := r.OpenSession(ctx, req); err == nil || !strings.Contains(err.Error(), "session/load") {
+		t.Fatalf("OpenSession error = %v, want unavailable session/load", err)
+	}
+	if _, err := os.Stat(unexpectedNewSession); !os.IsNotExist(err) {
+		t.Fatalf("adapter attempted to replace saved session, stat error = %v", err)
 	}
 }
 

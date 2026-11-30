@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,19 +15,47 @@ func loadMachineID(path string) (string, error) {
 	if path == "" {
 		path = expandHome("~/.codex-bridge/machine_id")
 	}
-	if data, err := os.ReadFile(path); err == nil {
-		if id := strings.TrimSpace(string(data)); id != "" {
-			return id, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	id, err := readMachineID(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return id, err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	file, err := os.CreateTemp(dir, ".machine-id-*")
+	if err != nil {
 		return "", err
 	}
-	id := store.NewID("mac")
-	if err := os.WriteFile(path, []byte(id+"\n"), 0o600); err != nil {
+	defer os.Remove(file.Name())
+	id = store.NewID("mac")
+	_, err = file.WriteString(id + "\n")
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return "", err
+	}
+	// Publish the complete file without replacing the winner of another start.
+	if err := os.Link(file.Name(), path); errors.Is(err, os.ErrExist) {
+		return readMachineID(path)
+	} else if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func readMachineID(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return "", fmt.Errorf("machine ID file %q is empty", path)
 	}
 	return id, nil
 }
