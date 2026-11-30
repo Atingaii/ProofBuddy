@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"time"
 )
 
@@ -28,8 +29,21 @@ type ProjectDelivery struct {
 	AcceptedAt         int64                    `json:"acceptedAt,omitempty"`
 }
 
+type ProjectDeliveryCandidate struct {
+	GitHead            string `json:"gitHead"`
+	PromptSeq          int64  `json:"promptSeq"`
+	RequirementVersion int    `json:"requirementVersion"`
+	EvidenceSeq        int64  `json:"evidenceSeq"`
+}
+
 var ErrProjectDeliveryUnavailable = errors.New("the current task has no verified delivery evidence for the selected commit")
 var ErrProjectDeliveryStale = errors.New("this delivery belongs to an earlier task instruction or requirement version")
+
+var projectDeliveryHead = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func ValidProjectDeliveryHead(head string) bool {
+	return projectDeliveryHead.MatchString(head)
+}
 
 const projectDeliveryColumns = `id, task_id, run_id, prompt_seq, requirement_version, evidence_seq, git_head, source_digest, commands_json, created_at, accepted_at`
 const projectEvidenceEventColumns = `id, run_id, seq, kind, COALESCE(source,''), COALESCE(severity,''), COALESCE(role,''), COALESCE(cli,''), COALESCE(turn_id,''),
@@ -74,9 +88,12 @@ func (s *Store) SubmitProjectDelivery(ctx context.Context, uid, projectID, taskI
 	if scope.RequirementVersion != expectedVersion || scope.RunRequirementVersion != scope.RequirementVersion {
 		return ProjectDelivery{}, ErrProjectDeliveryStale
 	}
-	delivery, err := projectDeliveryEvidence(ctx, tx, scope, head)
+	delivery, err := projectDeliveryEvidence(ctx, tx, scope)
 	if err != nil {
 		return ProjectDelivery{}, err
+	}
+	if delivery.GitHead != head {
+		return ProjectDelivery{}, ErrProjectDeliveryUnavailable
 	}
 	existing, err := scanProjectDelivery(tx.QueryRowContext(ctx, `SELECT `+projectDeliveryColumns+` FROM project_task_deliveries WHERE task_id = ? AND run_id = ? AND prompt_seq = ? AND evidence_seq = ?`, taskID, delivery.RunID, delivery.PromptSeq, delivery.EvidenceSeq))
 	if err == nil {
@@ -85,6 +102,8 @@ func (s *Store) SubmitProjectDelivery(ctx context.Context, uid, projectID, taskI
 	if !errors.Is(err, ErrNotFound) {
 		return ProjectDelivery{}, err
 	}
+	delivery.ID = NewID("pdl")
+	delivery.CreatedAt = time.Now().Unix()
 	commands, err := json.Marshal(delivery.Commands)
 	if err != nil {
 		return ProjectDelivery{}, err
@@ -99,12 +118,12 @@ func (s *Store) SubmitProjectDelivery(ctx context.Context, uid, projectID, taskI
 	return delivery, tx.Commit()
 }
 
-func projectDeliveryEvidence(ctx context.Context, tx *sql.Tx, scope ProjectTaskExecution, head string) (ProjectDelivery, error) {
+func projectDeliveryEvidence(ctx context.Context, tx *sql.Tx, scope ProjectTaskExecution) (ProjectDelivery, error) {
 	if scope.RunID == "" || scope.LastPromptSeq <= 0 {
 		return ProjectDelivery{}, ErrProjectDeliveryUnavailable
 	}
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM orchestration_runs WHERE id = ?`, scope.RunID).Scan(&status); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM orchestration_runs WHERE id = ? AND delete_requested = 0`, scope.RunID).Scan(&status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrProjectDeliveryUnavailable
 		}
@@ -137,11 +156,11 @@ func projectDeliveryEvidence(ctx context.Context, tx *sql.Tx, scope ProjectTaskE
 		return ProjectDelivery{}, ErrProjectDeliveryUnavailable
 	}
 	snapshot := review.RunEndData.ProjectVerification
-	if snapshot == nil || snapshot.Task.TaskID != scope.TaskID || snapshot.Task.RequirementVersion != scope.RequirementVersion || snapshot.PromptSeq != scope.LastPromptSeq || snapshot.GitHead != head || snapshot.SourceDigest == "" || len(snapshot.ReviewerCommandIDs) == 0 || len(snapshot.ReviewerCommandIDs) > 16 {
+	if snapshot == nil || snapshot.Task.TaskID != scope.TaskID || snapshot.Task.RequirementVersion != scope.RequirementVersion || snapshot.PromptSeq != scope.LastPromptSeq || !ValidProjectDeliveryHead(snapshot.GitHead) || snapshot.SourceDigest == "" || len(snapshot.ReviewerCommandIDs) == 0 || len(snapshot.ReviewerCommandIDs) > 16 {
 		return ProjectDelivery{}, ErrProjectDeliveryUnavailable
 	}
-	delivery := ProjectDelivery{ID: NewID("pdl"), TaskID: scope.TaskID, RunID: scope.RunID, PromptSeq: scope.LastPromptSeq, RequirementVersion: scope.RequirementVersion,
-		EvidenceSeq: review.Seq, GitHead: snapshot.GitHead, SourceDigest: snapshot.SourceDigest, CreatedAt: time.Now().Unix()}
+	delivery := ProjectDelivery{TaskID: scope.TaskID, RunID: scope.RunID, PromptSeq: scope.LastPromptSeq, RequirementVersion: scope.RequirementVersion,
+		EvidenceSeq: review.Seq, GitHead: snapshot.GitHead, SourceDigest: snapshot.SourceDigest}
 	for _, commandID := range snapshot.ReviewerCommandIDs {
 		command, err := scanOrchestrationEvent(tx.QueryRowContext(ctx, `SELECT `+projectEvidenceEventColumns+` FROM orchestration_events WHERE run_id = ?
 			AND kind = 'command.end' AND seq > ? AND seq < ? AND json_extract(data_json, '$.task.attemptId') = ?

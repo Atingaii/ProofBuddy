@@ -18,6 +18,7 @@ import {
   Server,
   Shield,
   ShieldCheck,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import type { Agent, UserAccount } from '../lib/types';
@@ -580,6 +581,17 @@ export function ActionInboxWorkspace({
             >
               <FolderKanban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{copy.navWork}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="inbox-nav-assistant"
+              onClick={() => navigate('/workspace')}
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{copy.navAssistant}</span>
             </Button>
             <Button
               type="button"

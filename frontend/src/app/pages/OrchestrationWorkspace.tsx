@@ -35,6 +35,7 @@ import {
   Share2,
   ShieldCheck,
   ShieldQuestion,
+  Sparkles,
   Square,
   BarChart3,
   PieChart,
@@ -2138,6 +2139,15 @@ export function OrchestrationWorkspace({
           >
             <Inbox className="h-4 w-4 shrink-0" />
             <span className="truncate">{actionInboxNavLabel(language)}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={() => { setMobileHistoryOpen(false); navigate('/workspace'); }}
+            data-testid="orchestration-assistant-btn"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.assistant}</span>
           </Button>
           <Button variant="secondary" className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border shadow-sm" onClick={() => { startDraftRun(); openMobilePanel('configuration'); }}>
             <Plus className="h-4 w-4" />

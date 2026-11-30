@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "type": "module",
   "scripts": {
-    "test": "node visible-events-check.mjs && node admin-access-check.mjs && node markdown-render-check.mjs && node password-visibility-check.mjs && node help-page-check.mjs && node updates-page-check.mjs && node brand-name-check.mjs && node websocket-reconnect-check.mjs && node orchestration-resilience-check.mjs && node model-config-access-check.mjs && node repair-command-check.mjs && node worker-usage-check.mjs && node user-input-check.mjs && node participant-identity-check.mjs && node run-read-requests-check.mjs && node automation-setup-check.mjs && node id-generation-check.mjs && node runtime-discovery-check.mjs && node machine-connect-check.mjs && node chat-turn-usage-check.mjs && node chat-runtime-check.mjs && node collaboration-template-check.mjs && node project-work-logic-check.mjs && node runtime-assets-check.mjs && node action-inbox-check.mjs",
+    "test": "node visible-events-check.mjs && node admin-access-check.mjs && node markdown-render-check.mjs && node password-visibility-check.mjs && node help-page-check.mjs && node updates-page-check.mjs && node brand-name-check.mjs && node websocket-reconnect-check.mjs && node orchestration-resilience-check.mjs && node model-config-access-check.mjs && node repair-command-check.mjs && node worker-usage-check.mjs && node user-input-check.mjs && node participant-identity-check.mjs && node run-read-requests-check.mjs && node automation-setup-check.mjs && node id-generation-check.mjs && node runtime-discovery-check.mjs && node machine-connect-check.mjs && node chat-turn-usage-check.mjs && node chat-runtime-check.mjs && node collaboration-template-check.mjs && node project-work-logic-check.mjs && node runtime-assets-check.mjs && node action-inbox-check.mjs && node work-execution-assistant-logic-check.mjs",
     "test:user-input-browser": "node user-input-browser-check.mjs",
     "test:official-models-browser": "node official-models-browser-check.mjs",
     "help:screenshots": "node scripts/generate-help-screenshots.cjs",
@@ -32,7 +32,9 @@
     "test:project-work-real-hub": "node project-work-real-hub-smoke.mjs",
     "test:opencode-chat-browser": "node opencode-chat-browser-check.mjs",
     "test:runtime-assets-browser": "node runtime-assets-browser-check.mjs",
-    "test:action-inbox-browser": "node action-inbox-browser-check.mjs"
+    "test:action-inbox-browser": "node action-inbox-browser-check.mjs",
+    "test:work-execution-assistant-browser": "node work-execution-assistant-browser-check.mjs",
+    "test:work-execution-assistant-real-hub": "node work-execution-assistant-real-hub-smoke.mjs"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",

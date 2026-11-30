@@ -97,7 +97,7 @@
   }
 }
 
-/* Surface switcher rail inside sidebar (2x2 grid so all 4 surfaces stay readable without truncation) */
+/* Surface switcher rail inside sidebar (2-column grid + full-width 5th button for all 5 surfaces without truncation) */
 .work-surface-switcher {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -112,6 +112,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
   gap: 4px;
   min-width: 0;
   height: 28px;
@@ -122,6 +123,10 @@
   white-space: nowrap;
   color: var(--muted-foreground);
   transition: background-color 120ms ease, color 120ms ease;
+}
+
+.work-surface-btn-full {
+  grid-column: 1 / -1;
 }
 
 .work-surface-btn:hover {
@@ -235,6 +240,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+.work-badge-running {
+  border-color: color-mix(in oklab, #3b82f6 38%, var(--border));
+  background: color-mix(in oklab, #3b82f6 10%, transparent);
+  color: #1d4ed8;
+}
+
+.dark .work-badge-running {
+  border-color: color-mix(in oklab, #60a5fa 36%, var(--border));
+  background: color-mix(in oklab, #3b82f6 15%, transparent);
+  color: #93c5fd;
+}
+
+.work-badge-error {
+  border-color: color-mix(in oklab, var(--destructive) 36%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+}
+
+.work-alert-green {
+  border: 1px solid color-mix(in oklab, #10b981 36%, var(--border));
+  background: color-mix(in oklab, #10b981 8%, var(--card));
+  color: #065f46;
+}
+
+.dark .work-alert-green {
+  border-color: color-mix(in oklab, #34d399 34%, var(--border));
+  background: color-mix(in oklab, #10b981 12%, var(--card));
+  color: #a7f3d0;
+}
+
 .work-alert-amber {
   border: 1px solid color-mix(in oklab, #f59e0b 40%, var(--border));
   background: color-mix(in oklab, #f59e0b 9%, var(--card));
@@ -247,10 +282,37 @@
   color: #fde68a;
 }
 
+.work-alert-error {
+  border: 1px solid color-mix(in oklab, var(--destructive) 34%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 9%, var(--card));
+  color: var(--destructive);
+}
+
 .work-alert-muted {
   border: 1px solid var(--border);
   background: var(--muted);
   color: var(--muted-foreground);
+}
+
+.work-error-code-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, currentColor 28%, transparent);
+  background: color-mix(in oklab, currentColor 10%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  word-break: break-all;
+}
+
+.work-code-wrap {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .work-alert-focus {
@@ -361,7 +423,8 @@
   }
 
   .work-workspace button,
-  .work-modal button {
+  .work-modal button,
+  .work-workspace .work-action-link {
     min-height: 48px;
     height: auto;
   }

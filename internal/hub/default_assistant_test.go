@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
@@ -137,6 +138,79 @@ func TestAssistantRouteProposalAdoptsOnlyMatchingTaskVersionOnce(t *testing.T) {
 	}
 	if supportedChatRuntime(protocol.ChatRuntimeOpenCode) == false {
 		t.Fatal("default assistant did not recognize the new runtime")
+	}
+}
+
+func TestAssistantRoutesKeepOneChatAcrossTwoOwnedProjects(t *testing.T) {
+	s, st, uid, assistantMachineID := newOrchestrationTestServer(t)
+	s.rollouts = rollout.New(map[string]string{rollout.FeatureOrchestrationPlanWorkspace: "off"})
+	ctx := context.Background()
+	assistantMachine, err := st.AgentByID(ctx, assistantMachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondMachine, err := st.UpsertAgentForUser(ctx, uid, "second workspace", "second-assistant-machine", "", "", []string{t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant := authedJSON(t, s, uid, http.MethodPost, "/api/assistant", map[string]string{"agentId": assistantMachineID}, http.StatusCreated)["assistant"].(map[string]any)
+	sid := assistant["id"].(string)
+	const nativeThreadID = "assistant-native-thread"
+	if err := s.updateSessionRemoteThreadBySID(ctx, sid, nativeThreadID); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s.httpSrv.Handler)
+	t.Cleanup(server.Close)
+	access := authedJSON(t, s, uid, http.MethodGet, "/api/automation/access", nil, http.StatusOK)
+	mcpSession := automationSDKClient(t, server.URL+"/mcp", access["token"].(string))
+
+	var runIDs []string
+	for _, machine := range []store.Agent{assistantMachine, secondMachine} {
+		bridge := testBridgeConn(machine.ID, 4)
+		bridge.capabilities = testCollaborationTemplateCapabilities()
+		s.pool.RegisterAgent(bridge)
+		t.Cleanup(func() { s.pool.UnregisterAgent(machine.ID, bridge) })
+		project, err := st.CreateProject(ctx, uid, store.Project{Name: machine.Name, AgentID: machine.ID, CWD: machine.WorkingDirs[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requirement, _, err := st.CreateRequirement(ctx, uid, project.ID, "Review", "Acceptance criteria for "+machine.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := st.CreateProjectTask(ctx, uid, store.ProjectTask{ProjectID: project.ID, RequirementID: requirement.ID, Title: "Review", Goal: "Review the project"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		instruction := "Review only " + project.Name
+		input := assistantRouteRequest{RequestID: project.ID, ProjectID: project.ID, TaskID: task.ID, RequirementVersion: 1, Prompt: instruction}
+		result := callAutomationSDK(t, mcpSession, "propose_project_route", input, false)
+		pending := result["route"].(map[string]any)
+		if pending["state"] != "pending" || len(bridge.send) != 0 {
+			t.Fatalf("proposal dispatched before approval: %+v", pending)
+		}
+		path := "/api/assistant/routes/" + pending["id"].(string) + "/accept"
+		accepted := authedJSON(t, s, uid, http.MethodPost, path, nil, http.StatusOK)["route"].(map[string]any)
+		replayed := authedJSON(t, s, uid, http.MethodPost, path, nil, http.StatusOK)["route"].(map[string]any)
+		if accepted["state"] != "applied" || accepted["runId"] != replayed["runId"] || accepted["promptSeq"] != replayed["promptSeq"] || len(bridge.send) != 1 {
+			t.Fatalf("expected one dispatch on the selected machine: accepted=%+v replayed=%+v queued=%d", accepted, replayed, len(bridge.send))
+		}
+		payload := decodeTaskDispatchPayload(t, <-bridge.send)
+		if payload.RunID != accepted["runId"] || payload.PromptSeq != int64(accepted["promptSeq"].(float64)) || payload.TaskPrompt != instruction || payload.CWD != project.CWD || payload.ProjectTask == nil || payload.ProjectTask.TaskID != task.ID {
+			t.Fatalf("dispatch did not retain the approved project scope: %+v", payload)
+		}
+		snapshot, err := st.ProjectContextSnapshot(ctx, payload.RunID, payload.PromptSeq)
+		if err != nil || snapshot.Content.ProjectID != project.ID || snapshot.Content.TaskID != task.ID || snapshot.Content.RequirementVersion != 1 {
+			t.Fatalf("incorrect frozen project scope: %+v, %v", snapshot, err)
+		}
+		runIDs = append(runIDs, payload.RunID)
+	}
+	if runIDs[0] == runIDs[1] {
+		t.Fatalf("independent projects reused a run: %v", runIDs)
+	}
+	sessions, err := st.ListSessions(ctx, uid, 10)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != sid || sessions[0].RemoteThreadID != nativeThreadID {
+		t.Fatalf("project routing changed the Assistant chat: %+v, %v", sessions, err)
 	}
 }
 

@@ -123,11 +123,19 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 	createKnowledge("Long Unicode guide", strings.Repeat("说明", 210)+"outside knowledge budget", true)
 	createKnowledge("Draft guide", "unapproved reference", false)
 	getJSON(t, s, uid, taskPath+"/context", http.StatusNotFound)
+	firstInput := map[string]any{"requirementVersion": 1, "requestId": "start-review"}
 	conn.capabilities.ProjectTasks = 1
-	authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", map[string]any{"requirementVersion": 1}, http.StatusConflict)
+	authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", firstInput, http.StatusConflict)
 	conn.capabilities.ProjectTasks = protocol.ProjectTaskContextVersion
-	start := authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", map[string]any{"requirementVersion": 1}, http.StatusCreated)
+	start := authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", firstInput, http.StatusCreated)
 	runID := start["run"].(map[string]any)["id"].(string)
+	assertReceipt := func(response map[string]any, promptSeq int64) {
+		t.Helper()
+		receipt := response["receipt"].(map[string]any)
+		if response["run"].(map[string]any)["id"] != runID || receipt["runId"] != runID || receipt["promptSeq"] != float64(promptSeq) {
+			t.Fatalf("task request receipt = %#v, want run %s prompt %d", receipt, runID, promptSeq)
+		}
+	}
 	readDispatch := func(want string, resume bool) protocol.OrchestrationStartPayload {
 		t.Helper()
 		select {
@@ -143,6 +151,19 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 		return protocol.OrchestrationStartPayload{}
 	}
 	first := readDispatch("Original requirement input", false)
+	assertReceipt(start, first.PromptSeq)
+	assertReceipt(authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", firstInput, http.StatusOK), first.PromptSeq)
+	changedRequest := authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", map[string]any{
+		"requirementVersion": 1, "requestId": "start-review", "prompt": "A different instruction",
+	}, http.StatusConflict)
+	if changedRequest["code"] != "PROJECT_TASK_REQUEST_CONFLICT" || len(conn.send) != 0 {
+		t.Fatalf("retry dispatched another instruction: %#v, %d frames", changedRequest, len(conn.send))
+	}
+	other, err := st.UpsertUser(ctx, "unrelated-task-owner", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authedJSON(t, s, other.ID, http.MethodPost, taskPath+"/runs", firstInput, http.StatusNotFound)
 	firstSnapshot := getJSON(t, s, uid, taskPath+"/context", http.StatusOK)["snapshot"].(map[string]any)
 	if !strings.Contains(first.ProjectInputContext, "stable approved source") || !strings.Contains(first.ProjectInputContext, "previous approved source") ||
 		!strings.Contains(first.ProjectInputContext, `"truncated":true`) || strings.Contains(first.ProjectInputContext, "outside knowledge budget") ||
@@ -195,11 +216,15 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 		t.Fatalf("generic continuation did not require an explicit revision: %#v", changed)
 	}
 	authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", map[string]any{"requirementVersion": 1}, http.StatusConflict)
-	continued := authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", map[string]any{"requirementVersion": 2, "prompt": "continue"}, http.StatusOK)
-	if continued["run"].(map[string]any)["id"] != runID {
-		t.Fatalf("continuation moved to a new run: %#v", continued)
-	}
+	assertReceipt(authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", firstInput, http.StatusOK), first.PromptSeq)
+	secondInput := map[string]any{"requirementVersion": 2, "prompt": "continue", "requestId": "continue-review"}
+	continued := authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", secondInput, http.StatusOK)
 	second := readDispatch("Updated requirement input", true)
+	assertReceipt(continued, second.PromptSeq)
+	assertReceipt(authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", secondInput, http.StatusOK), second.PromptSeq)
+	if len(conn.send) != 0 {
+		t.Fatalf("continuation replay dispatched %d new frames", len(conn.send))
+	}
 	if second.NativeBinding == nil || second.NativeBinding.SessionID != "native-candidate-a" || second.ProjectTask.RequirementVersion != 2 {
 		t.Fatalf("task native lane or revision was replaced: %#v", second)
 	}
@@ -219,6 +244,12 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 	if _, err := st.ArchiveProject(ctx, uid, project.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.pool.UnregisterAgent(agentID, conn)
+	restarted := NewServer(s.cfg, st, BuildInfo{Version: "test-restarted"})
+	assertReceipt(authedJSON(t, restarted, uid, http.MethodPost, taskPath+"/runs", firstInput, http.StatusOK), first.PromptSeq)
 	assertLiveInputRejected("PROJECT_ARCHIVED")
 }
 
@@ -252,11 +283,34 @@ func TestProjectRecoversEmptyReservationWithAcceptedPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	scope.RequestID = "recover-reserved-run"
+	scope.RequestDigest = "failed-graph-digest"
+	_, _, err = st.AcceptDurableOrchestrationPrompt(ctx, store.OrchestrationEvent{
+		RunID: reserved.ID, Kind: "user.message", Content: "An instruction with no valid graph",
+	}, &scope, nil, func(int64) (store.OrchestrationTaskGraphDefinition, error) {
+		return store.OrchestrationTaskGraphDefinition{}, nil
+	})
+	if err == nil {
+		t.Fatal("invalid graph accepted a task instruction")
+	}
+	if _, err := st.ProjectTaskPromptReceipt(ctx, uid, project.ID, task.ID, scope.RequestID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("failed acceptance left a submission receipt: %v", err)
+	}
 	path := "/api/projects/" + project.ID + "/tasks/" + task.ID + "/runs"
-	result := authedJSON(t, s, uid, http.MethodPost, path, map[string]any{"prompt": "Verify current work"}, http.StatusOK)
+	result := authedJSON(t, s, uid, http.MethodPost, path, map[string]any{
+		"prompt": "Verify current work", "requestId": scope.RequestID,
+	}, http.StatusOK)
 	run := result["run"].(map[string]any)
-	if run["id"] != reserved.ID || run["prompt"] != "Verify current work" {
+	receipt := result["receipt"].(map[string]any)
+	if run["id"] != reserved.ID || run["prompt"] != "Verify current work" || receipt["runId"] != reserved.ID || receipt["promptSeq"] != float64(1) {
 		t.Fatalf("retry response did not match the accepted instruction: %#v", run)
+	}
+	if err := st.UpdateOrchestrationRunStatus(ctx, reserved.ID, store.OrchestrationCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	view := getJSON(t, s, uid, strings.TrimSuffix(path, "/runs"), http.StatusOK)["task"].(map[string]any)
+	if candidate, present := view["deliveryCandidate"]; view["runStatus"] != store.OrchestrationCompleted || !present || candidate != nil {
+		t.Fatalf("completed task without review exposed a delivery candidate: %#v", view)
 	}
 }
 
@@ -339,9 +393,17 @@ func TestProjectDeliveryRequiresCurrentVerifiedReviewerCommand(t *testing.T) {
 	if reviewReceipts != 1 || commandReceipts != 1 {
 		t.Fatalf("saved reviewer evidence = %d review receipts, %d command receipts", reviewReceipts, commandReceipts)
 	}
+	view := getJSON(t, s, uid, taskPath, http.StatusOK)["task"].(map[string]any)
+	candidate := view["deliveryCandidate"].(map[string]any)
+	if candidate["gitHead"] != head || candidate["promptSeq"] != view["lastPromptSeq"] || candidate["requirementVersion"] != float64(1) {
+		t.Fatalf("current verified delivery candidate = %#v", candidate)
+	}
 	badHead := map[string]any{"head": strings.Repeat("c", 40), "requirementVersion": 1}
 	authedJSON(t, s, uid, http.MethodPost, deliveryPath, badHead, http.StatusConflict)
 	delivery := authedJSON(t, s, uid, http.MethodPost, deliveryPath, input, http.StatusOK)["delivery"].(map[string]any)
+	if candidate["evidenceSeq"] != delivery["evidenceSeq"] {
+		t.Fatalf("task candidate and delivery use different verification evidence: %#v, %#v", candidate, delivery)
+	}
 	deliveryID := delivery["id"].(string)
 	repeated := authedJSON(t, s, uid, http.MethodPost, deliveryPath, input, http.StatusOK)["delivery"].(map[string]any)
 	if repeated["id"] != deliveryID || len(delivery["commands"].([]any)) != 1 {
@@ -357,6 +419,10 @@ func TestProjectDeliveryRequiresCurrentVerifiedReviewerCommand(t *testing.T) {
 	}
 	authedJSON(t, s, uid, http.MethodPost, acceptPath, nil, http.StatusConflict)
 	authedJSON(t, s, uid, http.MethodPost, deliveryPath, input, http.StatusConflict)
+	view = getJSON(t, s, uid, taskPath, http.StatusOK)["task"].(map[string]any)
+	if view["deliveryCandidate"] != nil {
+		t.Fatalf("superseded verification remained eligible: %#v", view)
+	}
 	history := getJSON(t, s, uid, deliveryPath, http.StatusOK)["deliveries"].([]any)
 	if len(history) != 1 || history[0].(map[string]any)["acceptedAt"] != accepted["acceptedAt"] {
 		t.Fatalf("superseded verification history was changed: %#v", history)

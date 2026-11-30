@@ -17,6 +17,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
   Plus,
   RefreshCw,
   Server,
@@ -25,6 +26,7 @@ import {
 import type { Agent, Language, UserAccount } from '../lib/types';
 import type { UIText } from '../lib/i18n';
 import {
+  buildProjectTaskWorkPath,
   buildProjectWorkPath,
   directoryBasename,
   formatWorkTimestamp,
@@ -47,6 +49,7 @@ import {
   type RequirementHistoryDetail,
   type RequirementRevision,
 } from '../lib/projectWork';
+import { projectWorkExecutionText } from '../lib/projectWorkExecutionI18n';
 import { describeProjectWorkError, projectWorkText } from '../lib/projectWorkI18n';
 import { cn, copyText } from '../lib/utils';
 import { MobileSurface, MobileViewport, phoneQuery } from '../components/MobileSurface';
@@ -59,6 +62,7 @@ import {
   CreateTaskDialog,
 } from '../components/project-work/ProjectForms';
 import { RequirementDetailPanel } from '../components/project-work/RequirementDetailPanel';
+import { TaskExecutionInspector } from '../components/project-work/TaskExecutionInspector';
 import '../components/project-work/project-work.css';
 
 type TaskFilterMode = 'all' | 'linked' | 'standalone' | 'needs_review';
@@ -92,6 +96,7 @@ function taskStatusBadgeClass(status: ProjectTaskStatus): string {
 }
 
 export function ProjectWorkWorkspace({
+  user,
   isDarkMode,
   setIsDarkMode,
   language,
@@ -100,6 +105,7 @@ export function ProjectWorkWorkspace({
   navigate,
 }: ProjectWorkWorkspaceProps) {
   const wt = projectWorkText[language];
+  const et = projectWorkExecutionText[language];
   const wtRef = useRef(wt);
   wtRef.current = wt;
   const route = useMemo(() => parseProjectWorkPath(path), [path]);
@@ -107,6 +113,10 @@ export function ProjectWorkWorkspace({
   const routeRequirementId = route.kind === 'project' ? route.requirementId || '' : '';
   const routeTaskId = route.kind === 'project' ? route.taskId || '' : '';
   const routeDeliveryId = route.kind === 'project' ? route.deliveryId || '' : '';
+  const routeTaskInPath = useMemo(
+    () => /^\/work\/projects\/[^/]+\/tasks\/[^/]+\/?$/.test(path.split(/[?#]/, 1)[0]),
+    [path],
+  );
 
   // Responsive viewport state
   const [isPhone, setIsPhone] = useState(() => window.matchMedia(phoneQuery).matches);
@@ -141,6 +151,7 @@ export function ProjectWorkWorkspace({
   const [loadingReqHistory, setLoadingReqHistory] = useState(false);
   const [loadingOlderVersions, setLoadingOlderVersions] = useState(false);
   const [reqHistoryError, setReqHistoryError] = useState('');
+  const [taskRefreshKey, setTaskRefreshKey] = useState(0);
 
   // Single-layer modal dialog state (at most one active at a time)
   const [activeDialog, setActiveDialog] = useState<
@@ -182,13 +193,6 @@ export function ProjectWorkWorkspace({
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, []);
-
-  // On compact desktop (768-1279px), yield sidebar automatically when inspector opens so center pane stays spacious.
-  useEffect(() => {
-    if (!isPhone && !isWideDesktop && routeRequirementId) {
-      setSidebarOpen(false);
-    }
-  }, [isPhone, isWideDesktop, routeRequirementId]);
 
   const machinesById = useMemo(() => {
     const map: Record<string, Agent> = {};
@@ -449,10 +453,22 @@ export function ProjectWorkWorkspace({
     navigate(buildProjectWorkPath(routeProjectId, requirementId));
   };
 
-  const handleCloseInspector = () => {
+  const handleSelectTask = (taskId: string) => {
+    if (!routeProjectId) return;
+    setMobileDrawerOpen(false);
+    navigate(
+      buildProjectTaskWorkPath(
+        routeProjectId,
+        taskId,
+        taskId === routeTaskId && routeDeliveryId ? { deliveryId: routeDeliveryId } : undefined,
+      ),
+    );
+  };
+
+  const handleCloseInspector = useCallback(() => {
     if (!routeProjectId) return;
     navigate(buildProjectWorkPath(routeProjectId));
-  };
+  }, [navigate, routeProjectId]);
 
   const handleDismissTaskDeepLink = () => {
     if (!routeProjectId) return;
@@ -620,8 +636,24 @@ export function ProjectWorkWorkspace({
       if (routeRequirementId) {
         void loadRequirementHistoryData(routeProjectId, routeRequirementId);
       }
+      if (routeTaskId) {
+        setTaskRefreshKey((prev) => prev + 1);
+      }
     }
   };
+
+  const handleTaskMutated = useCallback(() => {
+    if (routeProjectId) {
+      void reconcileFreshProjectWork(routeProjectId);
+    }
+    void listProjectMachines()
+      .then((machineList) => {
+        setMachines(machineList);
+      })
+      .catch(() => {
+        // Non-fatal machine refresh failure.
+      });
+  }, [reconcileFreshProjectWork, routeProjectId]);
 
   const activeProject = projectDetail?.project || null;
   const activeProjectArchived = isProjectArchived(activeProject);
@@ -642,6 +674,11 @@ export function ProjectWorkWorkspace({
     if (!routeRequirementId) return null;
     return reqHistory?.requirement || requirementsById.get(routeRequirementId) || null;
   }, [reqHistory?.requirement, requirementsById, routeRequirementId]);
+
+  const selectedTask: ProjectTask | null = useMemo(() => {
+    if (!routeTaskId) return null;
+    return tasks.find((item) => item.id === routeTaskId) || null;
+  }, [routeTaskId, tasks]);
 
   const taskCounts = useMemo(() => {
     let linked = 0;
@@ -701,9 +738,36 @@ export function ProjectWorkWorkspace({
   }, [focusedTaskVisible, routeDeliveryId, routeProjectId, routeTaskId]);
 
   const inspectorOpen = Boolean(routeProjectId && routeRequirementId && !projectNotFound);
+  const taskInspectorOpen = Boolean(
+    routeProjectId &&
+      routeTaskId &&
+      !routeRequirementId &&
+      !projectNotFound &&
+      (routeTaskInPath || focusedTaskLoaded),
+  );
+  const anyInspectorOpen = inspectorOpen || taskInspectorOpen;
+
+  // On compact desktop (768-1279px), yield sidebar automatically when either inspector opens so center pane stays spacious.
+  useEffect(() => {
+    if (!isPhone && !isWideDesktop && anyInspectorOpen) {
+      setSidebarOpen(false);
+    }
+  }, [isPhone, isWideDesktop, anyInspectorOpen]);
+
+  // Escape closes whichever right inspector is open on desktop (phone Escape is handled by MobileSurface).
+  useEffect(() => {
+    if (isPhone || !anyInspectorOpen || activeDialog) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      handleCloseInspector();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDialog, anyInspectorOpen, handleCloseInspector, isPhone]);
 
   const handleToggleDesktopSidebar = () => {
-    if (!isPhone && !isWideDesktop && !sidebarOpen && inspectorOpen) {
+    if (!isPhone && !isWideDesktop && !sidebarOpen && anyInspectorOpen) {
       // Yield inspector on compact desktop when user explicitly reopens sidebar so center stays roomy.
       handleCloseInspector();
     }
@@ -751,6 +815,7 @@ export function ProjectWorkWorkspace({
             setMobileDrawerOpen(false);
             navigate(target);
           }}
+          activeSurface="/work"
           isDarkMode={isDarkMode}
           setIsDarkMode={setIsDarkMode}
           language={language}
@@ -1565,6 +1630,22 @@ export function ProjectWorkWorkspace({
                                   </span>
                                 )}
                               </div>
+
+                              <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                                <Button
+                                  type="button"
+                                  variant={isFocusedTask ? 'primary' : 'secondary'}
+                                  size="sm"
+                                  className="gap-1.5"
+                                  onClick={() => handleSelectTask(task.id)}
+                                  aria-current={isFocusedTask ? 'true' : undefined}
+                                  data-testid={`work-task-inspect-${task.id}`}
+                                >
+                                  <Play className="h-3 w-3 shrink-0" />
+                                  <span>{et.inspectTaskExecution}</span>
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                </Button>
+                              </div>
                             </article>
                           );
                         })
@@ -1637,6 +1718,38 @@ export function ProjectWorkWorkspace({
               onProjectArchivedDetected={() => {
                 if (routeProjectId) void loadProjectDetail(routeProjectId);
               }}
+              onClose={handleCloseInspector}
+              language={language}
+              wt={wt}
+            />
+          )}
+        </MobileSurface>
+
+        {/* Right Task Execution & Delivery Inspector (mutually exclusive with Requirement Inspector) */}
+        <MobileSurface
+          id="work-task-inspector-surface"
+          open={taskInspectorOpen}
+          onClose={handleCloseInspector}
+          title={selectedTask?.title || et.taskExecutionTitle}
+          closeLabel={et.closeTaskInspector}
+          className={cn('work-inspector', !taskInspectorOpen && 'work-inspector-closed')}
+          bodyClassName="flex min-h-0 flex-1 flex-col"
+        >
+          {taskInspectorOpen && (
+            <TaskExecutionInspector
+              userId={user.id}
+              projectId={routeProjectId}
+              taskId={routeTaskId}
+              projectArchived={activeProjectArchived}
+              projectCwd={activeProject?.cwd || ''}
+              machine={activeMachine}
+              taskSummary={selectedTask}
+              requirementsById={requirementsById}
+              highlightedDeliveryId={routeDeliveryId}
+              refreshKey={taskRefreshKey}
+              onSelectRequirement={handleSelectRequirement}
+              onNavigate={navigate}
+              onTaskMutated={handleTaskMutated}
               onClose={handleCloseInspector}
               language={language}
               wt={wt}

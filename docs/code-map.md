@@ -51,6 +51,7 @@ allowlist across authorization, user metadata, and rollout evaluation.
 | Durable prompt acceptance and dispatch | `internal/hub/orchestration.go:startOrchestration`, `internal/store/task_graph.go:AcceptDurableOrchestrationPrompt`, [ADR 041](adr/041-atomic-durable-prompt-dispatch.md) |
 | Recovery of selected native tasks and full stateless verifier input | `internal/hub/task_graph.go:validateNativeTaskRestarts`, `internal/bridge/orchestration_verifier.go:composeAgentVerifierPrompt`, [ADR 042](adr/042-native-lane-recovery-and-audit-input.md) |
 | Project tasks, revisions and evidence-based acceptance | `internal/hub/project_runs.go:handleRunProjectTask`, `internal/store/project_work.go:ReviseRequirement`, `internal/store/project_deliveries.go:AcceptProjectDelivery`, `internal/bridge/project_snapshot.go:verifyProjectSource`, [feature contract](features/project-work.md) |
+| Project task receipts and eligible delivery | `internal/hub/project_runs.go:replayProjectTaskRun`, `internal/store/project_runs.go:bindProjectTaskPrompt`, `internal/store/project_runs.go:ProjectTaskDetail`, [ADR 043](adr/043-project-task-submission-receipts.md) |
 | Knowledge approval and task context | `internal/hub/project_knowledge.go:projectTaskRunContext`, `internal/store/project_knowledge.go:ApproveProjectKnowledge`, `internal/store/project_context.go:saveProjectContextSnapshot`, [context contract](features/project-knowledge.md) |
 | Default Assistant and action inbox | `internal/hub/default_assistant.go:handleGetDefaultAssistant`, `internal/hub/assistant_routes.go:handleAcceptAssistantRoute`, `internal/hub/inbox.go:handleInbox`, [Assistant](features/default-assistant.md), [Inbox](features/action-inbox.md) |
 | Managed MCP and Skill sync | `internal/hub/runtime_assets.go:handlePutRuntimeAssets`, `internal/bridge/runtime_assets.go:applyRuntimeAssets`, `internal/bridge/opencode_chat.go`, [asset contract](features/runtime-asset-sync.md) |
@@ -207,7 +208,10 @@ allowlist across authorization, user metadata, and rollout evaluation.
 3. `frontend/src/app/pages/Workspace.tsx:Workspace` filters sessions by
    selected agent and stores per-agent active session ids in browser local
    storage.
-4. Update
+4. `internal/hub/server.go:handleGetSession` resolves owned direct links outside
+   the recent list. The workspace guards selection and prompts until the linked
+   session is resolved or the user chooses another chat.
+5. Update
    [docs/features/agent-scoped-chat-sessions.md](features/agent-scoped-chat-sessions.md).
 
 ### Change ACP Runner / Resident Session Chat

@@ -25,6 +25,20 @@ type ProjectTaskExecution struct {
 	LastPromptSeq         int64
 	Archived              bool
 	AssistantRouteID      string
+	RequestID             string
+	RequestDigest         string
+}
+
+type ProjectTaskPromptReceipt struct {
+	RunID     string `json:"runId"`
+	PromptSeq int64  `json:"promptSeq"`
+	Digest    string `json:"-"`
+}
+
+type ProjectTaskDetail struct {
+	Execution         ProjectTaskExecution
+	RunStatus         string
+	DeliveryCandidate *ProjectDeliveryCandidate
 }
 
 const projectTaskExecutionSelect = `SELECT p.id, p.name, t.id, t.title, t.goal, p.agent_id, p.cwd,
@@ -50,6 +64,57 @@ func (s *Store) ProjectTaskExecution(ctx context.Context, userID, projectID, tas
 
 func (s *Store) ProjectTaskExecutionByRun(ctx context.Context, userID, runID string) (ProjectTaskExecution, error) {
 	return scanProjectTaskExecution(s.db.QueryRowContext(ctx, projectTaskExecutionSelect+` WHERE p.user_id = ? AND b.run_id = ?`, userID, runID))
+}
+
+func (s *Store) ProjectTaskPromptReceipt(ctx context.Context, userID, projectID, taskID, requestID string) (ProjectTaskPromptReceipt, error) {
+	var receipt ProjectTaskPromptReceipt
+	err := s.db.QueryRowContext(ctx, `SELECT r.run_id, r.prompt_seq, r.request_digest
+		FROM project_task_prompt_requests r JOIN project_task_runs b ON b.run_id = r.run_id
+		JOIN project_tasks t ON t.id = b.task_id JOIN projects p ON p.id = t.project_id
+		WHERE p.user_id = ? AND p.id = ? AND t.id = ? AND r.request_id = ?`, userID, projectID, taskID, requestID).
+		Scan(&receipt.RunID, &receipt.PromptSeq, &receipt.Digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return receipt, err
+}
+
+func (s *Store) ProjectTaskDetail(ctx context.Context, userID, projectID, taskID string) (ProjectTaskDetail, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ProjectTaskDetail{}, err
+	}
+	defer tx.Rollback()
+	scope, err := scanProjectTaskExecution(tx.QueryRowContext(ctx, projectTaskExecutionSelect+` WHERE p.user_id = ? AND p.id = ? AND t.id = ?`, userID, projectID, taskID))
+	if err != nil {
+		return ProjectTaskDetail{}, err
+	}
+	detail := ProjectTaskDetail{Execution: scope}
+	if scope.RunID == "" {
+		return detail, nil
+	}
+	err = tx.QueryRowContext(ctx, `SELECT status FROM orchestration_runs WHERE id = ? AND user_id = ? AND delete_requested = 0`, scope.RunID, userID).Scan(&detail.RunStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		detail.RunStatus = "missing"
+		return detail, nil
+	}
+	if err != nil {
+		return ProjectTaskDetail{}, err
+	}
+	if detail.RunStatus != OrchestrationCompleted || scope.Archived || scope.RunRequirementVersion != scope.RequirementVersion {
+		return detail, nil
+	}
+	delivery, err := projectDeliveryEvidence(ctx, tx, scope)
+	if errors.Is(err, ErrProjectDeliveryUnavailable) {
+		return detail, nil
+	}
+	if err != nil {
+		return ProjectTaskDetail{}, err
+	}
+	detail.DeliveryCandidate = &ProjectDeliveryCandidate{
+		GitHead: delivery.GitHead, PromptSeq: delivery.PromptSeq, RequirementVersion: delivery.RequirementVersion, EvidenceSeq: delivery.EvidenceSeq,
+	}
+	return detail, nil
 }
 
 func bindNewProjectTaskRun(ctx context.Context, tx *sql.Tx, run OrchestrationRun, expected ProjectTaskExecution) error {
@@ -85,6 +150,12 @@ func bindProjectTaskPrompt(ctx context.Context, tx *sql.Tx, event OrchestrationE
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO project_task_run_prompts (run_id, prompt_seq, requirement_version) VALUES (?, ?, ?)`, event.RunID, event.Seq, actual.RequirementVersion); err != nil {
 		return err
+	}
+	if expected.RequestID != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO project_task_prompt_requests (run_id, request_id, request_digest, prompt_seq) VALUES (?, ?, ?, ?)`,
+			event.RunID, expected.RequestID, expected.RequestDigest, event.Seq); err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE project_task_runs SET last_prompt_seq = ?, requirement_version = ? WHERE run_id = ?`, event.Seq, actual.RequirementVersion, event.RunID)
 	if err == nil {

@@ -36,6 +36,7 @@ export type BridgeCapabilities = {
   metadata?: Record<string, string | undefined>;
   durableTaskGraph?: boolean;
   collaborationTemplates?: string[];
+  projectTasks?: number;
   orchestrationLiveInput?: number;
 	usageLedger?: boolean;
   usageModelRecovery?: number;

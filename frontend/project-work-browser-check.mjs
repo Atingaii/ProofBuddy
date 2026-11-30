@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, stat } from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +96,84 @@ async function startViteDevServer() {
           resolve();
         });
       });
+    },
+  };
+}
+
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+async function startStaticServer(staticDir) {
+  const rootDir = path.resolve(staticDir);
+  const rootPrefix = rootDir.endsWith(path.sep) ? rootDir : `${rootDir}${path.sep}`;
+  const indexHtmlPath = path.join(rootDir, 'index.html');
+  assert.ok(existsSync(indexHtmlPath), `TEST_STATIC_DIR missing index.html: ${indexHtmlPath}`);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      let relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+      let filePath = path.resolve(rootDir, relPath);
+      if (filePath !== rootDir && !filePath.startsWith(rootPrefix)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
+
+      let useFallback = false;
+      try {
+        const info = await stat(filePath);
+        if (info.isDirectory()) {
+          useFallback = true;
+        }
+      } catch {
+        useFallback = true;
+      }
+
+      if (useFallback) {
+        if (reqUrl.pathname.startsWith('/assets/') || reqUrl.pathname.startsWith('/api/')) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not found');
+          return;
+        }
+        filePath = indexHtmlPath;
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      const body = await readFile(filePath);
+      res.writeHead(200, { 'Content-Type': STATIC_MIME_TYPES[ext] || 'application/octet-stream' });
+      res.end(body);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  const url = `http://127.0.0.1:${addr.port}`;
+  return {
+    url,
+    async stop() {
+      await new Promise((resolve) => server.close(() => resolve()));
     },
   };
 }
@@ -337,6 +416,33 @@ function createFixtureBackend() {
     if (pathname === '/api/orchestrations' && method === 'GET') {
       return route.fulfill({ json: { runs: [] } });
     }
+    const getOrchRunMatch = pathname.match(/^\/api\/orchestrations\/([^/]+)$/);
+    if (getOrchRunMatch && method === 'GET') {
+      const runId = decodeURIComponent(getOrchRunMatch[1]);
+      return route.fulfill({
+        json: {
+          run: {
+            id: runId,
+            agentId: 'agent-online',
+            title: `Run ${runId}`,
+            prompt: 'Fixture orchestration run',
+            mode: 'collaboration',
+            workerPair: 'claude-codex',
+            executionMode: 'dynamic',
+            maxTurns: 2,
+            status: 'completed',
+            createdAt: now - 180,
+            updatedAt: now - 120,
+          },
+        },
+      });
+    }
+    if (pathname === '/api/assistant' && method === 'GET') {
+      return route.fulfill({ json: { assistant: null } });
+    }
+    if (pathname === '/api/assistant/routes' && method === 'GET') {
+      return route.fulfill({ json: { routes: [], nextBeforeId: '' } });
+    }
     if (pathname === '/api/inbox' && method === 'GET') {
       return route.fulfill({
         json: {
@@ -346,7 +452,7 @@ function createFixtureBackend() {
               projectId: 'prj_paginated',
               taskId: 'ptk_seed_010',
               deliveryId: 'dlv_inbox_010',
-              runId: 'run_seed_1',
+              runId: 'run_inbox_010',
               title: 'Seeded Task 10',
               requirementVersion: 55,
               gitHead: 'abc1234',
@@ -366,6 +472,12 @@ function createFixtureBackend() {
     }
     if (pathname.endsWith('/events') && method === 'GET') {
       return route.fulfill({ json: { events: [], hasMoreBefore: false } });
+    }
+    if (pathname.endsWith('/prompts') && method === 'GET') {
+      return route.fulfill({ json: { messages: [] } });
+    }
+    if (pathname.endsWith('/progress') && method === 'GET') {
+      return route.fulfill({ json: { planItems: [] } });
     }
     if (pathname === '/api/auth/config' && method === 'GET') {
       return route.fulfill({ json: { registrationEnabled: false, turnstileSiteKey: '' } });
@@ -577,6 +689,76 @@ function createFixtureBackend() {
       return route.fulfill({ status: 201, json: { task: structuredClone(task) } });
     }
 
+    const getTaskExecutionMatch = pathname.match(/^\/api\/projects\/([^/]+)\/tasks\/([^/]+)$/);
+    if (getTaskExecutionMatch && method === 'GET') {
+      const projectId = decodeURIComponent(getTaskExecutionMatch[1]);
+      const taskId = decodeURIComponent(getTaskExecutionMatch[2]);
+      const project = findProject(projectId);
+      const task = (tasksByProject.get(projectId) || []).find((item) => item.id === taskId);
+      if (!project || !task) {
+        return errorJson(404, 'NOT_FOUND', 'not found');
+      }
+      const isInboxTask = task.id === 'ptk_seed_010';
+      return route.fulfill({
+        json: {
+          task: {
+            id: task.id,
+            projectId: task.projectId,
+            title: task.title,
+            goal: task.goal,
+            requirementId: task.requirementId || '',
+            requirementVersion: task.requirementVersion ?? 0,
+            archived: Boolean(project.archivedAt),
+            runId: isInboxTask ? 'run_inbox_010' : '',
+            runRequirementVersion: task.requirementVersion ?? 0,
+            lastPromptSeq: isInboxTask ? 1 : 0,
+            deliveryCandidate: isInboxTask
+              ? {
+                  gitHead: 'a'.repeat(40),
+                  promptSeq: 1,
+                  requirementVersion: task.requirementVersion ?? 1,
+                  evidenceSeq: 5,
+                }
+              : null,
+            ...(isInboxTask ? { runStatus: 'completed' } : {}),
+          },
+        },
+      });
+    }
+
+    const listTaskDeliveriesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/tasks\/([^/]+)\/deliveries$/);
+    if (listTaskDeliveriesMatch && method === 'GET') {
+      const projectId = decodeURIComponent(listTaskDeliveriesMatch[1]);
+      const taskId = decodeURIComponent(listTaskDeliveriesMatch[2]);
+      const project = findProject(projectId);
+      const task = (tasksByProject.get(projectId) || []).find((item) => item.id === taskId);
+      if (!project || !task) {
+        return errorJson(404, 'NOT_FOUND', 'not found');
+      }
+      if (taskId === 'ptk_seed_010') {
+        return route.fulfill({
+          json: {
+            deliveries: [
+              {
+                id: 'dlv_inbox_010',
+                taskId: 'ptk_seed_010',
+                runId: 'run_inbox_010',
+                promptSeq: 1,
+                requirementVersion: task.requirementVersion ?? 1,
+                evidenceSeq: 5,
+                gitHead: 'a'.repeat(40),
+                sourceDigest: 'b'.repeat(64),
+                commands: [{ eventSeq: 4, command: 'go test ./...', exitCode: 0 }],
+                createdAt: now - 120,
+              },
+            ],
+            nextBeforeId: '',
+          },
+        });
+      }
+      return route.fulfill({ json: { deliveries: [], nextBeforeId: '' } });
+    }
+
     const getProjectMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
     if (getProjectMatch && method === 'GET') {
       const projectId = decodeURIComponent(getProjectMatch[1]);
@@ -613,15 +795,13 @@ function createFixtureBackend() {
   };
 }
 
-// Strict honesty audit: verify zero fake delivery, acceptance, git worktree/branch,
-// cross-machine sync, unarchive, or edit/delete-task controls exist in the Work DOM.
+// Strict honesty audit: verify zero fake git worktree/branch, cross-machine sync,
+// unarchive, or edit/delete-task controls exist in the Work DOM.
 async function auditStrictHonesty(page, scopeSelector = '[data-testid="work-workspace"]') {
   const result = await page.evaluate((sel) => {
     const root = document.querySelector(sel) || document.body;
     const interactive = Array.from(root.querySelectorAll('button, a, [role="button"], [role="menuitem"]'));
     const forbiddenPatterns = [
-      { label: 'delivery-submit', re: /\b(submit delivery|create delivery|deliver task|提交交付|发起交付)\b/i },
-      { label: 'acceptance', re: /\b(accept delivery|mark accepted|approve delivery|验收交付|标记已验收|通过验收)\b/i },
       { label: 'git-worktree', re: /\b(worktree|checkout branch|create branch|switch branch|git push|git merge|工作树|切换分支)\b/i },
       { label: 'cross-machine', re: /\b(sync machine|cross-machine|migrate machine|跨机器|同步到其他机器)\b/i },
       { label: 'unarchive', re: /\b(unarchive|restore project|取消归档|恢复项目)\b/i },
@@ -677,7 +857,9 @@ async function auditDesktopLayout(page, label, { expectSidebarVisible, expectIns
       viewport: { width: window.innerWidth, height: window.innerHeight },
       sidebar: rectOf(document.querySelector('#work-projects-drawer')),
       main: rectOf(document.querySelector('.work-main-pane')),
-      inspector: rectOf(document.querySelector('#work-requirement-inspector-surface')),
+      inspector:
+        rectOf(document.querySelector('#work-requirement-inspector-surface')) ||
+        rectOf(document.querySelector('#work-task-inspector-surface')),
     };
   });
   assert.ok(geom.main, `${label}: main pane must be visible`);
@@ -756,13 +938,16 @@ async function main() {
   const screenshotDir = process.env.PROJECT_WORK_SCREENSHOT_DIR;
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 
-  let viteServer = null;
+  let frontendServer = null;
   let baseURL = process.env.PROJECT_WORK_TEST_URL;
   if (baseURL) {
     assert.ok(['127.0.0.1', 'localhost'].includes(new URL(baseURL).hostname), 'PROJECT_WORK_TEST_URL must be a local origin');
+  } else if (process.env.TEST_STATIC_DIR) {
+    frontendServer = await startStaticServer(process.env.TEST_STATIC_DIR);
+    baseURL = frontendServer.url;
   } else {
-    viteServer = await startViteDevServer();
-    baseURL = viteServer.url;
+    frontendServer = await startViteDevServer();
+    baseURL = frontendServer.url;
   }
 
   const executablePath = resolveExecutablePath();
@@ -1103,15 +1288,19 @@ async function main() {
       expectInspectorVisible: true,
       minMainWidth: 600,
     });
-    // English surface switcher buttons must not truncate labels on 1440px desktop
-    const switcherOverflow = await page.evaluate(() => {
-      return ['work-surface-chat', 'work-surface-orchestration', 'work-surface-work', 'work-nav-inbox']
+    // English surface switcher buttons (all 5 surfaces) must not truncate labels on 1440px desktop
+    const switcherItems = await page.evaluate(() => {
+      return ['work-surface-assistant', 'work-surface-chat', 'work-surface-orchestration', 'work-surface-work', 'work-nav-inbox']
         .map((id) => {
           const span = document.querySelector(`[data-testid="${id}"] span`);
-          return span ? { id, text: span.textContent, scrollWidth: span.scrollWidth, clientWidth: span.clientWidth } : null;
-        })
-        .filter((item) => item && item.scrollWidth > item.clientWidth + 1);
+          return span
+            ? { id, text: span.textContent, scrollWidth: span.scrollWidth, clientWidth: span.clientWidth }
+            : { id, missing: true };
+        });
     });
+    const missingSwitcher = switcherItems.filter((item) => item.missing);
+    assert.deepEqual(missingSwitcher, [], `missing desktop surface switcher buttons: ${JSON.stringify(missingSwitcher)}`);
+    const switcherOverflow = switcherItems.filter((item) => item.scrollWidth > item.clientWidth + 1);
     assert.deepEqual(switcherOverflow, [], `desktop surface switcher label truncated: ${JSON.stringify(switcherOverflow)}`);
     await saveShot(page, 'fixture-desktop-1440-light.png');
 
@@ -1212,6 +1401,13 @@ async function main() {
     assert.equal(await page.getByTestId('work-task-filter-all').getAttribute('aria-pressed'), 'true', 'deep link must reset taskFilter to all');
     await focusedTaskCard.getByTestId('work-focused-delivery-pill').getByText('Delivery: dlv_inbox_010', { exact: true }).waitFor();
 
+    // Deep-linked ?task=&delivery= also auto-opens TaskExecutionInspector highlighting dlv_inbox_010
+    await page.getByTestId('work-task-inspector').waitFor({ state: 'visible' });
+    const highlightedDeliveryCard = page.getByTestId('work-delivery-item-dlv_inbox_010');
+    await highlightedDeliveryCard.waitFor({ state: 'visible' });
+    assert.equal(await highlightedDeliveryCard.getAttribute('data-highlighted-delivery'), 'true');
+    await highlightedDeliveryCard.getByTestId('work-highlighted-delivery-badge').waitFor({ state: 'visible' });
+
     // Verify smooth scroll brought the deep-linked task into the visible scroll viewport
     await waitUntil(async () => {
       return page.evaluate(() => {
@@ -1227,28 +1423,44 @@ async function main() {
     await auditStrictHonesty(page);
     await auditDesktopLayout(page, 'desktop 1440x900 deep link', {
       expectSidebarVisible: true,
-      expectInspectorVisible: false,
-      minMainWidth: 800,
+      expectInspectorVisible: true,
+      minMainWidth: 680,
     });
     await saveShot(page, 'fixture-desktop-1440-task-deeplink.png');
 
-    // Compact desktop 1024x768 on deep-linked task view
+    // Compact desktop 1024x768 on deep-linked task view: sidebar auto-yields, inspector & focused task stay visible
     await page.setViewportSize({ width: 1024, height: 768 });
-    await assertNoHorizontalOverflow(page, 'desktop 1024x768 deep link');
+    await waitUntil(async () => {
+      return page.evaluate(() => window.getComputedStyle(document.querySelector('#work-projects-drawer')).display === 'none');
+    }, 'compact desktop 1024x768 deep link should auto-collapse sidebar when task inspector is open');
+    await auditDesktopLayout(page, 'desktop 1024x768 deep link', {
+      expectSidebarVisible: false,
+      expectInspectorVisible: true,
+      minMainWidth: 500,
+    });
+    await focusedTaskCard.waitFor({ state: 'visible' });
     assert.equal(await focusedTaskCard.getAttribute('data-focused-task'), 'true');
+    await page.getByTestId('work-task-inspector').waitFor({ state: 'visible' });
     await saveShot(page, 'fixture-desktop-1024-task-deeplink.png');
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // Hard reload preserves ?task=&delivery= query and focused task highlight
+    // Hard reload preserves ?task=&delivery= query, focused task highlight, and TaskExecutionInspector delivery highlight
     await page.reload({ waitUntil: 'domcontentloaded' });
     await focusedTaskCard.waitFor({ state: 'visible' });
     assert.equal(await focusedTaskCard.getAttribute('data-focused-task'), 'true');
     await focusedTaskCard.getByTestId('work-focused-delivery-pill').getByText('Delivery: dlv_inbox_010', { exact: true }).waitFor();
+    await page.getByTestId('work-task-inspector').waitFor({ state: 'visible' });
+    await highlightedDeliveryCard.waitFor({ state: 'visible' });
+    assert.equal(await highlightedDeliveryCard.getAttribute('data-highlighted-delivery'), 'true');
 
-    // Dismiss clears query string and removes focused highlight
+    // Dismiss clears query string, removes focused highlight, and closes TaskExecutionInspector cleanly
     await focusedTaskCard.getByTestId('work-focused-task-dismiss').click();
     await waitUntil(async () => new URL(page.url()).search === '', 'dismiss must clear ?task=&delivery= query string');
     assert.equal(await focusedTaskCard.getAttribute('data-focused-task'), null);
+    await waitUntil(
+      async () => (await page.getByTestId('work-task-inspector').count()) === 0,
+      'dismiss must close TaskExecutionInspector cleanly',
+    );
 
     // Unloaded page-2 deep link: ptk_seed_003 is on page 2 -> banner shows Load more tasks -> loading reveals & highlights it!
     await page.goto(`${baseURL}/work/projects/prj_paginated?task=ptk_seed_003&delivery=dlv_page2_9`, { waitUntil: 'domcontentloaded' });
@@ -1379,7 +1591,7 @@ async function main() {
     throw err;
   } finally {
     await browser.close();
-    if (viteServer) await viteServer.stop();
+    if (frontendServer) await frontendServer.stop();
   }
 }
 

@@ -26,6 +26,7 @@ export function SidebarContent({
   openOrchestration,
   openWork,
   openInbox,
+  openAssistant,
   inboxLabel,
   shareCopiedSessionId,
   sharingSessionId,
@@ -50,6 +51,7 @@ export function SidebarContent({
   openOrchestration: () => void;
   openWork?: () => void;
   openInbox?: () => void;
+  openAssistant?: () => void;
   inboxLabel?: string;
   shareCopiedSessionId: string;
   sharingSessionId: string;
@@ -121,6 +123,17 @@ export function SidebarContent({
           >
             <Inbox className="h-4 w-4 shrink-0" />
             <span className="truncate">{inboxLabel || 'Action Inbox'}</span>
+          </Button>
+        )}
+        {openAssistant && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={openAssistant}
+            data-testid="sidebar-assistant-btn"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.assistant}</span>
           </Button>
         )}
       </div>

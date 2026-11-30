@@ -24,7 +24,7 @@
 | 办理修订 | `POST /api/projects/{projectID}/requirements/{requirementID}/revisions` | `baseVersion`, `specification`, `reason`, `affectedTaskIds` |
 | 新建任务 | `POST /api/projects/{projectID}/tasks` | `title`, `goal`, `requirementId`（可选） |
 | 读取项目任务和绑定运行 | `GET /api/projects/{projectID}/tasks/{taskID}` | 无请求参数 |
-| 启动或续接项目任务 | `POST /api/projects/{projectID}/tasks/{taskID}/runs` | `requirementVersion`, `prompt`, `template`, `maxTurns`, 可选 `restartNativeTasks` |
+| 启动或续接项目任务 | `POST /api/projects/{projectID}/tasks/{taskID}/runs` | `requirementVersion`, `prompt`, `template`, `maxTurns`, 可选 `restartNativeTasks`、`requestId` |
 | 读取交付历史 | `GET /api/projects/{projectID}/tasks/{taskID}/deliveries` | `beforeId` 可选游标 |
 | 提交已核查的交付 | `POST /api/projects/{projectID}/tasks/{taskID}/deliveries` | `head`, `requirementVersion` |
 | 所有者验收指定交付 | `POST /api/projects/{projectID}/tasks/{taskID}/deliveries/{deliveryID}/accept` | 无请求参数 |
@@ -33,12 +33,15 @@
 [输入快照](project-knowledge.md)。已经接受并冻结的低版本任务仍可读取并按原载荷派发。
 需要重建丢失的原生会话时，显式传入要恢复的任务节点，见 [ADR 042](../adr/042-native-lane-recovery-and-audit-input.md)。
 
-桌面交付后续切片会在任务详情展示当前可提交的核验版本及任务状态，补齐交付拒收，
-并为只有一种原生 CLI 的机器提供可选工作器组合。现有运行延续各自的已保存配置。
+桌面任务详情读取 `deliveryCandidate`。有可提交证据时返回 `gitHead`、`promptSeq`、
+`requirementVersion`、`evidenceSeq`。其他情况返回 `null`。候选视图与提交门禁复用同一
+审查校验。交付拒收和单 CLI 机器的工作器组合由后续切片处理。
 
 ## 从任务启动或继续
 
 开始时冻结项目目录、任务与需求版本。首个运行和任务的关联在一个事务创建。后续执行使用原 `runId`，并把每次用户指令的事件序号和需求版本一并保存。需求在执行中修订时，已开始指令仍归旧版本。下一次任务级续接必须明确采用的新版本，普通编排续接遇到已改变的版本返回冲突。首个入口采用有界编排，任务在运行结束后仍需独立交付验收。
+
+带 `requestId` 的提交返回 `receipt`，其中包含 `runId` 和 `promptSeq`。同一请求重试返回原回执和当前运行状态。复用同一键提交不同内容会返回 `PROJECT_TASK_REQUEST_CONFLICT`。浏览器用原版本和原参数核对超时请求。见 [ADR 043](../adr/043-project-task-submission-receipts.md)。
 
 ## 提交与验收
 
@@ -59,6 +62,7 @@
 - 过期基线、并发修订、错误任务、越权机器、目录伪造和归档后写入均有判定，失败整笔回滚。
 - 使用既有 SQLite 记录反复迁移。已有单聊、编排和机器 API 通过回归。
 - 后续交付集成使用真实仓库和实际测试事件，证明过期证据和失败命令无法通过验收。
+- 浏览器提交超时后以同一请求 ID 恢复回执。任务完成时只有当前审查证据可成为交付候选，需求修订会清除候选。
 
 ## 审阅问答
 
@@ -67,3 +71,5 @@
 **如何确定影响范围？** 发出修订的所有者提交明确任务集合，逐项通过关系和版本检查。事务保存修订和重开结果。
 
 **Hub 会在机器上枚举文件吗？** 接口只允许重用已报告路径。需要验证仓库或目录时使用授权 Bridge 后续协议。
+
+**浏览器刷新后会重派任务吗？** 读取任务和回执是查询。带原请求 ID 的重试返回已接受的指令，独立的新指令使用新请求 ID。

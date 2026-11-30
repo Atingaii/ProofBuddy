@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, stat } from 'node:fs/promises';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { chromium } from 'playwright';
 // All HTTP API and WebSocket traffic is intercepted locally; zero real model calls or mutations.
 const PORT = 41795;
 const defaultBaseURL = `http://127.0.0.1:${PORT}`;
-const baseURL = process.env.ACTION_INBOX_TEST_URL || defaultBaseURL;
+let baseURL = process.env.ACTION_INBOX_TEST_URL || defaultBaseURL;
 assert.ok(['127.0.0.1', 'localhost'].includes(new URL(baseURL).hostname), 'fixture test requires a local origin');
 
 const screenshotDir = process.env.ACTION_INBOX_SCREENSHOT_DIR || '';
@@ -20,6 +21,81 @@ if (screenshotDir) {
 
 const PREFERRED_CHROMIUM = '/var/lib/t3code/.t3/tools/chrome-headless-shell/linux-arm64/158.0.8127.88/chrome-headless-shell';
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
+
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+async function startStaticServer(staticDir) {
+  const rootDir = path.resolve(staticDir);
+  const rootPrefix = rootDir.endsWith(path.sep) ? rootDir : `${rootDir}${path.sep}`;
+  const indexHtmlPath = path.join(rootDir, 'index.html');
+  assert.ok(existsSync(indexHtmlPath), `TEST_STATIC_DIR missing index.html: ${indexHtmlPath}`);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+      let filePath = path.resolve(rootDir, relPath);
+      if (filePath !== rootDir && !filePath.startsWith(rootPrefix)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
+
+      let useFallback = false;
+      try {
+        const info = await stat(filePath);
+        if (info.isDirectory()) useFallback = true;
+      } catch {
+        useFallback = true;
+      }
+
+      if (useFallback) {
+        if (reqUrl.pathname.startsWith('/assets/') || reqUrl.pathname.startsWith('/api/')) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not found');
+          return;
+        }
+        filePath = indexHtmlPath;
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      const body = await readFile(filePath);
+      res.writeHead(200, { 'Content-Type': STATIC_MIME_TYPES[ext] || 'application/octet-stream' });
+      res.end(body);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    async stop() {
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
 
 async function waitForServer(url, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
@@ -36,19 +112,25 @@ async function waitForServer(url, timeoutMs = 20000) {
 }
 
 let viteProcess = null;
+let staticServer = null;
 if (!process.env.ACTION_INBOX_TEST_URL) {
-  viteProcess = spawn(
-    process.execPath,
-    [path.join(frontendDir, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
-    {
-      cwd: frontendDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, NO_PROXY: '127.0.0.1,localhost' },
-    },
-  );
-  viteProcess.stderr.on('data', () => {});
-  viteProcess.stdout.on('data', () => {});
-  await waitForServer(baseURL);
+  if (process.env.TEST_STATIC_DIR) {
+    staticServer = await startStaticServer(process.env.TEST_STATIC_DIR);
+    baseURL = staticServer.url;
+  } else {
+    viteProcess = spawn(
+      process.execPath,
+      [path.join(frontendDir, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
+      {
+        cwd: frontendDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, NO_PROXY: '127.0.0.1,localhost' },
+      },
+    );
+    viteProcess.stderr.on('data', () => {});
+    viteProcess.stdout.on('data', () => {});
+    await waitForServer(baseURL);
+  }
 }
 
 const waitUntil = async (predicate, message = 'fixture did not converge', timeoutMs = 15000) => {
@@ -475,6 +557,83 @@ try {
         },
       });
     }
+    if (url.pathname === '/api/assistant') {
+      return route.fulfill({ json: { assistant: null } });
+    }
+    if (url.pathname === '/api/assistant/routes') {
+      return route.fulfill({ json: { routes: [], nextBeforeId: '' } });
+    }
+    const taskDetailMatch = /^\/api\/projects\/([^/]+)\/tasks\/([^/]+)$/.exec(url.pathname);
+    if (taskDetailMatch) {
+      const projectId = decodeURIComponent(taskDetailMatch[1]);
+      const taskId = decodeURIComponent(taskDetailMatch[2]);
+      const detail = fixtureProjectDetailById[projectId];
+      const task = detail?.tasks.find((t) => t.id === taskId);
+      if (!detail || !task) {
+        return route.fulfill({ status: 404, json: { code: 'NOT_FOUND', message: 'task not found' } });
+      }
+      const delivery = populatedInbox.deliveries.find(
+        (d) => d.projectId === projectId && d.taskId === taskId,
+      );
+      const runId = delivery?.runId || '';
+      return route.fulfill({
+        json: {
+          task: {
+            id: task.id,
+            projectId: task.projectId,
+            title: task.title,
+            goal: task.goal,
+            requirementId: task.requirementId || '',
+            requirementVersion: task.requirementVersion ?? 0,
+            archived: Boolean(detail.project.archivedAt),
+            runId,
+            runRequirementVersion: task.requirementVersion ?? 0,
+            lastPromptSeq: runId ? 1 : 0,
+            deliveryCandidate: delivery
+              ? {
+                  gitHead: delivery.gitHead,
+                  promptSeq: 1,
+                  requirementVersion: task.requirementVersion ?? 0,
+                  evidenceSeq: 5,
+                }
+              : null,
+            ...(runId ? { runStatus: 'completed' } : {}),
+          },
+        },
+      });
+    }
+    const taskDeliveriesMatch = /^\/api\/projects\/([^/]+)\/tasks\/([^/]+)\/deliveries$/.exec(url.pathname);
+    if (taskDeliveriesMatch) {
+      const projectId = decodeURIComponent(taskDeliveriesMatch[1]);
+      const taskId = decodeURIComponent(taskDeliveriesMatch[2]);
+      const detail = fixtureProjectDetailById[projectId];
+      const task = detail?.tasks.find((t) => t.id === taskId);
+      if (!detail || !task) {
+        return route.fulfill({ status: 404, json: { code: 'NOT_FOUND', message: 'task not found' } });
+      }
+      if (projectId === 'proj-alpha' && taskId === 'task-42') {
+        return route.fulfill({
+          json: {
+            deliveries: [
+              {
+                id: 'del-1',
+                taskId: 'task-42',
+                runId: 'run-del-1',
+                promptSeq: 1,
+                requirementVersion: 3,
+                evidenceSeq: 5,
+                gitHead: 'a1b2c3d4e5f67890abcdef1234567890abcdef12',
+                sourceDigest: 'b'.repeat(64),
+                commands: [{ eventSeq: 4, command: 'go test ./...', exitCode: 0 }],
+                createdAt: 1700000740,
+              },
+            ],
+            nextBeforeId: '',
+          },
+        });
+      }
+      return route.fulfill({ json: { deliveries: [], nextBeforeId: '' } });
+    }
     if (url.pathname === '/api/inbox') {
       inboxFetchCount += 1;
       if (inboxMode === 'legacy404') {
@@ -537,7 +696,7 @@ try {
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
-  // 2. Entry from Orchestration (/orchestrate) AND Project Work (/work) across all 4 desktop surfaces
+  // 2. Entry from Orchestration (/orchestrate), Project Work (/work), AND Default Assistant (/workspace) across all 5 desktop surfaces
   await page.getByTestId('inbox-nav-orchestration').click();
   await page.getByTestId('orchestration-inbox-btn').waitFor();
   assert.equal(new URL(page.url()).pathname, '/orchestrate');
@@ -554,12 +713,22 @@ try {
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
+  await page.getByTestId('inbox-nav-assistant').waitFor();
+  assert.equal((await page.getByTestId('inbox-nav-assistant').innerText()).trim(), 'Assistant');
+  await page.getByTestId('inbox-nav-assistant').click();
+  await waitUntil(() => new URL(page.url()).pathname === '/workspace', 'inbox-nav-assistant did not navigate to /workspace');
+  await page.getByTestId('assistant-workspace').waitFor({ state: 'visible' });
+  await page.getByTestId('assistant-surface-inbox').waitFor({ state: 'visible' });
+  await page.getByTestId('assistant-surface-inbox').click();
+  await page.getByTestId('inbox-items-list').waitFor();
+  assert.equal(new URL(page.url()).pathname, '/inbox');
+
   const checkDesktopGeometry = async (label) => {
     const metrics = await page.evaluate(() => {
       const overflow = document.documentElement.scrollWidth - window.innerWidth;
       const header = document.querySelector('header');
       const headerOverflow = header ? header.scrollWidth - header.clientWidth : 999;
-      const navIds = ['inbox-nav-chat', 'inbox-nav-orchestration', 'inbox-nav-work', 'inbox-refresh-btn'];
+      const navIds = ['inbox-nav-chat', 'inbox-nav-orchestration', 'inbox-nav-work', 'inbox-nav-assistant', 'inbox-refresh-btn'];
       const navRects = navIds.map((id) => {
         const el = document.querySelector(`[data-testid="${id}"]`);
         const rect = el?.getBoundingClientRect();
@@ -656,14 +825,16 @@ try {
     await page.screenshot({ path: path.join(screenshotDir, 'action-inbox-desktop.png'), fullPage: true });
   }
 
-  // Bilingual zh toggle and theme toggle (including Work / 工作 nav label)
+  // Bilingual zh toggle and theme toggle (including Work / 工作 & Assistant / 助手 nav labels)
   await page.getByTestId('inbox-language-toggle').click();
   await page.getByRole('heading', { name: '待办收件箱', exact: true }).waitFor();
   assert.equal((await page.getByTestId('inbox-nav-work').innerText()).trim(), '工作');
+  assert.equal((await page.getByTestId('inbox-nav-assistant').innerText()).trim(), '助手');
   await page.getByTestId('inbox-item-approval-app-1').getByText('打开运行以审批', { exact: true }).waitFor();
   await page.getByTestId('inbox-language-toggle').click();
   await page.getByRole('heading', { name: 'Action Inbox', exact: true }).waitFor();
   assert.equal((await page.getByTestId('inbox-nav-work').innerText()).trim(), 'Work');
+  assert.equal((await page.getByTestId('inbox-nav-assistant').innerText()).trim(), 'Assistant');
 
   await page.getByTestId('inbox-theme-toggle').click();
   assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false);
@@ -735,7 +906,7 @@ try {
     'question deep link did not load original orchestration run',
   );
 
-  // Delivery -> /work/projects/:projectId?task=:taskId&delivery=:deliveryId (keyboard Enter + Project Work focus landing)
+  // Delivery -> /work/projects/:projectId?task=:taskId&delivery=:deliveryId (keyboard Enter + Project Work focus + TaskExecutionInspector highlight)
   await page.goto(`${baseURL}/inbox`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('inbox-open-delivery-del-1').focus();
   await page.keyboard.press('Enter');
@@ -747,6 +918,11 @@ try {
   await focusedTask.waitFor();
   await page.getByTestId('work-focused-delivery-pill').waitFor();
   assert.match(await page.getByTestId('work-focused-delivery-pill').innerText(), /del-1/);
+  await page.getByTestId('work-task-inspector').waitFor({ state: 'visible' });
+  const highlightedDelivery = page.getByTestId('work-delivery-item-del-1');
+  await highlightedDelivery.waitFor({ state: 'visible' });
+  assert.equal(await highlightedDelivery.getAttribute('data-highlighted-delivery'), 'true');
+  await highlightedDelivery.getByTestId('work-highlighted-delivery-badge').waitFor({ state: 'visible' });
 
   // Delivery View run -> /orchestrate/runs/:runId (original run preserved)
   await page.goto(`${baseURL}/inbox`, { waitUntil: 'domcontentloaded' });
@@ -855,7 +1031,7 @@ try {
   assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`);
   assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join('; ')}`);
 
-  console.log('Action Inbox browser check passed: desktop 1440x900, compact desktop 1024x768, mobile 390x844 & 390x400, 4-surface nav including Work, priority ordering, click+keyboard tabs, delivery->project task & original-run deep links, empty/error/retry/legacy404 states, and strictly zero mutations.');
+  console.log('Action Inbox browser check passed: desktop 1440x900, compact desktop 1024x768, mobile 390x844 & 390x400, 5-surface nav including Work & Assistant, priority ordering, click+keyboard tabs, delivery->project task+inspector & original-run deep links, empty/error/retry/legacy404 states, and strictly zero mutations.');
   await page.close();
 } catch (error) {
   if (page && !page.isClosed()) {
@@ -872,5 +1048,8 @@ try {
   await browser.close();
   if (viteProcess) {
     viteProcess.kill('SIGTERM');
+  }
+  if (staticServer) {
+    await staticServer.stop();
   }
 }

@@ -101,6 +101,11 @@ func (s *Store) migrateProjectWork(ctx context.Context) error {
 			prompt_seq INTEGER NOT NULL, requirement_version INTEGER NOT NULL,
 			PRIMARY KEY(run_id, prompt_seq)
 		)`,
+		`CREATE TABLE IF NOT EXISTS project_task_prompt_requests (
+			run_id TEXT NOT NULL, request_id TEXT NOT NULL, request_digest TEXT NOT NULL, prompt_seq INTEGER NOT NULL,
+			PRIMARY KEY(run_id, request_id),
+			FOREIGN KEY(run_id, prompt_seq) REFERENCES project_task_run_prompts(run_id, prompt_seq) ON DELETE CASCADE
+		)`,
 		`CREATE TABLE IF NOT EXISTS project_task_deliveries (
 			id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES project_tasks(id) ON DELETE CASCADE,
 			run_id TEXT NOT NULL, prompt_seq INTEGER NOT NULL, requirement_version INTEGER NOT NULL,

@@ -307,6 +307,41 @@ func TestAuthenticatedChatRoutesAreUserIsolated(t *testing.T) {
 	if created["session"] == nil {
 		t.Fatalf("normal user could not create owned chat session: %#v", created)
 	}
+	sid := created["session"].(map[string]any)["id"].(string)
+	const originalThreadID = "persisted-native-thread-a"
+	if err := s.updateSessionRemoteThreadBySID(ctx, sid, originalThreadID); err != nil {
+		t.Fatal(err)
+	}
+	loaded := authJSONRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+sid, cookieA, nil, http.StatusOK)["session"].(map[string]any)
+	if loaded["id"] != sid || loaded["agentId"] != agentA.ID || loaded["remoteThreadId"] != originalThreadID {
+		t.Fatalf("unexpected exact session lookup: %#v", loaded)
+	}
+	ownedIDs := []string{sid}
+	for range 100 {
+		session, err := st.CreateSession(ctx, userA.ID, agentA.ID, "Another owned session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownedIDs = append(ownedIDs, session.ID)
+	}
+	recent := authJSONRequestWithCookie(t, s, http.MethodGet, "/api/sessions", cookieA, nil, http.StatusOK)["sessions"].([]any)
+	if len(recent) != 100 {
+		t.Fatalf("recent list has %d sessions, want 100", len(recent))
+	}
+	recentIDs := make(map[string]bool, len(recent))
+	for _, item := range recent {
+		recentIDs[item.(map[string]any)["id"].(string)] = true
+	}
+	for _, id := range ownedIDs {
+		if !recentIDs[id] {
+			result := authJSONRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+id, cookieA, nil, http.StatusOK)["session"].(map[string]any)
+			if result["id"] != id {
+				t.Fatalf("returned another session for an off-list chat: %#v", result)
+			}
+		}
+	}
+	authRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+sessionB.ID, cookieA, http.StatusNotFound)
+	authRequestWithCookie(t, s, http.MethodGet, "/api/sessions/missing", cookieA, http.StatusNotFound)
 	authRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+sessionB.ID+"/messages", cookieA, http.StatusNotFound)
 	authJSONRequestWithCookie(t, s, http.MethodPost, "/api/sessions", cookieA, map[string]string{"agentId": agentB.ID, "title": "stolen"}, http.StatusBadRequest)
 	wsReq := httptest.NewRequest(http.MethodGet, "/ws/chat?sid="+sessionB.ID, nil)

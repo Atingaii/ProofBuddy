@@ -21,6 +21,7 @@ import {
   Server,
   Share2,
   ShieldCheck,
+  Sparkles,
   Square,
   Terminal,
   X,
@@ -43,6 +44,14 @@ import type {
 } from '../lib/types';
 import type { Language, UIText } from '../lib/i18n';
 import { actionInboxNavLabel } from '../lib/actionInboxI18n';
+import {
+  classifySessionDetailError,
+  parseSessionDetailResponse,
+  stripSidFromSearch,
+  upsertSessionInList,
+  type DeepLinkStatus,
+  type SessionDetailLookupResult,
+} from '../lib/chatDeepLink';
 import { chatDraftTarget, useChatDraft } from '../lib/chatDrafts';
 import {
   availableExplicitChatRuntimes,
@@ -101,6 +110,7 @@ export function Workspace({
   setLanguage,
   t,
   navigate,
+  locationSearch,
 }: {
   user: UserAccount;
   onLogout: () => void;
@@ -109,7 +119,8 @@ export function Workspace({
   language: Language;
   setLanguage: (value: Language) => void;
   t: UIText;
-  navigate: (path: string) => void;
+  navigate: (path: string, options?: { replace?: boolean }) => void;
+  locationSearch?: string;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -187,6 +198,51 @@ export function Workspace({
   const reconnectingSessionRef = useRef(false);
   agentsRef.current = agents;
   sessionsRef.current = sessions;
+  const currentSearch = locationSearch ?? window.location.search;
+  const requestedSid = useMemo(() => {
+    const raw = new URLSearchParams(currentSearch).get('sid');
+    return raw ? raw.trim() : '';
+  }, [currentSearch]);
+  const requestedSidRef = useRef(requestedSid);
+  requestedSidRef.current = requestedSid;
+  const currentSearchRef = useRef(currentSearch);
+  currentSearchRef.current = currentSearch;
+  const [deepLinkState, setDeepLinkState] = useState<DeepLinkStatus>(() =>
+    requestedSid ? { kind: 'resolving', sid: requestedSid } : { kind: 'idle' },
+  );
+  const deepLinkStateRef = useRef<DeepLinkStatus>(deepLinkState);
+  const deepLinkRequestSeqRef = useRef(0);
+  const exitedDeepLinkSidRef = useRef('');
+  const pinnedLinkedSessionRef = useRef<Session | null>(null);
+  const sessionsInFlightPromiseRef = useRef<Promise<Session[]> | null>(null);
+  const deepLinkCopyRef = useRef({
+    unavailableBody: t.linkedSessionUnavailableBody,
+    loadErrorBody: t.linkedSessionLoadErrorBody,
+    connectionError: t.connectionError,
+  });
+  deepLinkCopyRef.current = {
+    unavailableBody: t.linkedSessionUnavailableBody,
+    loadErrorBody: t.linkedSessionLoadErrorBody,
+    connectionError: t.connectionError,
+  };
+
+  const updateDeepLinkState = useCallback((next: DeepLinkStatus) => {
+    deepLinkStateRef.current = next;
+    setDeepLinkState(next);
+  }, []);
+
+  const isDeepLinkBlocking = Boolean(
+    requestedSid &&
+      exitedDeepLinkSidRef.current !== requestedSid &&
+      (deepLinkState.kind !== 'resolved' || deepLinkState.sid !== requestedSid),
+  );
+
+  const isDeepLinkBlockingNow = useCallback(() => {
+    const sid = requestedSidRef.current;
+    if (!sid || exitedDeepLinkSidRef.current === sid) return false;
+    const status = deepLinkStateRef.current;
+    return status.kind !== 'resolved' || status.sid !== sid;
+  }, []);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId) || null;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) || null;
@@ -265,7 +321,16 @@ export function Workspace({
     agentsRef.current = nextAgents;
     setAgents(nextAgents);
     setSelectedAgentId((current) => {
-      const next = preferredAgentID(nextAgents, current);
+      const resolvedDeepLink =
+        deepLinkStateRef.current.kind === 'resolved' &&
+        activeSessionIdRef.current === deepLinkStateRef.current.sid
+          ? deepLinkStateRef.current.session
+          : null;
+      const preferredCurrent = resolvedDeepLink?.agentId || current;
+      const next =
+        resolvedDeepLink?.agentId && !nextAgents.some((agent) => agent.id === resolvedDeepLink.agentId)
+          ? resolvedDeepLink.agentId
+          : preferredAgentID(nextAgents, preferredCurrent);
       selectedAgentIdRef.current = next;
       if (next) localStorage.setItem('codexBridge.selectedAgentId', next);
       else localStorage.removeItem('codexBridge.selectedAgentId');
@@ -285,13 +350,46 @@ export function Workspace({
 
   const loadSessions = useCallback(async () => {
     const seq = ++sessionsRequestSeqRef.current;
-    const data = await api<{ sessions: Session[] }>('/api/sessions');
-    const nextSessions = data.sessions || [];
-    if (seq !== sessionsRequestSeqRef.current) return sessionsRef.current;
-    sessionsLoadedRef.current = true;
-    sessionsRef.current = nextSessions;
-    setSessions(nextSessions);
-    return nextSessions;
+    const promise = (async () => {
+      const data = await api<{ sessions: Session[] }>('/api/sessions');
+      let nextSessions = data.sessions || [];
+      if (seq !== sessionsRequestSeqRef.current) return sessionsRef.current;
+      const pinned = pinnedLinkedSessionRef.current;
+      if (
+        pinned &&
+        (activeSessionIdRef.current === pinned.id ||
+          (requestedSidRef.current === pinned.id && exitedDeepLinkSidRef.current !== pinned.id))
+      ) {
+        const freshInList = nextSessions.find((session) => session.id === pinned.id);
+        if (!freshInList) {
+          nextSessions = upsertSessionInList(nextSessions, pinned);
+        } else {
+          const mergedPinned: Session = {
+            ...pinned,
+            ...freshInList,
+            ...(freshInList.nativeResumeId
+              ? { nativeResumeId: freshInList.nativeResumeId }
+              : pinned.nativeResumeId
+                ? { nativeResumeId: pinned.nativeResumeId }
+                : {}),
+          };
+          pinnedLinkedSessionRef.current = mergedPinned;
+          nextSessions = upsertSessionInList(nextSessions, mergedPinned);
+        }
+      }
+      sessionsLoadedRef.current = true;
+      sessionsRef.current = nextSessions;
+      setSessions(nextSessions);
+      return nextSessions;
+    })();
+    sessionsInFlightPromiseRef.current = promise;
+    try {
+      return await promise;
+    } finally {
+      if (sessionsInFlightPromiseRef.current === promise) {
+        sessionsInFlightPromiseRef.current = null;
+      }
+    }
   }, []);
 
   const appendSystem = useCallback((content: string) => {
@@ -488,6 +586,9 @@ export function Workspace({
     setTakeoverCopied(false);
     if (nativeId && activeSessionIdRef.current) {
       const sid = activeSessionIdRef.current;
+      if (pinnedLinkedSessionRef.current?.id === sid) {
+        pinnedLinkedSessionRef.current = { ...pinnedLinkedSessionRef.current, nativeResumeId: nativeId };
+      }
       setSessions((current) => current.map((item) => item.id === sid ? { ...item, nativeResumeId: nativeId } : item));
     }
   }, []);
@@ -512,6 +613,9 @@ export function Workspace({
         if (typeof payload.remoteThreadId === 'string' && payload.remoteThreadId) {
           const sid = env.sid;
           const nextRemoteThreadId = payload.remoteThreadId;
+          if (pinnedLinkedSessionRef.current?.id === sid) {
+            pinnedLinkedSessionRef.current = { ...pinnedLinkedSessionRef.current, remoteThreadId: nextRemoteThreadId };
+          }
           setSessions((current) => current.map((item) => item.id === sid ? { ...item, remoteThreadId: nextRemoteThreadId } : item));
         }
         setWsRuntimeUnavailable((current) => (current?.sid === env.sid ? null : current));
@@ -575,6 +679,9 @@ export function Workspace({
         if (typeof payload.remoteThreadId === 'string' && payload.remoteThreadId) {
           const sid = env.sid;
           const nextRemoteThreadId = payload.remoteThreadId;
+          if (pinnedLinkedSessionRef.current?.id === sid) {
+            pinnedLinkedSessionRef.current = { ...pinnedLinkedSessionRef.current, remoteThreadId: nextRemoteThreadId };
+          }
           setSessions((current) => current.map((item) => item.id === sid ? { ...item, remoteThreadId: nextRemoteThreadId } : item));
         }
         captureNativeResume(payload);
@@ -591,7 +698,23 @@ export function Workspace({
         break;
       case 'error':
         if (payload.code === 'SESSION_DELETED') {
+          const deletedSid = env.sid;
+          if (pinnedLinkedSessionRef.current?.id === deletedSid) {
+            pinnedLinkedSessionRef.current = null;
+          }
+          if (sessionsRef.current.some((item) => item.id === deletedSid)) {
+            const remaining = sessionsRef.current.filter((item) => item.id !== deletedSid);
+            sessionsRef.current = remaining;
+            setSessions(remaining);
+          }
           clearActiveChat();
+          if (requestedSidRef.current === deletedSid && exitedDeepLinkSidRef.current !== deletedSid) {
+            updateDeepLinkState({
+              kind: 'not_found',
+              sid: deletedSid,
+              message: deepLinkCopyRef.current.unavailableBody,
+            });
+          }
           return;
         }
         if (isChatRuntimeUnavailableError(env)) {
@@ -611,7 +734,7 @@ export function Workspace({
       default:
         break;
     }
-  }, [appendSystem, captureNativeResume, clearActiveChat, refreshAgentsQuietly, refreshUsageFirstPageIfApplicable, t.connected, t.error, t.ready, touchSession]);
+  }, [appendSystem, captureNativeResume, clearActiveChat, refreshAgentsQuietly, refreshUsageFirstPageIfApplicable, t.connected, t.error, t.ready, touchSession, updateDeepLinkState]);
 
   const connectWS = useCallback((sessionId: string, reconnect = false, expectedSeq?: number) => {
     if (
@@ -728,11 +851,207 @@ export function Workspace({
     }
   }, [closeWS, connectWS, loadMessages, loadRuns]);
 
+  const exitDeepLink = useCallback((options?: { keepSid?: string; clearUrl?: boolean }) => {
+    deepLinkRequestSeqRef.current += 1;
+    const currentRequestedSid = requestedSidRef.current;
+    if (currentRequestedSid && currentRequestedSid !== options?.keepSid) {
+      exitedDeepLinkSidRef.current = currentRequestedSid;
+      if (options?.clearUrl !== false) {
+        navigate(stripSidFromSearch(currentSearchRef.current), { replace: true });
+      }
+    }
+    if (pinnedLinkedSessionRef.current && pinnedLinkedSessionRef.current.id !== options?.keepSid) {
+      pinnedLinkedSessionRef.current = null;
+    }
+    if (deepLinkStateRef.current.kind !== 'idle') {
+      updateDeepLinkState({ kind: 'idle' });
+    }
+  }, [navigate, updateDeepLinkState]);
+
+  const fetchSessionDetail = useCallback(async (sid: string): Promise<SessionDetailLookupResult> => {
+    try {
+      const raw = await api<unknown>(`/api/sessions/${encodeURIComponent(sid)}`);
+      const session = parseSessionDetailResponse(raw, sid);
+      if (!session) {
+        return { kind: 'unsupported' };
+      }
+      return { kind: 'found', session };
+    } catch (err) {
+      return classifySessionDetailError(
+        err,
+        deepLinkCopyRef.current.loadErrorBody,
+        deepLinkCopyRef.current.unavailableBody,
+      );
+    }
+  }, []);
+
+  const resolveDeepLink = useCallback(async (
+    sid: string,
+    options?: { sessionsPromise?: Promise<Session[]>; forceRefreshListOnUnsupported?: boolean },
+  ) => {
+    const lookupSeq = ++deepLinkRequestSeqRef.current;
+    const alreadyResolvedActive =
+      activeSessionIdRef.current === sid &&
+      deepLinkStateRef.current.kind === 'resolved' &&
+      deepLinkStateRef.current.sid === sid;
+
+    if (activeSessionIdRef.current && activeSessionIdRef.current !== sid) {
+      clearActiveChat();
+    }
+    if (!alreadyResolvedActive) {
+      updateDeepLinkState({ kind: 'resolving', sid });
+    }
+
+    const startSessionSeq = sessionLoadSeqRef.current;
+    const startAgentEpoch = agentSelectionEpochRef.current;
+    const isCurrentLookup = () =>
+      lookupSeq === deepLinkRequestSeqRef.current &&
+      requestedSidRef.current === sid &&
+      exitedDeepLinkSidRef.current !== sid &&
+      sessionLoadSeqRef.current === startSessionSeq &&
+      agentSelectionEpochRef.current === startAgentEpoch;
+
+    const activateResolvedSession = async (session: Session, pin: boolean) => {
+      pinnedLinkedSessionRef.current = pin ? session : null;
+      const mergedSessions = upsertSessionInList(sessionsRef.current, session);
+      sessionsRef.current = mergedSessions;
+      setSessions((current) => upsertSessionInList(current, session));
+      updateDeepLinkState({ kind: 'resolved', sid, session });
+      if (session.agentId && session.agentId !== selectedAgentIdRef.current) {
+        agentSelectionEpochRef.current += 1;
+        selectedAgentIdRef.current = session.agentId;
+        setSelectedAgentId(session.agentId);
+        localStorage.setItem('codexBridge.selectedAgentId', session.agentId);
+      }
+      if (activeSessionIdRef.current === session.id) {
+        if (session.remoteThreadId) {
+          setThread(session.remoteThreadId);
+        }
+        return;
+      }
+      try {
+        await selectLoadedSession(session);
+      } catch (err) {
+        if (activeSessionIdRef.current === session.id) {
+          appendSystem(err instanceof Error ? err.message : deepLinkCopyRef.current.connectionError);
+        }
+      }
+    };
+
+    const detail = await fetchSessionDetail(sid);
+    if (!isCurrentLookup()) return;
+
+    if (detail.kind === 'found') {
+      await activateResolvedSession(detail.session, true);
+      return;
+    }
+
+    if (detail.kind === 'unsupported') {
+      let loadedList: Session[];
+      try {
+        if (options?.sessionsPromise) {
+          loadedList = await options.sessionsPromise;
+        } else if (sessionsInFlightPromiseRef.current) {
+          loadedList = await sessionsInFlightPromiseRef.current;
+        } else if (
+          !options?.forceRefreshListOnUnsupported &&
+          sessionsLoadedRef.current &&
+          sessionsRef.current.some((session) => session.id === sid)
+        ) {
+          loadedList = sessionsRef.current;
+        } else {
+          loadedList = await loadSessions();
+        }
+      } catch (err) {
+        if (!isCurrentLookup()) return;
+        const errorMessage = err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : deepLinkCopyRef.current.loadErrorBody;
+        if (
+          activeSessionIdRef.current === sid &&
+          deepLinkStateRef.current.kind === 'resolved' &&
+          deepLinkStateRef.current.sid === sid
+        ) {
+          appendSystem(errorMessage);
+          return;
+        }
+        pinnedLinkedSessionRef.current = null;
+        if (activeSessionIdRef.current || wsRef.current) {
+          clearActiveChat();
+        }
+        updateDeepLinkState({ kind: 'error', sid, message: errorMessage });
+        return;
+      }
+      if (!isCurrentLookup()) return;
+      const exactMatch = loadedList.find((session) => session.id === sid);
+      if (exactMatch) {
+        await activateResolvedSession(exactMatch, false);
+        return;
+      }
+      pinnedLinkedSessionRef.current = null;
+      if (activeSessionIdRef.current || wsRef.current) {
+        clearActiveChat();
+      }
+      updateDeepLinkState({
+        kind: 'not_found',
+        sid,
+        message: deepLinkCopyRef.current.unavailableBody,
+      });
+      return;
+    }
+
+    if (detail.kind === 'not_found') {
+      pinnedLinkedSessionRef.current = null;
+      if (sessionsRef.current.some((session) => session.id === sid)) {
+        const remaining = sessionsRef.current.filter((session) => session.id !== sid);
+        sessionsRef.current = remaining;
+        setSessions(remaining);
+      }
+      if (activeSessionIdRef.current || wsRef.current) {
+        clearActiveChat();
+      }
+      updateDeepLinkState({
+        kind: 'not_found',
+        sid,
+        message: detail.message || deepLinkCopyRef.current.unavailableBody,
+      });
+      return;
+    }
+
+    if (
+      activeSessionIdRef.current === sid &&
+      deepLinkStateRef.current.kind === 'resolved' &&
+      deepLinkStateRef.current.sid === sid
+    ) {
+      appendSystem(detail.message);
+      return;
+    }
+    pinnedLinkedSessionRef.current = null;
+    if (activeSessionIdRef.current || wsRef.current) {
+      clearActiveChat();
+    }
+    updateDeepLinkState({
+      kind: 'error',
+      sid,
+      message: detail.message || deepLinkCopyRef.current.loadErrorBody,
+    });
+  }, [appendSystem, clearActiveChat, fetchSessionDetail, loadSessions, selectLoadedSession, updateDeepLinkState]);
+
   const selectSession = useCallback(async (sessionId: string) => {
     const session = sessionsRef.current.find((item) => item.id === sessionId);
     if (!session) {
+      exitDeepLink();
       clearActiveChat();
       return;
+    }
+    if (requestedSidRef.current && requestedSidRef.current === sessionId) {
+      deepLinkRequestSeqRef.current += 1;
+      if (pinnedLinkedSessionRef.current && pinnedLinkedSessionRef.current.id !== sessionId) {
+        pinnedLinkedSessionRef.current = null;
+      }
+      updateDeepLinkState({ kind: 'resolved', sid: session.id, session });
+    } else {
+      exitDeepLink({ keepSid: sessionId });
     }
     if (session.agentId !== selectedAgentIdRef.current) {
       agentSelectionEpochRef.current += 1;
@@ -741,7 +1060,7 @@ export function Workspace({
       localStorage.setItem('codexBridge.selectedAgentId', session.agentId);
     }
     await selectLoadedSession(session);
-  }, [clearActiveChat, selectLoadedSession]);
+  }, [clearActiveChat, exitDeepLink, selectLoadedSession, updateDeepLinkState]);
 
   const switchAgentSession = useCallback(async (agentId: string, availableSessions?: Session[]) => {
     const selectionEpoch = agentSelectionEpochRef.current;
@@ -770,6 +1089,13 @@ export function Workspace({
     }
   }, [clearActiveChat, selectLoadedSession]);
 
+  const clearDeepLink = useCallback(() => {
+    exitDeepLink();
+    if (agentsLoadedRef.current && sessionsLoadedRef.current) {
+      switchAgentSession(selectedAgentIdRef.current).catch((err) => appendSystem(err.message));
+    }
+  }, [appendSystem, exitDeepLink, switchAgentSession]);
+
   const refreshAll = useCallback(async () => {
     if (refreshAllInFlightRef.current) return refreshAllInFlightRef.current;
     let switchTask: Promise<void> | null = null;
@@ -778,7 +1104,19 @@ export function Workspace({
       const startAgentEpoch = agentSelectionEpochRef.current;
       const startSessionSeq = sessionLoadSeqRef.current;
       try {
-        const [loadedAgents, loadedSessions] = await Promise.all([loadAgents(), loadSessions()]);
+        const agentsPromise = loadAgents();
+        const sessionsPromise = loadSessions();
+        const pendingSid = requestedSidRef.current;
+        if (pendingSid && exitedDeepLinkSidRef.current !== pendingSid) {
+          // Resolve explicit ?sid= in parallel so the sidebar list populates immediately
+          // and never waits behind a slow GET /api/sessions/{sid} lookup.
+          void resolveDeepLink(pendingSid, { sessionsPromise });
+        }
+        const [loadedAgents, loadedSessions] = await Promise.all([agentsPromise, sessionsPromise]);
+        const currentPendingSid = requestedSidRef.current;
+        if (currentPendingSid && exitedDeepLinkSidRef.current !== currentPendingSid) {
+          return;
+        }
         const userChangedAgent = agentSelectionEpochRef.current !== startAgentEpoch;
         const userChangedSession = sessionLoadSeqRef.current !== startSessionSeq;
         const savedAgentId = userChangedAgent
@@ -810,11 +1148,12 @@ export function Workspace({
     refreshAllInFlightRef.current = task;
     await task;
     if (switchTask) await switchTask;
-  }, [loadAgents, loadSessions, switchAgentSession]);
+  }, [loadAgents, loadSessions, resolveDeepLink, switchAgentSession]);
 
   useEffect(() => {
     refreshAll().catch((err) => appendSystem(err.message));
     return () => {
+      deepLinkRequestSeqRef.current += 1;
       sessionLoadSeqRef.current += 1;
       sessionLoadInFlightSeqRef.current = 0;
       agentsRequestSeqRef.current += 1;
@@ -940,6 +1279,7 @@ export function Workspace({
   }, [activeSessionId, items, scrollMessagesToBottom]);
 
   const createSession = async (title = t.newSession, runtime: '' | ChatRuntime = ''): Promise<Session | null> => {
+    exitDeepLink();
     const agent = selectedAgent;
     if (!agent) {
       appendSystem(t.noBridgeConnected);
@@ -1061,6 +1401,36 @@ export function Workspace({
   }, []);
 
   useEffect(() => {
+    const pendingSid = requestedSid;
+    if (!pendingSid) {
+      exitedDeepLinkSidRef.current = '';
+      if (deepLinkStateRef.current.kind !== 'idle') {
+        deepLinkRequestSeqRef.current += 1;
+        updateDeepLinkState({ kind: 'idle' });
+      }
+    } else {
+      if (exitedDeepLinkSidRef.current && exitedDeepLinkSidRef.current !== pendingSid) {
+        exitedDeepLinkSidRef.current = '';
+      }
+      if (exitedDeepLinkSidRef.current !== pendingSid) {
+        const currentDeepLink = deepLinkStateRef.current;
+        if (currentDeepLink.kind === 'idle' || currentDeepLink.sid !== pendingSid) {
+          void resolveDeepLink(pendingSid);
+          return;
+        }
+        if (
+          currentDeepLink.kind === 'resolving' ||
+          currentDeepLink.kind === 'not_found' ||
+          currentDeepLink.kind === 'error'
+        ) {
+          return;
+        }
+        if (currentDeepLink.kind === 'resolved' && activeSessionIdRef.current === pendingSid) {
+          return;
+        }
+      }
+    }
+
     if (!agentsLoadedRef.current || !sessionsLoadedRef.current || refreshAllInFlightRef.current) return;
     if (!selectedAgent?.id) {
       if (activeSessionIdRef.current || wsRef.current) clearActiveChat();
@@ -1071,7 +1441,7 @@ export function Workspace({
     const hasScopedSession = sessions.some((session) => session.agentId === selectedAgent.id);
     if (!activeSessionIdRef.current && !hasScopedSession) return;
     switchAgentSession(selectedAgent.id).catch((err) => appendSystem(err.message));
-  }, [appendSystem, clearActiveChat, selectedAgent?.id, sessions, switchAgentSession]);
+  }, [appendSystem, clearActiveChat, requestedSid, resolveDeepLink, selectedAgent?.id, sessions, switchAgentSession, updateDeepLinkState]);
 
   const renameSession = (session: Session) => {
     setRenameTarget(session);
@@ -1105,6 +1475,12 @@ export function Workspace({
         body: JSON.stringify({ title }),
       });
       sessionsRequestSeqRef.current += 1;
+      if (pinnedLinkedSessionRef.current?.id === data.session.id) {
+        pinnedLinkedSessionRef.current = {
+          ...pinnedLinkedSessionRef.current,
+          ...data.session,
+        };
+      }
       setSessions((current) => current.map((item) => item.id === data.session.id ? data.session : item));
       setRenameTarget(null);
       setRenameDraft('');
@@ -1122,6 +1498,12 @@ export function Workspace({
     try {
       await api(`/api/sessions/${encodeURIComponent(session.id)}`, { method: 'DELETE' });
       sessionsRequestSeqRef.current += 1;
+      if (pinnedLinkedSessionRef.current?.id === session.id) {
+        pinnedLinkedSessionRef.current = null;
+      }
+      if (requestedSidRef.current === session.id) {
+        exitDeepLink();
+      }
       const remaining = sessionsRef.current.filter((item) => item.id !== session.id);
       sessionsRef.current = remaining;
       setSessions(remaining);
@@ -1159,7 +1541,7 @@ export function Workspace({
   };
 
   const addImages = async (files: FileList | null) => {
-    if (!files?.length) return;
+    if (!files?.length || isDeepLinkBlockingNow()) return;
     const next = await Promise.all(Array.from(files).map(readImageAttachment));
     setAttachments((current) => [...current, ...next].slice(0, 4));
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -1174,6 +1556,7 @@ export function Workspace({
   };
 
   const sendPrompt = async () => {
+    if (isDeepLinkBlockingNow()) return;
     const text = inputVal.trim();
     if ((!text && !attachments.length) || isGenerating) return;
     if (activeSessionId && showRuntimeUnavailableBanner) return;
@@ -1215,7 +1598,15 @@ export function Workspace({
         method: 'PATCH',
         body: JSON.stringify({ title: titleFromPrompt(promptText, t) }),
       })
-        .then((data) => setSessions((current) => current.map((item) => item.id === data.session.id ? data.session : item)))
+        .then((data) => {
+          if (pinnedLinkedSessionRef.current?.id === data.session.id) {
+            pinnedLinkedSessionRef.current = {
+              ...pinnedLinkedSessionRef.current,
+              ...data.session,
+            };
+          }
+          setSessions((current) => current.map((item) => item.id === data.session.id ? data.session : item));
+        })
         .catch(() => undefined);
     }
     ws.send(JSON.stringify({
@@ -1255,6 +1646,7 @@ export function Workspace({
   };
 
   const selectAgent = (agentId: string) => {
+    exitDeepLink();
     agentSelectionEpochRef.current += 1;
     selectedAgentIdRef.current = agentId;
     setSelectedAgentId(agentId);
@@ -1318,6 +1710,7 @@ export function Workspace({
           openOrchestration={() => navigate('/orchestrate')}
           openWork={() => { setMobileMenuOpen(false); navigate('/work'); }}
           openInbox={() => { setMobileMenuOpen(false); navigate('/inbox'); }}
+          openAssistant={() => { setMobileMenuOpen(false); navigate('/workspace'); }}
           inboxLabel={actionInboxNavLabel(language)}
           shareCopiedSessionId={shareCopiedSessionId}
           sharingSessionId={sharingSessionId}
@@ -1340,9 +1733,15 @@ export function Workspace({
 
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-sm font-medium truncate">
-                {displaySessionTitle(activeSession, t)}
+                {isDeepLinkBlocking
+                  ? (deepLinkState.kind === 'error' && deepLinkState.sid === requestedSid
+                    ? t.linkedSessionLoadErrorTitle
+                    : deepLinkState.kind === 'not_found' && deepLinkState.sid === requestedSid
+                      ? t.linkedSessionUnavailableTitle
+                      : t.linkedSessionLoadingTitle)
+                  : displaySessionTitle(activeSession, t)}
               </span>
-              {activeSessionRuntimeLabel && (
+              {!isDeepLinkBlocking && activeSessionRuntimeLabel && (
                 <span
                   className="shrink-0 inline-flex items-center rounded-full border border-border bg-secondary/70 px-2 py-0.5 text-[10px] font-medium text-foreground"
                   data-testid="chat-session-runtime-badge"
@@ -1354,7 +1753,7 @@ export function Workspace({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 md:gap-2.5 shrink-0">
+          <div className={cn('flex items-center shrink-0', usageOpen ? 'gap-1.5 2xl:gap-2.5' : 'gap-1.5 md:gap-2.5')}>
             <button
               type="button"
               data-testid="chat-usage-toggle"
@@ -1400,7 +1799,7 @@ export function Workspace({
               closeLabel={t.cancel}
               className={cn(
                 'flex items-center shrink-0 phone-action-surface',
-                usageOpen ? 'gap-1.5 2xl:gap-2' : 'gap-1.5 xl:gap-2',
+                usageOpen ? 'gap-1 2xl:gap-2' : 'gap-1.5 xl:gap-2',
               )}
               bodyClassName="flex flex-col gap-3 p-4"
             >
@@ -1412,7 +1811,7 @@ export function Workspace({
                 className={cn(
                   'hidden sm:inline-flex phone-short-show',
                   usageOpen
-                    ? 'md:min-w-[120px] md:max-w-[144px] 2xl:min-w-[172px] 2xl:max-w-[210px]'
+                    ? 'md:min-w-[104px] md:max-w-[120px] xl:min-w-[120px] xl:max-w-[144px] 2xl:min-w-[172px] 2xl:max-w-[210px]'
                     : 'md:min-w-[136px] md:max-w-[164px] xl:min-w-[168px] xl:max-w-[196px]',
                 )}
               />
@@ -1432,35 +1831,27 @@ export function Workspace({
                 variant="secondary"
                 size="sm"
                 className={cn(
-                  "h-8 gap-1.5 rounded-lg",
-                  usageOpen
-                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
-                    : "md:w-8 md:px-0 min-[1400px]:w-auto min-[1400px]:px-2.5",
+                  "h-8 gap-1.5 rounded-lg md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5",
                   shareCopiedSessionId === activeSession?.id && "text-emerald-600 dark:text-emerald-400"
                 )}
                 onClick={() => shareSession(activeSession).catch((err) => appendSystem(err.message))}
-                disabled={!activeSession || sharingSessionId === activeSession.id}
+                disabled={isDeepLinkBlocking || !activeSession || sharingSessionId === activeSession.id}
                 aria-label={t.shareConversation}
                 title={shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}
               >
                 {sharingSessionId === activeSession?.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : shareCopiedSessionId === activeSession?.id ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
-                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden min-[1400px]:inline")}>{shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}</span>
+                <span className="md:hidden 2xl:inline">{shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}</span>
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
-                className={cn(
-                  "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
-                  usageOpen
-                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
-                    : "md:w-8 md:px-0 min-[1400px]:w-auto min-[1400px]:px-2.5",
-                )}
+                className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
                 onClick={() => openSettings('cli')}
                 aria-label={t.addCliEndpoint}
                 title={t.addCliEndpoint}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden min-[1400px]:inline")}>{t.addCliEndpoint}</span>
+                <span className="md:hidden 2xl:inline">{t.addCliEndpoint}</span>
               </Button>
               <Button
                 variant="secondary"
@@ -1511,6 +1902,23 @@ export function Workspace({
               >
                 <Inbox className="h-3.5 w-3.5" />
                 <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden xl:inline")}>{actionInboxNavLabel(language)}</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={cn(
+                  "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
+                  usageOpen
+                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
+                    : "md:w-8 md:px-0 xl:w-auto xl:px-2.5",
+                )}
+                onClick={() => { setMobileActionsOpen(false); navigate('/workspace'); }}
+                aria-label={t.assistant}
+                title={t.assistant}
+                data-testid="workspace-assistant-btn"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden xl:inline")}>{t.assistant}</span>
               </Button>
               {user.isAdmin && <Button variant="secondary" size="icon" className="h-8 w-8 rounded-lg" onClick={() => navigate('/admin/usage')} aria-label={t.adminDashboard} title={t.adminDashboard}><ShieldCheck className="h-3.5 w-3.5" /></Button>}
             </MobileSurface>
@@ -1673,7 +2081,102 @@ export function Workspace({
             onScroll={updateMessageScrollState}
             className="h-full overflow-y-auto p-4 md:p-6 space-y-4 scroll-smooth elegant-scrollbar"
           >
-            {!items.length ? (
+            {isDeepLinkBlocking ? (
+              (deepLinkState.kind === 'not_found' || deepLinkState.kind === 'error') &&
+              deepLinkState.sid === requestedSid ? (
+                <div className="min-h-full flex items-center justify-center py-6">
+                  <div
+                    role="alert"
+                    data-testid="chat-deeplink-unresolved"
+                    data-deeplink-status={deepLinkState.kind}
+                    data-requested-sid={deepLinkState.sid}
+                    className="w-full max-w-lg rounded-xl border border-amber-500/30 bg-card p-5 sm:p-6 text-center shadow-sm space-y-4"
+                  >
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10">
+                      <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    </div>
+                    <div className="space-y-2">
+                      <h2 className="text-base sm:text-lg font-medium text-foreground">
+                        {deepLinkState.kind === 'error'
+                          ? t.linkedSessionLoadErrorTitle
+                          : t.linkedSessionUnavailableTitle}
+                      </h2>
+                      <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground">
+                        <span className="shrink-0 font-medium">{t.linkedSessionIdLabel}:</span>
+                        <code data-testid="chat-deeplink-sid" className="font-mono text-foreground break-all">
+                          {deepLinkState.sid}
+                        </code>
+                      </div>
+                      <p className="text-sm text-muted-foreground leading-relaxed">
+                        {deepLinkState.message}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t.linkedSessionSelectHint}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="gap-1.5"
+                        data-testid="chat-deeplink-retry-btn"
+                        onClick={() => void resolveDeepLink(requestedSid, { forceRefreshListOnUnsupported: true })}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.retry}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid="chat-deeplink-clear-btn"
+                        onClick={clearDeepLink}
+                      >
+                        {t.linkedSessionClearLink}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="min-h-full flex items-center justify-center py-6">
+                  <div
+                    role="status"
+                    data-testid="chat-deeplink-loading"
+                    data-requested-sid={requestedSid}
+                    className="w-full max-w-lg rounded-xl border border-border bg-card p-5 sm:p-6 text-center shadow-sm space-y-4"
+                  >
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-primary/5">
+                      <RefreshCw className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
+                    </div>
+                    <div className="space-y-2">
+                      <h2 className="text-base sm:text-lg font-medium text-foreground">
+                        {t.linkedSessionLoadingTitle}
+                      </h2>
+                      <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground">
+                        <span className="shrink-0 font-medium">{t.linkedSessionIdLabel}:</span>
+                        <code data-testid="chat-deeplink-sid" className="font-mono text-foreground break-all">
+                          {requestedSid}
+                        </code>
+                      </div>
+                      <p className="text-sm text-muted-foreground leading-relaxed">
+                        {t.linkedSessionLoadingBody}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid="chat-deeplink-clear-btn"
+                        onClick={clearDeepLink}
+                      >
+                        {t.linkedSessionClearLink}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )
+            ) : !items.length ? (
               <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4 animate-in fade-in zoom-in-95 duration-500">
                 <div className="h-12 w-12 rounded-2xl bg-primary/5 border border-border flex items-center justify-center mb-2">
                   <Terminal className="h-6 w-6 text-primary" />
@@ -1718,7 +2221,7 @@ export function Workspace({
             <div ref={messageEndRef} className="h-4" />
           </div>
 
-          {showScrollBottom && (
+          {showScrollBottom && !isDeepLinkBlocking && (
             <Button
               variant="secondary"
               size="icon"
@@ -1752,7 +2255,7 @@ export function Workspace({
                   sendPrompt().catch((err) => appendSystem(err.message));
                 }
               }}
-              disabled={isGenerating}
+              disabled={isGenerating || isDeepLinkBlocking}
             />
             {attachments.length > 0 && (
               <div className="flex gap-2 px-3 pb-2 overflow-x-auto elegant-scrollbar">
@@ -1788,7 +2291,7 @@ export function Workspace({
                   type="button"
                   className="h-8 w-8 text-muted-foreground rounded-lg"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={isGenerating}
+                  disabled={isGenerating || isDeepLinkBlocking}
                   aria-label={t.uploadImages}
                 >
                   <ImagePlus className="h-4 w-4" />
@@ -1796,7 +2299,7 @@ export function Workspace({
               </div>
 
               <div className="flex items-center gap-2">
-                {isGenerating ? (
+                {isGenerating && !isDeepLinkBlocking ? (
                   <Button variant="secondary" size="sm" type="button" className="h-8 px-3 rounded-lg gap-1.5 text-xs" onClick={stopRun}>
                     <Square className="h-3.5 w-3.5 fill-current" />
                     {activeRun?.status === 'canceling' ? t.stopping : t.stop}
@@ -1806,7 +2309,7 @@ export function Workspace({
                     size="sm"
                     type="submit"
                     className="h-8 px-3 rounded-lg gap-1.5 text-xs font-medium"
-                    disabled={(!inputVal.trim() && !attachments.length) || (Boolean(activeSessionId) && showRuntimeUnavailableBanner)}
+                    disabled={isDeepLinkBlocking || (!inputVal.trim() && !attachments.length) || (Boolean(activeSessionId) && showRuntimeUnavailableBanner)}
                   >
                     {t.send}
                     <Send className="h-3.5 w-3.5" />

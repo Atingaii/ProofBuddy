@@ -2,9 +2,11 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,36 +16,30 @@ import (
 	"github.com/tencent/codex-bridge/internal/store"
 )
 
-var projectDeliveryHead = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-
 type projectTaskRunRequest struct {
 	RequirementVersion int      `json:"requirementVersion"`
 	Prompt             string   `json:"prompt"`
 	Template           string   `json:"template"`
 	MaxTurns           int      `json:"maxTurns"`
 	RestartNativeTasks []string `json:"restartNativeTasks,omitempty"`
+	RequestID          string   `json:"requestId,omitempty"`
 	AssistantRouteID   string   `json:"-"`
+	requestDigest      string
 }
 
 func (s *Server) handleGetProjectTask(w http.ResponseWriter, r *http.Request, uid string) {
-	scope, err := s.store.ProjectTaskExecution(r.Context(), uid, r.PathValue("projectID"), r.PathValue("taskID"))
+	detail, err := s.store.ProjectTaskDetail(r.Context(), uid, r.PathValue("projectID"), r.PathValue("taskID"))
 	if err != nil {
 		writeProjectWorkError(w, err)
 		return
 	}
+	scope := detail.Execution
 	result := map[string]any{"id": scope.TaskID, "projectId": scope.ProjectID, "title": scope.TaskTitle, "goal": scope.Goal,
 		"requirementId": scope.RequirementID, "requirementVersion": scope.RequirementVersion, "archived": scope.Archived,
-		"runId": scope.RunID, "runRequirementVersion": scope.RunRequirementVersion, "lastPromptSeq": scope.LastPromptSeq}
-	if scope.RunID != "" {
-		run, err := s.store.OrchestrationRunByID(r.Context(), scope.RunID, uid)
-		if err == nil {
-			result["runStatus"] = run.Status
-		} else if errors.Is(err, store.ErrNotFound) {
-			result["runStatus"] = "missing"
-		} else {
-			writeProjectWorkError(w, err)
-			return
-		}
+		"runId": scope.RunID, "runRequirementVersion": scope.RunRequirementVersion, "lastPromptSeq": scope.LastPromptSeq,
+		"deliveryCandidate": detail.DeliveryCandidate}
+	if detail.RunStatus != "" {
+		result["runStatus"] = detail.RunStatus
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"task": result})
 }
@@ -53,9 +49,28 @@ func (s *Server) handleRunProjectTask(w http.ResponseWriter, r *http.Request, ui
 	if !readProjectWorkRequest(w, r, &input) {
 		return
 	}
+	if input.RequestID != "" {
+		input.RequestID = strings.TrimSpace(input.RequestID)
+		if len(input.RequestID) == 0 || len(input.RequestID) > 128 {
+			serverutil.WriteError(w, http.StatusBadRequest, "BAD_PROJECT_TASK_REQUEST_ID", "request id must contain 1 to 128 bytes")
+			return
+		}
+		data, err := json.Marshal(input)
+		if err != nil {
+			writeProjectExecutionError(w, err)
+			return
+		}
+		digest := sha256.Sum256(data)
+		input.requestDigest = hex.EncodeToString(digest[:])
+	}
 	s.orchestrationInputMu.Lock()
 	defer s.orchestrationInputMu.Unlock()
-	run, created, err := s.runProjectTask(r.Context(), uid, r.PathValue("projectID"), r.PathValue("taskID"), input)
+	ctx := r.Context()
+	projectID, taskID := r.PathValue("projectID"), r.PathValue("taskID")
+	if input.RequestID != "" && s.replayProjectTaskRun(w, ctx, uid, projectID, taskID, input) {
+		return
+	}
+	run, created, err := s.runProjectTask(ctx, uid, projectID, taskID, input)
 	if err != nil {
 		writeProjectExecutionError(w, err)
 		return
@@ -64,7 +79,38 @@ func (s *Server) handleRunProjectTask(w http.ResponseWriter, r *http.Request, ui
 	if created {
 		status = http.StatusCreated
 	}
-	serverutil.WriteJSON(w, status, map[string]any{"run": run})
+	result := map[string]any{"run": run}
+	if input.RequestID != "" {
+		receipt, err := s.store.ProjectTaskPromptReceipt(ctx, uid, projectID, taskID, input.RequestID)
+		if err != nil {
+			writeProjectExecutionError(w, err)
+			return
+		}
+		result["receipt"] = receipt
+	}
+	serverutil.WriteJSON(w, status, result)
+}
+
+func (s *Server) replayProjectTaskRun(w http.ResponseWriter, ctx context.Context, uid, projectID, taskID string, input projectTaskRunRequest) bool {
+	receipt, err := s.store.ProjectTaskPromptReceipt(ctx, uid, projectID, taskID, input.RequestID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		writeProjectExecutionError(w, err)
+		return true
+	}
+	if receipt.Digest != input.requestDigest {
+		serverutil.WriteError(w, http.StatusConflict, "PROJECT_TASK_REQUEST_CONFLICT", "this request id already belongs to a different task instruction")
+		return true
+	}
+	run, err := s.store.OrchestrationRunByID(ctx, receipt.RunID, uid)
+	if err != nil {
+		writeProjectExecutionError(w, err)
+		return true
+	}
+	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"run": run, "receipt": receipt})
+	return true
 }
 
 // The caller serializes project prompt acceptance with requirement revisions.
@@ -87,6 +133,8 @@ func (s *Server) runProjectTask(ctx context.Context, uid, projectID, taskID stri
 		return store.OrchestrationRun{}, false, &operationError{http.StatusConflict, "PROJECT_TASK_RUNTIME_UNAVAILABLE", "connect a Bridge that supports durable project tasks"}
 	}
 	scope.AssistantRouteID = input.AssistantRouteID
+	scope.RequestID = input.RequestID
+	scope.RequestDigest = input.requestDigest
 	prompt := strings.TrimSpace(input.Prompt)
 	if prompt == "" {
 		prompt = scope.Goal
@@ -170,6 +218,8 @@ func (s *Server) projectTaskForContinuation(ctx context.Context, uid string, run
 			return nil, &operationError{http.StatusConflict, "PROJECT_TASK_REVISION_CHANGED", "the project task changed before the follow-up was accepted"}
 		}
 		scope.AssistantRouteID = requested.AssistantRouteID
+		scope.RequestID = requested.RequestID
+		scope.RequestDigest = requested.RequestDigest
 	} else if scope.RunRequirementVersion != scope.RequirementVersion {
 		return nil, &operationError{http.StatusConflict, "PROJECT_TASK_REVISION_CHANGED", "continue from the project task to adopt the current requirement version"}
 	}
@@ -209,7 +259,7 @@ func (s *Server) handleSubmitProjectDelivery(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	input.Head = strings.ToLower(strings.TrimSpace(input.Head))
-	if !projectDeliveryHead.MatchString(input.Head) || input.RequirementVersion < 0 {
+	if !store.ValidProjectDeliveryHead(input.Head) || input.RequirementVersion < 0 {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_DELIVERY", "a full Git commit and the task's requirement version are required")
 		return
 	}

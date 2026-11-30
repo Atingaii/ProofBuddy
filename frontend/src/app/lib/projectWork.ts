@@ -593,8 +593,8 @@ function safeDecodeURIComponent(segment: string): string {
 function parseProjectWorkQuery(rawSearch: string): { taskId?: string; deliveryId?: string } {
   if (!rawSearch) return {};
   const params = new URLSearchParams(rawSearch);
-  const taskId = (params.get('task') ?? '').trim();
-  const deliveryId = (params.get('delivery') ?? '').trim();
+  const taskId = params.get('task')?.trim() || params.get('taskId')?.trim() || '';
+  const deliveryId = params.get('delivery')?.trim() || params.get('deliveryId')?.trim() || '';
   return {
     ...(taskId ? { taskId } : {}),
     ...(deliveryId ? { deliveryId } : {}),
@@ -612,6 +612,16 @@ export function parseProjectWorkPath(path: string): ProjectWorkRoute {
     return { kind: 'index' };
   }
   const query = parseProjectWorkQuery(rawSearch);
+  if (segments.length === 1) {
+    if (rawSearch) {
+      const params = new URLSearchParams(rawSearch);
+      const queryProjectId = params.get('projectId')?.trim() || params.get('project')?.trim() || '';
+      if (queryProjectId) {
+        return { kind: 'project', projectId: queryProjectId, ...query };
+      }
+    }
+    return { kind: 'index' };
+  }
   if (segments.length === 3 && segments[1] === 'projects') {
     const projectId = safeDecodeURIComponent(segments[2]).trim();
     if (projectId) {
@@ -623,6 +633,16 @@ export function parseProjectWorkPath(path: string): ProjectWorkRoute {
     const requirementId = safeDecodeURIComponent(segments[4]).trim();
     if (projectId && requirementId) {
       return { kind: 'project', projectId, requirementId, ...query };
+    }
+    if (projectId) {
+      return { kind: 'project', projectId, ...query };
+    }
+  }
+  if (segments.length === 5 && segments[1] === 'projects' && segments[3] === 'tasks') {
+    const projectId = safeDecodeURIComponent(segments[2]).trim();
+    const taskId = safeDecodeURIComponent(segments[4]).trim();
+    if (projectId && taskId) {
+      return { kind: 'project', projectId, ...query, taskId };
     }
     if (projectId) {
       return { kind: 'project', projectId, ...query };
@@ -648,6 +668,26 @@ export function buildProjectWorkPath(
   if (cleanTaskId) queryParts.push(`task=${encodeURIComponent(cleanTaskId)}`);
   if (cleanDeliveryId) queryParts.push(`delivery=${encodeURIComponent(cleanDeliveryId)}`);
   return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base;
+}
+
+export function buildProjectTaskWorkPath(
+  projectId: string,
+  taskId?: string,
+  options?: { deliveryId?: string },
+): string {
+  const cleanProjectId = projectId?.trim();
+  if (!cleanProjectId) return '/work';
+  const cleanTaskId = taskId?.trim();
+  const cleanDeliveryId = options?.deliveryId?.trim();
+  if (!cleanTaskId) {
+    return buildProjectWorkPath(
+      cleanProjectId,
+      undefined,
+      cleanDeliveryId ? { deliveryId: cleanDeliveryId } : undefined,
+    );
+  }
+  const base = `/work/projects/${encodeURIComponent(cleanProjectId)}/tasks/${encodeURIComponent(cleanTaskId)}`;
+  return cleanDeliveryId ? `${base}?delivery=${encodeURIComponent(cleanDeliveryId)}` : base;
 }
 
 // Validation helpers mirroring Go backend constraints in internal/hub/project_work.go.

@@ -145,6 +145,7 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	mux.HandleFunc("GET /downloads/codex-bridge-darwin-arm64", s.handleBridgeBinaryDownload)
 	mux.HandleFunc("GET /api/sessions", s.withAuth(s.handleListSessions))
 	mux.HandleFunc("POST /api/sessions", s.withAuth(s.handleCreateSession))
+	mux.HandleFunc("GET /api/sessions/{sid}", s.withAuth(s.handleGetSession))
 	mux.HandleFunc("PATCH /api/sessions/{sid}", s.withAuth(s.handleUpdateSession))
 	mux.HandleFunc("DELETE /api/sessions/{sid}", s.withAuth(s.handleDeleteSession))
 	mux.HandleFunc("GET /api/sessions/{sid}/messages", s.withAuth(s.handleMessages))
@@ -1056,6 +1057,19 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, uid 
 		return
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request, uid string) {
+	session, err := s.store.SessionByID(r.Context(), r.PathValue("sid"), uid)
+	if errors.Is(err, store.ErrNotFound) {
+		serverutil.WriteError(w, http.StatusNotFound, "NOT_FOUND", "session not found")
+		return
+	}
+	if err != nil {
+		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load session")
+		return
+	}
+	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"session": session})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request, uid string) {

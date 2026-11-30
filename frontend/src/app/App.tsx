@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { api, ApiError } from './lib/api';
 import { beginStatsRequest, StatsTimeoutError } from './lib/statsRequest';
 import { clearUserInputStorage } from './lib/userInput';
+import { clearPendingTaskRunStorage } from './lib/projectTaskExecution';
 import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
 import { clearAccountChatDrafts } from './lib/chatDrafts';
 import type { UserAccount } from './lib/types';
@@ -18,6 +19,7 @@ const OrchestrationWorkspace = lazy(() => import('./pages/OrchestrationWorkspace
 const OrchestrationStatsPage = lazy(() => import('./pages/OrchestrationStatsPage').then(({ OrchestrationStatsPage }) => ({ default: OrchestrationStatsPage })));
 const PublicSharePage = lazy(() => import('./pages/PublicSharePage').then(({ PublicSharePage }) => ({ default: PublicSharePage })));
 const ProjectWorkWorkspace = lazy(() => import('./pages/ProjectWorkWorkspace').then(({ ProjectWorkWorkspace }) => ({ default: ProjectWorkWorkspace })));
+const AssistantWorkspace = lazy(() => import('./pages/AssistantWorkspace').then(({ AssistantWorkspace }) => ({ default: AssistantWorkspace })));
 const ActionInboxWorkspace = lazy(() => import('./pages/ActionInboxWorkspace').then(({ ActionInboxWorkspace }) => ({ default: ActionInboxWorkspace })));
 const UpdatesPage = lazy(() => import('./pages/UpdatesPage').then(({ UpdatesPage }) => ({ default: UpdatesPage })));
 const Workspace = lazy(() => import('./pages/Workspace').then(({ Workspace }) => ({ default: Workspace })));
@@ -46,6 +48,7 @@ export default function App() {
   const [language, setLanguage] = useState<Language>(initialLanguage);
   const [routeUrl, setRouteUrl] = useState(() => window.location.pathname + window.location.search);
   const path = routeUrl.split(/[?#]/, 1)[0];
+  const locationSearch = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : '';
   const t = uiText[language];
   const isSnapshotRoute = path.startsWith('/conversation-snapshot');
   const isShareRoute = path.startsWith('/share/');
@@ -150,20 +153,24 @@ export default function App() {
   }, [booting, path, user]);
 
   const navigate = useCallback((nextPath: string, options: { replace?: boolean } = {}) => {
-    if (window.location.pathname + window.location.search !== nextPath) {
+    const parsed = new URL(nextPath, window.location.origin);
+    const normalizedTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const currentTarget = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentTarget !== normalizedTarget) {
       if (options.replace) {
-        window.history.replaceState({}, '', nextPath);
+        window.history.replaceState({}, '', normalizedTarget);
       } else {
-        window.history.pushState({}, '', nextPath);
+        window.history.pushState({}, '', normalizedTarget);
       }
-      setRouteUrl(window.location.pathname + window.location.search);
     }
+    setRouteUrl(`${parsed.pathname}${parsed.search}`);
   }, []);
 
   const onLogin = useCallback((account: UserAccount) => {
     const generation = ++authGeneration.current;
     if (user && user.id !== account.id) {
       try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
+      try { clearPendingTaskRunStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
       clearAccountChatDrafts(user.id);
     }
@@ -179,6 +186,7 @@ export default function App() {
     authGeneration.current += 1;
     if (user) {
       try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
+      try { clearPendingTaskRunStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
       clearAccountChatDrafts(user.id);
     }
@@ -240,10 +248,12 @@ export default function App() {
     }
   } else if (path === '/work' || path.startsWith('/work/')) {
     page = <ProjectWorkWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
+  } else if (path === '/workspace' || path.startsWith('/workspace/')) {
+    page = <AssistantWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
   } else if (path === '/inbox' || path.startsWith('/inbox/')) {
     page = <ActionInboxWorkspace key={user.id} user={user} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} navigate={navigate} />;
   } else {
-    page = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} />;
+    page = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} locationSearch={locationSearch} />;
   }
   return <Suspense fallback={<PageLoading />}>{page}</Suspense>;
 }

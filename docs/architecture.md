@@ -36,6 +36,9 @@ previous successful instruction. [Default Assistant](features/default-assistant.
 reuses an owned chat session and records user-adopted task proposals.
 The durable graph, accepted prompt, and any project snapshot or Assistant
 receipt commit together before dispatch. See [ADR 041](adr/041-atomic-durable-prompt-dispatch.md).
+Project task requests can carry a retry key. The Hub writes its receipt in the
+same transaction and reads delivery eligibility from the current review evidence.
+See [ADR 043](adr/043-project-task-submission-receipts.md) and [Project work](features/project-work.md).
 [Action Inbox](features/action-inbox.md) projects live native interactions and
 project deliveries into one account-scoped view.
 [Runtime asset sync](features/runtime-asset-sync.md) sends OpenCode-compatible
@@ -680,6 +683,9 @@ Chat session isolation:
 3. Switching agents closes the active chat WebSocket and restores that agent's
    remembered session from `codexBridge.activeSessionByAgent`.
 4. Sending from an empty agent space creates a new session for that agent.
+5. A direct chat link resolves the exact session through the owner-scoped
+   `GET /api/sessions/{sid}` when it is outside the recent list. An unresolved
+   link keeps chat submission disabled. [Chat sessions](features/agent-scoped-chat-sessions.md)
 
 ## Authentication And User Isolation
 

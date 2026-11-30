@@ -18,6 +18,8 @@
 | Antigravity 原生审批的真链路 | 初测确认本机 agy 的 `always-proceed` 配置在默认会话模式下仍会放行。加入机器能力门禁后，以隔离 HOME 的明确审批配置运行真实 Hub/Bridge，通过认证的聊天 WS 拒绝创建验证文件 | 通过。收到原生审批请求，拒绝后目标文件未创建。同一原生会话重启续接、逐轮对账及默认 Codex 同时通过 |
 | 两条命令连接、重连和修复机器 | Linux ARM64，新 Hub 生成机器模式的两条命令。首次从无 CLI 的项目目录连接，随后在另一个目录重复连接。同 HOME 另建 Hub 账号并独立连接。关停原测试 Bridge 后用原端点生成修复命令 | 通过。重复连接保留机器、进程和原目录。账号隔离。修复复用原 Agent ID 和机器 ID |
 | OptiPlex 实机复核 | Linux x86-64、Go 1.26.10，从 `7fdb530` 编译 Hub/Bridge。隔离 SQLite 和 HOME，从两个项目目录执行生成命令，再修复原机器 | 通过。工作目录、进程及机器身份续接，第二个账号隔离；额外的 Bridge、Hub、Store 和集成测试通过 |
+| 桌面检查点两条命令回归 | 从 `fc4ced8` 编译 Linux ARM64 Hub/Bridge。在隔离 SQLite 和无 Agent CLI 的 HOME 中执行 Hub 生成的安装与连接命令，换目录重复连接，再修复原机器 | 通过。重复连接保留原进程和工作目录，第二个账号隔离，修复复用同一机器和 Agent ID |
+| 四种平台构建及下载 | 从 `fc4ced8` 以 Go 1.25.7 构建 Linux 和 macOS 的 ARM64、x86-64 二进制。用隔离 ARM64 Hub 验证安装脚本包含四条下载路径，并逐项对照 HTTP 元数据、响应片段及本地二进制 | 四种构建均通过。下载 `HEAD` 返回 200，范围读取返回 206，内容长度、文件名及前 512 字节匹配。关联 Mac 当时不可达，原生 macOS 安装和连接待验收 |
 | Web 与 MCP 同一能力投影 | 通过正式的 Web 端点及 MCP Go SDK 读取，比较两次更新后的实际字段与旧 `cli` 编排过滤 | 通过 |
 | Bridge 替换后的持久尝试 | `TestBridgeReplacementFencesUncertainAttemptAndPreservesReadyGraph` 检查原实例重连、替换实例、原尝试标识、不确定状态和未发出的 ready 图 | 通过 |
 | 同一 active 尝试与运行时冲突 | `TestDurableTaskDuplicateDoesNotCancelActiveAttempt`、`TestDurableTaskRuntimeMismatchFailsBeforeExecution` | 通过。重复派发不重启原任务，运行时冲突在实际执行前报错 |
@@ -31,6 +33,8 @@
 | 同一网关的 Codex 与 Claude Code | 隔离配置使用 `gpt-6.1-terra`。分别用 Codex exec 和 Claude Code print 发出两条简短无工具请求。第二次调用明确指定第一次返回的原生 ID | 两个 CLI 均通过原生进程重启后的续聊并上报真实用量。Codex 两轮缓存读取 22,426、32,564，Claude Code 两轮输入 6,138、6,170。此行验证各自的独立原生入口 |
 | 项目知识增量 | 运行实际 Hub、Bridge 和 Antigravity 1.5.20，经本地转发检查两轮真实 ACP 请求。Codex 和 Claude 为确定性协议夹具 | 通过。首轮含初始已批准正文，次轮仅带新正文和版本目录，草案始终未派发。保留同一 `runId` 和 Antigravity 原生 ID，首轮 Git 交付由所有者验收 |
 | SQLite 升级与回退 | 从 Git `9e53806` 构建旧 ARM64 二进制，使用旧 Hub 和 `echo` Bridge 建立会话并做 SQLite 备份。升级 Hub，回退 Hub，再次升级，最后用旧 Hub 单独打开预升级备份 | 通过。旧 Bridge 重连，同一个 `sid` 持续写入。回退运行仍可读新旧聊天；再次升级保留新建的项目知识；备份仅含升级前历史。此用例以旧聊天及新增资料为主，未包含升级期间活跃的 v2 图 |
+| Assistant 跨项目建议和续接 | 隔离 ARM64 Hub、SQLite、Bridge 与 OpenCode 2.4.3。同步带本机凭据引用的 MCP 地址，通过认证聊天 WebSocket 在两轮中各调用一次 `proofbridge_propose_project_route`，轮间重启 Bridge。模型请求由本地夹具应答，按 [OpenCode Code Mode](https://opencode.ai/docs/tools/#execute) 调用原生工具 | 两个建议分别指向指定项目和任务，保持同一 SID 和原生会话，明确拒绝后没有派发。Go 用例另用两台受控 Bridge 验证只有采纳才派发且重复采纳复用回执 |
+| 任务提交回执与交付候选 | `TestProjectTaskContinuationUsesExplicitRevisionAndSameRun`、`TestProjectRecoversEmptyReservationWithAcceptedPrompt` 和 `TestProjectDeliveryRequiresCurrentVerifiedReviewerCommand` 验证公开 API | 首次启动和续接的重试返回原运行与指令序号。不同内容复用键返回冲突，其他账号无法读取回执，图写入失败会回滚回执。只有持久化的审查回执和成功命令支持的 SHA 成为候选，需求更新后旧证据仍可查且已失效 |
 
 两条命令测试使用隔离数据库、目录、临时凭据和运行进程。均已结束。日志和
 原生事件明细只保留在测试机，不入 Git。没有更改线上 Hub 或已有 Bridge。
@@ -57,6 +61,18 @@ agy Swarm 的 [工作台设计](../features/proofbuddy-multi-agent-workspace.md)
 确认旧包在请求期间失去弹窗焦点，新包在请求期间及完成后保持弹窗内的键盘导航。
 隔离 Go Hub 与临时 SQLite 的浏览器测试另覆盖项目创建、选择性重开、跨账号不可见、
 归档和任务／交付链接在刷新后仍定位原任务。
+
+任务执行、交付与 Assistant 组合验收使用编译后的 Hub 直接提供嵌入生产包，SQLite 保持隔离。
+两台反向 WebSocket 夹具 Bridge 分别提供当前和旧的任务能力。1440×900 和 1024×768
+下，从待办打开指定交付、刷新及验收均通过。续接在服务端接受后模拟丢失响应，刷新仍能
+用原请求键读回原指令且没有重复派发。验证了 Assistant 绑定、正式聊天入口共用 SID、
+过期建议拒绝、采纳后回原运行及跨账号隔离。原生 CLI 证据见本页实机表。
+
+GPT‑Terra 复核发现无效聊天链接可能回落到另一条会话，Assistant 首次读取失败也可能
+误显示绑定表单。agy 原生 Swarm 修复后，用生产静态包复验了缺失链接、晚到响应与
+显式选择之间的竞争，以及 Assistant 读取失败后的重试。编译后的隔离 Hub 还验证了列表
+上限之外的旧会话可以沿用原 SID 和持久化的原生 ID，跨账号查询返回 `404`。构建保留了
+238 个已跟踪资源，80 个新增资源均可由当前清单追溯。
 
 本轮对照了 T3 Code 的本机提供方与跨端线程、Multica 的机器与任务分层、Orca 的会话恢复，
 以及 Eta 将需求、复核与续接放在项目上下文中的工作流。ProofBuddy 已验证从全局待办回到原运行，以及

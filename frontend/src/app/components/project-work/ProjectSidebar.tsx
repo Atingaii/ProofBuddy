@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import type { Agent, Language } from '../../lib/types';
@@ -20,6 +21,7 @@ import {
   isProjectArchived,
   type Project,
 } from '../../lib/projectWork';
+import { projectWorkExecutionText } from '../../lib/projectWorkExecutionI18n';
 import type { ProjectWorkText } from '../../lib/projectWorkI18n';
 import { cn } from '../../lib/utils';
 import { BrandIcon } from '../BrandIcon';
@@ -43,7 +45,8 @@ type ProjectSidebarProps = {
   onNewProject: () => void;
   onLoadMore: () => void;
   onRefresh: () => void;
-  onNavigateSurface: (path: '/' | '/orchestrate' | '/work' | '/inbox') => void;
+  onNavigateSurface: (path: '/' | '/orchestrate' | '/work' | '/inbox' | '/workspace') => void;
+  activeSurface?: '/' | '/orchestrate' | '/work' | '/inbox' | '/workspace';
   isDarkMode: boolean;
   setIsDarkMode: (value: boolean) => void;
   language: Language;
@@ -68,12 +71,14 @@ export function ProjectSidebar({
   onLoadMore,
   onRefresh,
   onNavigateSurface,
+  activeSurface = '/work',
   isDarkMode,
   setIsDarkMode,
   language,
   setLanguage,
   wt,
 }: ProjectSidebarProps) {
+  const et = projectWorkExecutionText[language];
   const counts = useMemo(() => {
     let active = 0;
     let archived = 0;
@@ -129,13 +134,25 @@ export function ProjectSidebar({
         </Button>
       </div>
 
-      {/* Unified 4-surface workbench rail */}
+      {/* Unified 5-surface workbench rail (2x2 + full-width Action Inbox row) */}
       <div className="shrink-0 border-b border-sidebar-border px-3 py-2.5 space-y-2.5">
         <nav aria-label={wt.surfaceSwitcherAria} className="work-surface-switcher">
           <button
             type="button"
             className="work-surface-btn"
-            data-active="false"
+            data-active={activeSurface === '/workspace' ? 'true' : 'false'}
+            aria-current={activeSurface === '/workspace' ? 'page' : undefined}
+            onClick={() => onNavigateSurface('/workspace')}
+            data-testid="work-surface-assistant"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{et.surfaceAssistant}</span>
+          </button>
+          <button
+            type="button"
+            className="work-surface-btn"
+            data-active={activeSurface === '/' ? 'true' : 'false'}
+            aria-current={activeSurface === '/' ? 'page' : undefined}
             onClick={() => onNavigateSurface('/')}
             data-testid="work-surface-chat"
           >
@@ -145,7 +162,8 @@ export function ProjectSidebar({
           <button
             type="button"
             className="work-surface-btn"
-            data-active="false"
+            data-active={activeSurface === '/orchestrate' ? 'true' : 'false'}
+            aria-current={activeSurface === '/orchestrate' ? 'page' : undefined}
             onClick={() => onNavigateSurface('/orchestrate')}
             data-testid="work-surface-orchestration"
           >
@@ -155,8 +173,8 @@ export function ProjectSidebar({
           <button
             type="button"
             className="work-surface-btn"
-            data-active="true"
-            aria-current="page"
+            data-active={activeSurface === '/work' ? 'true' : 'false'}
+            aria-current={activeSurface === '/work' ? 'page' : undefined}
             onClick={() => onNavigateSurface('/work')}
             data-testid="work-surface-work"
           >
@@ -165,8 +183,9 @@ export function ProjectSidebar({
           </button>
           <button
             type="button"
-            className="work-surface-btn"
-            data-active="false"
+            className="work-surface-btn work-surface-btn-full"
+            data-active={activeSurface === '/inbox' ? 'true' : 'false'}
+            aria-current={activeSurface === '/inbox' ? 'page' : undefined}
             onClick={() => onNavigateSurface('/inbox')}
             data-testid="work-nav-inbox"
           >
