@@ -3158,6 +3158,48 @@ func TestPrepareOrchestrationPromptFilesWritesArchiveUploads(t *testing.T) {
 	}
 }
 
+func TestOrchestrationStagingRequiresStrictWorkspace(t *testing.T) {
+	cfg := config.Default()
+	cfg.Bridge.StrictWorkspace = true
+	cfg.Bridge.CWD = t.TempDir()
+	outside := t.TempDir()
+	payload := protocol.OrchestrationStartPayload{
+		RunID: "orc_workspace", Prompt: "Read Model.thy", PromptSeq: 1,
+		Files: []protocol.AttachmentPayload{{Name: "Model.thy", Size: 3, Data: "dGh5"}},
+	}
+	if _, _, err := PrepareOrchestrationPromptFiles(&cfg, outside, payload.RunID, payload.Prompt, payload.Files); err == nil {
+		t.Fatal("staged an upload for a run outside the bound workspace")
+	}
+	if _, err := prepareFormalProofHarness(&cfg, payload, outside); err == nil {
+		t.Fatal("prepared a formal-proof project outside the bound workspace")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("staging changed the directory outside the workspace: %v (%v)", entries, err)
+	}
+
+	project := filepath.Join(cfg.Bridge.CWD, "project")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := PrepareOrchestrationPromptFiles(&cfg, project, payload.RunID, payload.Prompt, payload.Files); err != nil {
+		t.Fatal(err)
+	}
+	result, err := prepareFormalProofHarness(&cfg, payload, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ProjectDir != project || result.NotesPath != filepath.Join(project, ".codex-bridge", "proof-notes", payload.RunID+".md") {
+		t.Fatalf("staging changed the project or notes location: %+v", result)
+	}
+	for _, path := range []string{"Model.thy", filepath.Join(".codex-bridge", "orchestrations", payload.RunID, "01-Model.thy")} {
+		content, err := os.ReadFile(filepath.Join(project, path))
+		if err != nil || string(content) != "thy" {
+			t.Fatalf("staged file %s = %q (%v)", path, content, err)
+		}
+	}
+}
+
 func TestFormalProofWorkspaceCreatesOnlyProjectAndNotes(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
@@ -3444,7 +3486,12 @@ func TestFormalProofFollowupAdoptsLegacyUnmarkedEntries(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendFormalProofFollowup(protocol.OrchestrationStartPayload{Prompt: "新请求", PromptSeq: 3}, formalProofHarnessResult{NotesPath: path}); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := appendFormalProofFollowup(root, filepath.Base(path), protocol.OrchestrationStartPayload{Prompt: "新请求", PromptSeq: 3}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)

@@ -31,23 +31,12 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd stri
 	if cmd == nil || cfg == nil || !cfg.Bridge.StrictWorkspace {
 		return nil
 	}
-	workspace, err := canonicalDirectory(cfg.Bridge.CWD)
+	if strings.TrimSpace(cwd) == "" {
+		cwd = cmd.Dir
+	}
+	workspace, _, err := strictWorkspaceDirectory(cfg.Bridge.CWD, cwd)
 	if err != nil {
-		return fmt.Errorf("strict workspace root: %w", err)
-	}
-	commandCWD := strings.TrimSpace(cwd)
-	if commandCWD == "" {
-		commandCWD = cmd.Dir
-	}
-	if commandCWD == "" {
-		commandCWD = workspace
-	}
-	commandCWD, err = canonicalDirectory(commandCWD)
-	if err != nil {
-		return fmt.Errorf("strict workspace command directory: %w", err)
-	}
-	if !strictPathWithin(workspace, commandCWD) {
-		return fmt.Errorf("strict workspace rejected command directory %q outside bound workspace %q", commandCWD, workspace)
+		return err
 	}
 	// A worker-bound orchestration supplies an already materialized private CLI
 	// home. Preserve it through strict mode and grant the sandbox access only to
@@ -104,6 +93,24 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd stri
 		replaceCommandEnv(cmd, key+"="+value)
 	}
 	return nil
+}
+
+func strictWorkspaceDirectory(bound, cwd string) (string, string, error) {
+	workspace, err := canonicalDirectory(bound)
+	if err != nil {
+		return "", "", fmt.Errorf("strict workspace root: %w", err)
+	}
+	if strings.TrimSpace(cwd) == "" {
+		cwd = workspace
+	}
+	directory, err := canonicalDirectory(cwd)
+	if err != nil {
+		return "", "", fmt.Errorf("strict workspace command directory: %w", err)
+	}
+	if !strictPathWithin(workspace, directory) {
+		return "", "", fmt.Errorf("strict workspace rejected command directory %q outside bound workspace %q", directory, workspace)
+	}
+	return workspace, directory, nil
 }
 
 func commandEnvValues(cmd *exec.Cmd, keys ...string) map[string]string {

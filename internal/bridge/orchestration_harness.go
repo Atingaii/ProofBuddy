@@ -65,32 +65,37 @@ type formalProofHarnessFile struct {
 }
 
 func prepareFormalProofHarness(cfg *config.Config, payload protocol.OrchestrationStartPayload, baseCWD string) (formalProofHarnessResult, error) {
-	projectDir := formalProofProjectDir(baseCWD)
-	runDir := projectDir
-	notesPath := filepath.Join(projectDir, ".codex-bridge", "proof-notes", safeFileName(payload.RunID)+".md")
+	if safeFileName(payload.RunID) == "" {
+		return formalProofHarnessResult{}, errors.New("invalid formal-proof run ID")
+	}
+	root, err := openOrchestrationProject(cfg, baseCWD)
+	if err != nil {
+		return formalProofHarnessResult{}, err
+	}
+	defer root.Close()
+	projectDir := root.Name()
+	notesPath := filepath.Join(".codex-bridge", "proof-notes", safeFileName(payload.RunID)+".md")
 	result := formalProofHarnessResult{
-		RunDir:     runDir,
+		RunDir:     projectDir,
 		ProjectDir: projectDir,
-		NotesPath:  notesPath,
+		NotesPath:  filepath.Join(projectDir, notesPath),
 	}
-	if err := os.MkdirAll(projectDir, 0o700); err != nil {
-		return result, fmt.Errorf("create formal-proof project directory %q: %w", projectDir, err)
-	}
-	if err := os.MkdirAll(filepath.Dir(notesPath), 0o700); err != nil {
-		return result, fmt.Errorf("create formal-proof notes directory %q: %w", filepath.Dir(notesPath), err)
-	}
-	markerPath := formalProofPromptMarkerPath(projectDir, payload)
+	markerPath := formalProofPromptMarkerPath(payload)
 	digest := formalProofPromptDigest(payload)
-	marker, existed, err := readFormalProofPromptMarker(markerPath)
+	marker, existed, err := readFormalProofPromptMarker(root, markerPath)
 	if err != nil {
 		return result, err
 	}
 	if existed && marker.Digest != digest {
 		return result, errors.New("formal-proof prompt identity changed for the same run and prompt sequence")
 	}
+	notesExist, err := formalProofNotesExists(root, notesPath)
+	if err != nil {
+		return result, err
+	}
 	if !existed {
-		marker = formalProofPromptMarker{SchemaVersion: "formal-proof-prompt-v1", Digest: digest, Initial: !formalProofNotesExists(notesPath)}
-		if err := writeFormalProofPromptMarker(markerPath, marker); err != nil {
+		marker = formalProofPromptMarker{SchemaVersion: "formal-proof-prompt-v1", Digest: digest, Initial: !notesExist}
+		if err := writeFormalProofPromptMarker(root, markerPath, marker); err != nil {
 			return result, err
 		}
 	}
@@ -101,7 +106,7 @@ func prepareFormalProofHarness(cfg *config.Config, payload protocol.Orchestratio
 		if err != nil {
 			return result, err
 		}
-		if err := materializeFormalProofProjectFiles(projectDir, decoded, &result); err != nil {
+		if err := materializeFormalProofProjectFiles(root, decoded, &result); err != nil {
 			return result, err
 		}
 		result.Assistant = detectProofAssistantForTask(projectDir, exactOrchestrationTaskPrompt(payload))
@@ -109,17 +114,17 @@ func prepareFormalProofHarness(cfg *config.Config, payload protocol.Orchestratio
 			result.Assistant = "unknown"
 		}
 		if marker.Initial {
-			if err := writeFormalProofNotes(payload, result, decoded); err != nil {
+			if err := writeFormalProofNotes(root, notesPath, payload, result.Assistant, decoded); err != nil {
 				return result, err
 			}
-		} else if err := appendFormalProofFollowup(payload, result); err != nil {
+		} else if err := appendFormalProofFollowup(root, notesPath, payload); err != nil {
 			return result, err
 		}
 		marker.Applied = true
-		if err := writeFormalProofPromptMarker(markerPath, marker); err != nil {
+		if err := writeFormalProofPromptMarker(root, markerPath, marker); err != nil {
 			return result, err
 		}
-	} else if !formalProofNotesExists(notesPath) {
+	} else if !notesExist {
 		return result, errors.New("formal-proof notes disappeared after prompt preparation")
 	}
 	result.Assistant = detectProofAssistantForTask(projectDir, exactOrchestrationTaskPrompt(payload))
@@ -128,9 +133,9 @@ func prepareFormalProofHarness(cfg *config.Config, payload protocol.Orchestratio
 	}
 	result.Prompt = formalProofHarnessPrompt(payload.Prompt, result, result.Followup)
 	if result.Created {
-		result.BootstrapNote = fmt.Sprintf("Formal-proof notes created at %s. Source project and CLI working directory: %s.", notesPath, projectDir)
+		result.BootstrapNote = fmt.Sprintf("Formal-proof notes created at %s. Source project and CLI working directory: %s.", result.NotesPath, projectDir)
 	} else {
-		result.BootstrapNote = fmt.Sprintf("Formal-proof project reused at %s. Latest request was appended to %s.", projectDir, notesPath)
+		result.BootstrapNote = fmt.Sprintf("Formal-proof project reused at %s. Latest request was appended to %s.", projectDir, result.NotesPath)
 	}
 	return result, nil
 }
@@ -142,13 +147,13 @@ func exactOrchestrationTaskPrompt(payload protocol.OrchestrationStartPayload) st
 	return strings.TrimSpace(payload.Prompt)
 }
 
-func formalProofPromptMarkerPath(projectDir string, payload protocol.OrchestrationStartPayload) string {
+func formalProofPromptMarkerPath(payload protocol.OrchestrationStartPayload) string {
 	identity := strconv.FormatInt(payload.PromptSeq, 10)
 	if payload.PromptSeq <= 0 {
 		sum := sha256.Sum256([]byte(exactOrchestrationTaskPrompt(payload)))
 		identity = "legacy-" + hex.EncodeToString(sum[:8])
 	}
-	return filepath.Join(projectDir, ".codex-bridge", "proof-prompts", safeFileName(payload.RunID), identity+".json")
+	return filepath.Join(".codex-bridge", "proof-prompts", safeFileName(payload.RunID), identity+".json")
 }
 
 func formalProofPromptDigest(payload protocol.OrchestrationStartPayload) string {
@@ -159,9 +164,9 @@ func formalProofPromptDigest(payload protocol.OrchestrationStartPayload) string 
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func readFormalProofPromptMarker(path string) (formalProofPromptMarker, bool, error) {
+func readFormalProofPromptMarker(root *os.Root, path string) (formalProofPromptMarker, bool, error) {
 	var marker formalProofPromptMarker
-	raw, err := os.ReadFile(path)
+	raw, err := root.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return marker, false, nil
 	}
@@ -174,15 +179,40 @@ func readFormalProofPromptMarker(path string) (formalProofPromptMarker, bool, er
 	return marker, true, nil
 }
 
-func writeFormalProofPromptMarker(path string, marker formalProofPromptMarker) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
+func writeFormalProofPromptMarker(root *os.Root, path string, marker formalProofPromptMarker) error {
 	raw, err := json.Marshal(marker)
 	if err != nil {
 		return err
 	}
-	return writeFormalProofNotesAtomic(path, append(raw, '\n'))
+	return writeRootFile(root, path, append(raw, '\n'), 0o600)
+}
+
+func openOrchestrationProject(cfg *config.Config, cwd string) (*os.Root, error) {
+	if strings.TrimSpace(cwd) == "" {
+		cwd = cfg.Bridge.CWD
+	}
+	projectDir := formalProofProjectDir(cwd)
+	if !cfg.Bridge.StrictWorkspace {
+		if err := os.MkdirAll(projectDir, 0o700); err != nil {
+			return nil, fmt.Errorf("create orchestration project directory: %w", err)
+		}
+		return os.OpenRoot(projectDir)
+	}
+
+	workspace, directory, err := strictWorkspaceDirectory(cfg.Bridge.CWD, projectDir)
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(workspace, directory)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.OpenRoot(relative)
 }
 
 func formalProofProjectDir(baseCWD string) string {
@@ -197,9 +227,18 @@ func formalProofProjectDir(baseCWD string) string {
 	return base
 }
 
-func formalProofNotesExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+func formalProofNotesExists(root *os.Root, path string) (bool, error) {
+	info, err := root.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("formal-proof notes must be a regular file")
+	}
+	return true, nil
 }
 
 func decodeFormalProofHarnessFiles(cfg *config.Config, files []protocol.AttachmentPayload) ([]formalProofHarnessFile, error) {
@@ -230,7 +269,7 @@ func decodeFormalProofHarnessFiles(cfg *config.Config, files []protocol.Attachme
 	return out, nil
 }
 
-func materializeFormalProofProjectFiles(projectDir string, files []formalProofHarnessFile, result *formalProofHarnessResult) error {
+func materializeFormalProofProjectFiles(root *os.Root, files []formalProofHarnessFile, result *formalProofHarnessResult) error {
 	for i, file := range files {
 		name := safeOrchestrationUploadName(file.Name)
 		if name == "" {
@@ -238,30 +277,32 @@ func materializeFormalProofProjectFiles(projectDir string, files []formalProofHa
 		}
 		switch {
 		case formalProofLooksLikeZip(file):
-			entries, err := extractFormalProofZip(projectDir, file.Raw)
+			entries, err := extractFormalProofZip(root, file.Raw)
 			if err != nil {
 				return fmt.Errorf("extract zip %q: %w", file.Name, err)
 			}
 			result.Extracted = append(result.Extracted, entries...)
 		case formalProofLooksLikeTarGz(file):
-			entries, err := extractFormalProofTar(projectDir, file.Raw, true)
+			entries, err := extractFormalProofTar(root, file.Raw, true)
 			if err != nil {
 				return fmt.Errorf("extract tar.gz %q: %w", file.Name, err)
 			}
 			result.Extracted = append(result.Extracted, entries...)
 		case formalProofLooksLikeTar(file):
-			entries, err := extractFormalProofTar(projectDir, file.Raw, false)
+			entries, err := extractFormalProofTar(root, file.Raw, false)
 			if err != nil {
 				return fmt.Errorf("extract tar %q: %w", file.Name, err)
 			}
 			result.Extracted = append(result.Extracted, entries...)
 		default:
-			target := reusableFormalProofProjectPath(projectDir, name, file.Raw)
-			if err := os.WriteFile(target, file.Raw, 0o600); err != nil {
+			target, err := reusableFormalProofProjectPath(root, name, file.Raw)
+			if err != nil {
+				return fmt.Errorf("choose project path for %q: %w", file.Name, err)
+			}
+			if err := writeRootFile(root, target, file.Raw, 0o600); err != nil {
 				return fmt.Errorf("write project file %q: %w", file.Name, err)
 			}
-			rel, _ := filepath.Rel(projectDir, target)
-			result.Copied = append(result.Copied, filepath.ToSlash(rel))
+			result.Copied = append(result.Copied, filepath.ToSlash(target))
 		}
 	}
 	sort.Strings(result.Copied)
@@ -269,7 +310,7 @@ func materializeFormalProofProjectFiles(projectDir string, files []formalProofHa
 	return nil
 }
 
-func reusableFormalProofProjectPath(projectDir, name string, raw []byte) string {
+func reusableFormalProofProjectPath(root *os.Root, name string, raw []byte) (string, error) {
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for i := 1; ; i++ {
@@ -277,10 +318,21 @@ func reusableFormalProofProjectPath(projectDir, name string, raw []byte) string 
 		if i > 1 {
 			candidateName = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
-		candidate := filepath.Join(projectDir, candidateName)
-		existing, err := os.ReadFile(candidate)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && bytes.Equal(existing, raw)) {
-			return candidate
+		info, err := root.Stat(candidateName)
+		if errors.Is(err, os.ErrNotExist) {
+			return candidateName, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode().IsRegular() && info.Size() == int64(len(raw)) {
+			existing, err := root.ReadFile(candidateName)
+			if err != nil {
+				return "", err
+			}
+			if bytes.Equal(existing, raw) {
+				return candidateName, nil
+			}
 		}
 	}
 }
@@ -302,57 +354,39 @@ func formalProofLooksLikeTar(file formalProofHarnessFile) bool {
 	return strings.HasSuffix(strings.ToLower(file.Name), ".tar") || strings.Contains(lower, "application/x-tar")
 }
 
-func uniqueFormalProofProjectPath(projectDir, name string) string {
-	target := filepath.Join(projectDir, name)
-	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
-		return target
-	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for i := 2; ; i++ {
-		candidate := filepath.Join(projectDir, fmt.Sprintf("%s-%d%s", stem, i, ext))
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate
-		}
-	}
-}
-
-func extractFormalProofZip(projectDir string, raw []byte) ([]string, error) {
+func extractFormalProofZip(root *os.Root, raw []byte) ([]string, error) {
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, err
 	}
 	var entries []string
 	for _, item := range reader.File {
-		target, rel, err := safeFormalProofExtractPath(projectDir, item.Name)
+		target, err := formalProofArchivePath(item.Name)
 		if err != nil {
 			return nil, err
 		}
 		if item.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o700); err != nil {
+			if err := root.MkdirAll(target, 0o700); err != nil {
 				return nil, err
 			}
 			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return nil, err
 		}
 		src, err := item.Open()
 		if err != nil {
 			return nil, err
 		}
-		err = writeFormalProofExtractedFile(target, src)
+		err = copyRootFile(root, target, src, 0o600)
 		_ = src.Close()
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, rel)
+		entries = append(entries, filepath.ToSlash(target))
 	}
 	sort.Strings(entries)
 	return entries, nil
 }
 
-func extractFormalProofTar(projectDir string, raw []byte, gz bool) ([]string, error) {
+func extractFormalProofTar(root *os.Root, raw []byte, gz bool) ([]string, error) {
 	var reader io.Reader = bytes.NewReader(raw)
 	if gz {
 		gzr, err := gzip.NewReader(reader)
@@ -372,23 +406,20 @@ func extractFormalProofTar(projectDir string, raw []byte, gz bool) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		target, rel, err := safeFormalProofExtractPath(projectDir, header.Name)
+		target, err := formalProofArchivePath(header.Name)
 		if err != nil {
 			return nil, err
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o700); err != nil {
+			if err := root.MkdirAll(target, 0o700); err != nil {
 				return nil, err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := copyRootFile(root, target, tr, 0o600); err != nil {
 				return nil, err
 			}
-			if err := writeFormalProofExtractedFile(target, tr); err != nil {
-				return nil, err
-			}
-			entries = append(entries, rel)
+			entries = append(entries, filepath.ToSlash(target))
 		default:
 			// Skip symlinks, devices, and other special entries so archives
 			// cannot escape the project root or affect host state.
@@ -398,44 +429,15 @@ func extractFormalProofTar(projectDir string, raw []byte, gz bool) ([]string, er
 	return entries, nil
 }
 
-func safeFormalProofExtractPath(projectDir, name string) (string, string, error) {
+func formalProofArchivePath(name string) (string, error) {
 	clean := filepath.Clean(strings.TrimSpace(name))
-	if clean == "." || clean == "" || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || clean == ".." {
-		return "", "", fmt.Errorf("unsafe archive path %q", name)
+	if clean == "." || !filepath.IsLocal(clean) {
+		return "", fmt.Errorf("unsafe archive path %q", name)
 	}
-	target := filepath.Join(projectDir, clean)
-	absProject, err := filepath.Abs(projectDir)
-	if err != nil {
-		return "", "", err
-	}
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return "", "", err
-	}
-	rel, err := filepath.Rel(absProject, absTarget)
-	if err != nil {
-		return "", "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("archive path escapes project root: %q", name)
-	}
-	return absTarget, filepath.ToSlash(rel), nil
+	return clean, nil
 }
 
-func writeFormalProofExtractedFile(target string, src io.Reader) error {
-	dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		dst, err = os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	}
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-	_, err = io.Copy(dst, src)
-	return err
-}
-
-func writeFormalProofNotes(payload protocol.OrchestrationStartPayload, result formalProofHarnessResult, files []formalProofHarnessFile) error {
+func writeFormalProofNotes(root *os.Root, path string, payload protocol.OrchestrationStartPayload, assistant string, files []formalProofHarnessFile) error {
 	var b strings.Builder
 	b.WriteString("# Formal Proof Notes\n\n")
 	b.WriteString("这是一份轻量、持续更新的证明任务记录。只记录跨轮次真正有用的信息，不需要维护额外状态文件或运行生成的检查脚本。\n\n")
@@ -443,7 +445,7 @@ func writeFormalProofNotes(payload protocol.OrchestrationStartPayload, result fo
 	b.WriteString(exactOrchestrationTaskPrompt(payload))
 	b.WriteString("\n```\n\n")
 	b.WriteString("## 工作区\n\n- 项目目录：`project/`\n- 检测到的证明系统：`")
-	b.WriteString(result.Assistant)
+	b.WriteString(assistant)
 	b.WriteString("`\n- 上传输入：")
 	if len(files) == 0 {
 		b.WriteString("无\n")
@@ -465,14 +467,14 @@ func writeFormalProofNotes(payload protocol.OrchestrationStartPayload, result fo
 	b.WriteString("## 后续请求\n\n")
 	b.WriteString(formatFormalProofFollowupBlock(0, nil))
 	b.WriteByte('\n')
-	if err := os.WriteFile(result.NotesPath, []byte(b.String()), 0o600); err != nil {
-		return fmt.Errorf("write formal-proof notes %q: %w", result.NotesPath, err)
+	if err := writeRootFile(root, path, []byte(b.String()), 0o600); err != nil {
+		return fmt.Errorf("write formal-proof notes %q: %w", path, err)
 	}
 	return nil
 }
 
-func appendFormalProofFollowup(payload protocol.OrchestrationStartPayload, result formalProofHarnessResult) error {
-	raw, err := os.ReadFile(result.NotesPath)
+func appendFormalProofFollowup(root *os.Root, path string, payload protocol.OrchestrationStartPayload) error {
+	raw, err := root.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read formal-proof notes for follow-up: %w", err)
 	}
@@ -496,7 +498,7 @@ func appendFormalProofFollowup(payload protocol.OrchestrationStartPayload, resul
 		followups = followups[len(followups)-formalProofFollowupWindow:]
 	}
 	updated := replaceFormalProofFollowupBlock(notes, formatFormalProofFollowupBlock(total, followups))
-	if err := writeFormalProofNotesAtomic(result.NotesPath, []byte(updated)); err != nil {
+	if err := writeRootFile(root, path, []byte(updated), 0o600); err != nil {
 		return fmt.Errorf("rewrite formal-proof follow-ups: %w", err)
 	}
 	return nil
@@ -585,31 +587,6 @@ func formatFormalProofFollowupBlock(total int, followups []formalProofFollowup) 
 	}
 	b.WriteString(formalProofFollowupEnd)
 	return b.String()
-}
-
-func writeFormalProofNotesAtomic(path string, content []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".proof-notes-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := file.Name()
-	defer os.Remove(tmpPath)
-	if err := file.Chmod(0o600); err != nil {
-		file.Close()
-		return err
-	}
-	if _, err := file.Write(content); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
 }
 
 func detectProofAssistant(projectDir string) string {

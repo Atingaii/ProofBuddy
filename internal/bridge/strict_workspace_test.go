@@ -318,14 +318,14 @@ func TestStrictRuntimeWriterRequiresAnAnchoredDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := writeStrictRootFile(root, "home/config", []byte("saved"), 0o600); err != nil {
+	if err := writeRootFile(root, "home/config", []byte("saved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := string(mustReadFile(t, filepath.Join(privateRuntime, "home", "config"))); got != "saved" {
 		t.Fatalf("private config = %q", got)
 	}
 	externalConfig := filepath.Join(t.TempDir(), "config")
-	if err := writeStrictRootFile(root, externalConfig, []byte("saved"), 0o600); err == nil {
+	if err := writeRootFile(root, externalConfig, []byte("saved"), 0o600); err == nil {
 		t.Fatal("runtime write accepted an absolute destination")
 	}
 	if _, err := os.Stat(externalConfig); !os.IsNotExist(err) {

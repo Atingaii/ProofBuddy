@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -857,6 +856,12 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			}
 		}
 		m.emit(payload.RunID, event)
+	}
+	if m.cfg.Bridge.StrictWorkspace {
+		if _, _, err := strictWorkspaceDirectory(m.cfg.Bridge.CWD, runCWD); err != nil {
+			emit(protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
+			return
+		}
 	}
 	if payload.TaskGraph != nil && len(payload.TaskGraph.Tasks) == 1 {
 		task := payload.TaskGraph.Tasks[0]
@@ -1843,21 +1848,16 @@ func PrepareOrchestrationPromptFiles(cfg *config.Config, runCWD, runID, prompt s
 	if len(files) > 12 {
 		return "", nil, errors.New("at most 12 files can be uploaded")
 	}
-	baseDir := runCWD
-	if baseDir == "" {
-		baseDir = cfg.Bridge.CWD
+	dirName := safeFileName(runID)
+	if dirName == "" {
+		return "", nil, errors.New("invalid orchestration run ID")
 	}
-	if baseDir == "" {
-		baseDir = "."
+	root, err := openOrchestrationProject(cfg, runCWD)
+	if err != nil {
+		return "", nil, err
 	}
-	baseDir = expandHome(baseDir)
-	if abs, err := filepath.Abs(baseDir); err == nil {
-		baseDir = abs
-	}
-	uploadDir := filepath.Join(baseDir, ".codex-bridge", "orchestrations", safeFileName(runID))
-	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
-		return "", nil, fmt.Errorf("create orchestration upload directory: %w", err)
-	}
+	defer root.Close()
+	uploadDir := filepath.Join(".codex-bridge", "orchestrations", dirName)
 	maxBytes := cfg.Hub.MaxAttachmentBytes
 	if maxBytes <= 0 {
 		maxBytes = 8 * 1024 * 1024
@@ -1881,14 +1881,10 @@ func PrepareOrchestrationPromptFiles(cfg *config.Config, runCWD, runID, prompt s
 			name = fmt.Sprintf("upload-%02d.bin", i+1)
 		}
 		path := filepath.Join(uploadDir, fmt.Sprintf("%s-%s", attachmentID(i), name))
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
+		if err := writeRootFile(root, path, raw, 0o600); err != nil {
 			return "", nil, fmt.Errorf("write file %q: %w", file.Name, err)
 		}
-		abs, err := filepath.Abs(path)
-		if err == nil {
-			path = abs
-		}
-		paths = append(paths, path)
+		paths = append(paths, filepath.Join(root.Name(), path))
 		metas = append(metas, store.OrchestrationFile{Name: file.Name, MimeType: file.MimeType, Size: int64(len(raw))})
 	}
 

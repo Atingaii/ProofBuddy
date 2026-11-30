@@ -1,10 +1,12 @@
 package bridge
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,7 +283,7 @@ func localizeStrictCodexExternalFiles(sourceConfig string, root *os.Root, privat
 	if err != nil {
 		return fmt.Errorf("encode private Codex configuration for strict workspace: %w", err)
 	}
-	if err := writeStrictRootFile(root, privateConfig, localized, 0o600); err != nil {
+	if err := writeRootFile(root, privateConfig, localized, 0o600); err != nil {
 		return fmt.Errorf("write private Codex configuration for strict workspace: %w", err)
 	}
 	return nil
@@ -323,7 +325,7 @@ func localizeStrictCodexDocument(document map[string]any, keyPath []string, sour
 			filename = hex.EncodeToString(sum[:])[:12] + "-" + filename
 		}
 		privatePath := filepath.Join(privateDir, filename)
-		if err := writeStrictRootFile(root, privatePath, contents, 0o600); err != nil {
+		if err := writeRootFile(root, privatePath, contents, 0o600); err != nil {
 			return fmt.Errorf("copy Codex %s into strict workspace: %w", fieldPath, err)
 		}
 		document[key] = filepath.Join(root.Name(), privatePath)
@@ -383,10 +385,14 @@ func syncStrictConfigFile(source string, root *os.Root, destination string) erro
 	if err != nil {
 		return err
 	}
-	return writeStrictRootFile(root, destination, raw, info.Mode().Perm()&0o700)
+	return writeRootFile(root, destination, raw, info.Mode().Perm()&0o700)
 }
 
-func writeStrictRootFile(root *os.Root, path string, data []byte, mode os.FileMode) error {
+func writeRootFile(root *os.Root, path string, data []byte, mode os.FileMode) error {
+	return copyRootFile(root, path, bytes.NewReader(data), mode)
+}
+
+func copyRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := root.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -397,7 +403,7 @@ func writeStrictRootFile(root *os.Root, path string, data []byte, mode os.FileMo
 		return err
 	}
 	defer root.Remove(name)
-	if _, err = tmp.Write(data); err == nil {
+	if _, err = io.Copy(tmp, source); err == nil {
 		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err == nil {

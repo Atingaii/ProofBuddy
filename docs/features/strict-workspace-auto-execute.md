@@ -70,11 +70,13 @@ continue to work. A requested run directory must resolve inside the configured
 workspace root. Symlinks do not expand the allowlist because Landlock checks
 the resolved filesystem object.
 
-The Bridge anchors its own writes before it starts the sandboxed child.
-Runtime state refresh opens the private runtime root and creates or replaces
-configuration files beneath it. Attachment staging opens the configured
-workspace root and uses a fresh directory for each prompt. Escaping a root
-through filesystem indirection fails before a native command starts.
+The Bridge anchors runtime refreshes to the private runtime root. Chat image
+staging uses a fresh directory beneath the configured workspace. In strict
+mode the Bridge validates the orchestration directory before preparing files.
+The preparation code opens that directory through the configured workspace
+root. Orchestration uploads, archive contents and proof records are written
+through the opened directory. The original upload and proof paths remain
+available to the native session.
 
 The Bridge deliberately uses one filesystem boundary in this profile. Codex is
 started with its `dangerFullAccess`/bypass sandbox setting only *inside* the
