@@ -75,13 +75,5 @@ func (s *Server) handleAutomationMailTest(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) claimAutomationMailTest(uid string) bool {
-	now := time.Now()
-	key := "automation-mail-test|" + uid
-	s.rateMu.Lock()
-	defer s.rateMu.Unlock()
-	if bucket, exists := s.rates[key]; exists && now.Before(bucket.reset) {
-		return false
-	}
-	s.rates[key] = rateBucket{count: 1, reset: now.Add(automationMailTestInterval)}
-	return true
+	return s.takeRateLimit("automation-mail-test", "", uid, 1, automationMailTestInterval)
 }

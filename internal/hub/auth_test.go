@@ -104,6 +104,49 @@ func TestAuthRateLimit(t *testing.T) {
 	login(t, s, map[string]string{"username": "admin", "password": "wrong"}, http.StatusTooManyRequests)
 }
 
+func TestRateLimiterBoundsRetainedBuckets(t *testing.T) {
+	t.Parallel()
+	s, _ := newAuthTestServer(t)
+	for i := range maxRateBuckets {
+		if !s.takeRateLimit("test", "", fmt.Sprintf("account-%d", i), 2, time.Hour) {
+			t.Fatalf("bucket %d denied before capacity", i)
+		}
+	}
+	if s.takeRateLimit("test", "", "new-account", 2, time.Hour) || len(s.rates) != maxRateBuckets {
+		t.Fatal("the limiter retained more than its configured capacity")
+	}
+	if !s.takeRateLimit("test", "", "account-0", 2, time.Hour) {
+		t.Fatal("an existing bucket lost its remaining allowance")
+	}
+}
+
+func TestAuthAddressUsesLoopbackProxyOnly(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	req.RemoteAddr = "198.51.100.10:41234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.20")
+	if got := authClientIP(req); got != "198.51.100.10" {
+		t.Fatalf("direct client address = %s", got)
+	}
+	req.RemoteAddr = "127.0.0.1:41234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.30, 198.51.100.20")
+	if got := authClientIP(req); got != "198.51.100.20" {
+		t.Fatalf("proxied client address = %s", got)
+	}
+}
+
+func TestShareCredentialsAreMaskedInAccessLogPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/share/", "/api/public/shares/", "/api/shares/"} {
+		if got := requestLogPath(path + "fixture-share-id"); got != path+"[REDACTED]" {
+			t.Fatalf("logged path = %q", got)
+		}
+	}
+	if got := requestLogPath("/api/sessions"); got != "/api/sessions" {
+		t.Fatalf("ordinary path = %q", got)
+	}
+}
+
 func TestRegistrationRequiresTurnstileAndCreatesSignedInUser(t *testing.T) {
 	t.Parallel()
 
@@ -137,7 +180,8 @@ func TestRegistrationRequiresTurnstileAndCreatesSignedInUser(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/register", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("CF-Connecting-IP", "198.51.100.9")
+	req.RemoteAddr = "127.0.0.1:41234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.9")
 	rr := httptest.NewRecorder()
 	s.httpSrv.Handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusCreated {

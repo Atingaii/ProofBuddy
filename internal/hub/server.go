@@ -37,6 +37,8 @@ const accessCookieName = "cb_access"
 const (
 	loginRateLimitMax   = 8
 	authRateLimitWindow = 10 * time.Minute
+	maxRateBuckets      = 4096
+	rateCleanupInterval = time.Minute
 	maxPasswordBytes    = 256
 )
 
@@ -74,9 +76,10 @@ type Server struct {
 	leasesMu sync.Mutex
 	leases   map[string]*browserSessionLease
 
-	rateMu    sync.Mutex
-	rates     map[string]rateBucket
-	turnstile turnstileVerifier
+	rateMu        sync.Mutex
+	rates         map[[sha256.Size]byte]rateBucket
+	rateCleanupAt time.Time
+	turnstile     turnstileVerifier
 
 	cliConfigMu      sync.Mutex
 	cliConfigPending map[string]cliConfigPendingRequest
@@ -98,7 +101,7 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 		buffers:                make(map[string]string),
 		owners:                 make(map[string]string),
 		leases:                 make(map[string]*browserSessionLease),
-		rates:                  make(map[string]rateBucket),
+		rates:                  make(map[[sha256.Size]byte]rateBucket),
 		cliConfigPending:       make(map[string]cliConfigPendingRequest),
 		turnstile:              cloudflareTurnstileVerifier{client: &http.Client{Timeout: 8 * time.Second}, url: turnstileVerifyURL},
 	}
@@ -469,45 +472,58 @@ func normalizeUsername(username string) string {
 }
 
 func (s *Server) allowAuthAttempt(r *http.Request, scope, username string, maxAttempts int, window time.Duration) bool {
-	now := time.Now()
-	key := scope + "|" + authClientIP(r) + "|" + strings.ToLower(username)
-
-	s.rateMu.Lock()
-	defer s.rateMu.Unlock()
-	for k, bucket := range s.rates {
-		if now.After(bucket.reset) {
-			delete(s.rates, k)
+	ip := authClientIP(r)
+	if scope == "login" || scope == "register" {
+		if !s.takeRateLimit("client-"+scope, ip, "", 10*maxAttempts, window) {
+			return false
 		}
 	}
-	bucket := s.rates[key]
-	if bucket.reset.IsZero() || now.After(bucket.reset) {
+	return s.takeRateLimit(scope, ip, strings.ToLower(username), maxAttempts, window)
+}
+
+func (s *Server) takeRateLimit(scope, address, principal string, maxAttempts int, window time.Duration) bool {
+	key := sha256.Sum256([]byte(scope + "\x00" + address + "\x00" + principal))
+	now := time.Now()
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if !now.Before(s.rateCleanupAt) {
+		for k, bucket := range s.rates {
+			if !now.Before(bucket.reset) {
+				delete(s.rates, k)
+			}
+		}
+		s.rateCleanupAt = now.Add(rateCleanupInterval)
+	}
+	bucket, exists := s.rates[key]
+	if !exists && len(s.rates) >= maxRateBuckets {
+		return false
+	}
+	if !now.Before(bucket.reset) {
 		bucket = rateBucket{reset: now.Add(window)}
+	}
+	if bucket.count >= maxAttempts {
+		return false
 	}
 	bucket.count++
 	s.rates[key] = bucket
-	return bucket.count <= maxAttempts
+	return true
 }
 
 func authClientIP(r *http.Request) string {
-	for _, header := range []string{"CF-Connecting-IP", "X-Real-IP"} {
-		value := strings.TrimSpace(r.Header.Get(header))
-		if value != "" {
-			return value
-		}
-	}
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-		if i := strings.Index(forwarded, ","); i >= 0 {
-			forwarded = forwarded[:i]
-		}
-		if forwarded = strings.TrimSpace(forwarded); forwarded != "" {
-			return forwarded
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	if err != nil {
+		host = r.RemoteAddr
 	}
-	return r.RemoteAddr
+	if peer := net.ParseIP(host); peer != nil && peer.IsLoopback() {
+		forwarded := r.Header.Get("X-Forwarded-For")
+		if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
+			forwarded = forwarded[i+1:]
+		}
+		if client := net.ParseIP(strings.TrimSpace(forwarded)); client != nil {
+			return client.String()
+		}
+	}
+	return host
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -1342,13 +1358,22 @@ func requestLogger(next http.Handler) http.Handler {
 		}
 		slog.Info("[http] request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", requestLogPath(r.URL.Path),
 			"query", query,
 			"status", lw.status,
 			"latency", time.Since(start).String(),
 			"remote", r.RemoteAddr,
 		)
 	})
+}
+
+func requestLogPath(path string) string {
+	for _, prefix := range []string{"/share/", "/api/public/shares/", "/api/shares/"} {
+		if id, ok := strings.CutPrefix(path, prefix); ok && id != "" {
+			return prefix + "[REDACTED]"
+		}
+	}
+	return path
 }
 
 func securityHeaders(next http.Handler) http.Handler {

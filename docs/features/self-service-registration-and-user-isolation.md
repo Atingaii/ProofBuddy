@@ -24,8 +24,8 @@
 - Sharing a private Bridge between unrelated users. Each user, including the
   bootstrap administrator, sees only agents explicitly owned by that user.
   Legacy unowned agents require an explicit ownership migration before use.
-- Applying Turnstile to login or authenticated prompts. Login keeps its existing
-  IP-and-username rate limit; registration gets a separate stricter limit.
+- Applying Turnstile to login or authenticated prompts. Login and registration
+  use separate per-client and per-username limits with bounded in-memory state.
 - Storing Cloudflare secrets or Turnstile tokens in SQLite, logs, API responses,
   frontend bundles, or checked-in configuration.
 
@@ -51,6 +51,9 @@
 - The Hub rejects shipped signing key placeholders before opening the
   database. The development key is available only with the `dev` profile and
   a numeric loopback listen address. Other deployments supply a private key.
+- Authentication uses the socket peer address. A same-host reverse proxy may
+  supply the client address in the final `X-Forwarded-For` entry. The proxy
+  must sanitize that value before forwarding. Non-loopback peers cannot set it.
 - Chat HTTP endpoints and `/ws/chat` move from administrator-only middleware to
   authenticated middleware. Their existing store calls continue to require the
   JWT `uid`, and session creation first verifies that the selected agent is
