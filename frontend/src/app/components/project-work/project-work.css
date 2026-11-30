@@ -542,6 +542,17 @@
   box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px color-mix(in oklab, var(--primary) 42%, transparent);
 }
 
+.work-schedule-focused {
+  position: relative;
+  background: color-mix(in oklab, var(--primary) 4.5%, var(--card));
+  box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+.dark .work-schedule-focused {
+  background: color-mix(in oklab, var(--primary) 8.5%, var(--card));
+  box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px color-mix(in oklab, var(--primary) 36%, transparent);
+}
+
 .work-badge-delivery {
   border-color: color-mix(in oklab, var(--primary) 36%, var(--border));
   background: color-mix(in oklab, var(--primary) 10%, transparent);

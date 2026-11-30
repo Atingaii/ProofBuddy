@@ -50,6 +50,11 @@ import {
   type RequirementHistoryDetail,
   type RequirementRevision,
 } from '../lib/projectWork';
+import {
+  PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES,
+  hasScheduleDeepLinkTarget,
+  type DeepLinkTaskResolutionState,
+} from '../lib/projectScheduleDeepLink';
 import { projectWorkExecutionText } from '../lib/projectWorkExecutionI18n';
 import { describeProjectWorkError, projectWorkText } from '../lib/projectWorkI18n';
 import { cn, copyText } from '../lib/utils';
@@ -119,6 +124,9 @@ export function ProjectWorkWorkspace({
   const routeRequirementId = route.kind === 'project' ? route.requirementId || '' : '';
   const routeTaskId = route.kind === 'project' ? route.taskId || '' : '';
   const routeDeliveryId = route.kind === 'project' ? route.deliveryId || '' : '';
+  const routeScheduleId = route.kind === 'project' ? route.scheduleId || '' : '';
+  const routeOccurrenceId = route.kind === 'project' ? route.occurrenceId || '' : '';
+  const isScheduleDeepLink = hasScheduleDeepLinkTarget(routeScheduleId, routeOccurrenceId);
   const routeTaskInPath = useMemo(
     () => /^\/work\/projects\/[^/]+\/tasks\/[^/]+\/?$/.test(path.split(/[?#]/, 1)[0]),
     [path],
@@ -168,11 +176,25 @@ export function ProjectWorkWorkspace({
   >(null);
 
   const copiedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const currentUserIdRef = useRef(user.id);
+  currentUserIdRef.current = user.id;
+  const currentProjectIdRef = useRef(routeProjectId);
+  currentProjectIdRef.current = routeProjectId;
+  const projectDetailRef = useRef<ProjectWorkDetail | null>(projectDetail);
+  projectDetailRef.current = projectDetail;
   const projectReqGenRef = useRef(0);
+  const deepLinkTaskReqGenRef = useRef(0);
+  const deepLinkTaskAbortRef = useRef<AbortController | null>(null);
+  const completedTaskDeepLinkKeyRef = useRef('');
   const historyReqGenRef = useRef(0);
   const focusedTaskRef = useRef<HTMLElement | null>(null);
   const lastScrolledDeepLinkRef = useRef('');
   const scheduleDraftNonceRef = useRef(0);
+
+  const [projectLoadSeq, setProjectLoadSeq] = useState(0);
+  const [resolvingDeepLinkTask, setResolvingDeepLinkTask] = useState(false);
+  const [completedTaskDeepLinkKey, setCompletedTaskDeepLinkKey] = useState('');
 
   // Ensure a deep-linked task is never hidden behind a stale task or requirement filter.
   useEffect(() => {
@@ -180,7 +202,17 @@ export function ProjectWorkWorkspace({
       setTaskFilter('all');
       setOnlySelectedRequirementTasks(false);
     }
-  }, [routeProjectId, routeTaskId, routeDeliveryId]);
+  }, [routeProjectId, routeTaskId, routeDeliveryId, routeScheduleId, routeOccurrenceId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deepLinkTaskReqGenRef.current += 1;
+      deepLinkTaskAbortRef.current?.abort();
+      deepLinkTaskAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const phoneMql = window.matchMedia(phoneQuery);
@@ -263,20 +295,43 @@ export function ProjectWorkWorkspace({
   // Load selected project detail whenever routeProjectId changes.
   const loadProjectDetail = useCallback(
     async (projectId: string, signal?: AbortSignal) => {
+      const submitUserId = currentUserIdRef.current;
       const gen = ++projectReqGenRef.current;
+      deepLinkTaskReqGenRef.current += 1;
+      deepLinkTaskAbortRef.current?.abort();
+      deepLinkTaskAbortRef.current = null;
+      completedTaskDeepLinkKeyRef.current = '';
+      setCompletedTaskDeepLinkKey('');
+      setResolvingDeepLinkTask(false);
       setLoadingProject(true);
       setProjectError('');
       setProjectNotFound(false);
       try {
         const detail = await getProjectWork(projectId, undefined, signal);
-        if (signal?.aborted || gen !== projectReqGenRef.current) return;
+        if (
+          signal?.aborted ||
+          !mountedRef.current ||
+          gen !== projectReqGenRef.current ||
+          currentUserIdRef.current !== submitUserId
+        ) {
+          return;
+        }
         setProjectDetail(detail);
+        setProjectLoadSeq((prev) => prev + 1);
         setProjects((prev) => {
           const exists = prev.some((item) => item.id === detail.project.id);
           return exists ? prev.map((item) => (item.id === detail.project.id ? detail.project : item)) : prev;
         });
       } catch (err) {
-        if (isAbortError(err) || signal?.aborted || gen !== projectReqGenRef.current) return;
+        if (
+          isAbortError(err) ||
+          signal?.aborted ||
+          !mountedRef.current ||
+          gen !== projectReqGenRef.current ||
+          currentUserIdRef.current !== submitUserId
+        ) {
+          return;
+        }
         if (
           err &&
           typeof err === 'object' &&
@@ -288,7 +343,12 @@ export function ProjectWorkWorkspace({
           setProjectError(describeProjectWorkError(err, wtRef.current));
         }
       } finally {
-        if (!signal?.aborted && gen === projectReqGenRef.current) {
+        if (
+          !signal?.aborted &&
+          mountedRef.current &&
+          gen === projectReqGenRef.current &&
+          currentUserIdRef.current === submitUserId
+        ) {
           setLoadingProject(false);
         }
       }
@@ -297,6 +357,13 @@ export function ProjectWorkWorkspace({
   );
 
   useEffect(() => {
+    deepLinkTaskReqGenRef.current += 1;
+    deepLinkTaskAbortRef.current?.abort();
+    deepLinkTaskAbortRef.current = null;
+    completedTaskDeepLinkKeyRef.current = '';
+    setCompletedTaskDeepLinkKey('');
+    setResolvingDeepLinkTask(false);
+
     if (!routeProjectId) {
       projectReqGenRef.current += 1;
       setProjectDetail(null);
@@ -315,7 +382,7 @@ export function ProjectWorkWorkspace({
     const controller = new AbortController();
     void loadProjectDetail(routeProjectId, controller.signal);
     return () => controller.abort();
-  }, [routeProjectId, loadProjectDetail]);
+  }, [routeProjectId, user.id, loadProjectDetail]);
 
   // Load requirement history whenever routeProjectId + routeRequirementId changes.
   const loadRequirementHistoryData = useCallback(
@@ -368,7 +435,14 @@ export function ProjectWorkWorkspace({
 
   // Pagination: load more requirements while preserving already-loaded tasks!
   const handleLoadMoreRequirements = async () => {
-    if (!projectDetail || !projectDetail.nextRequirementBeforeId || loadingMoreReqs) return;
+    if (
+      !projectDetail ||
+      projectDetail.project.id !== routeProjectId ||
+      !projectDetail.nextRequirementBeforeId ||
+      loadingMoreReqs
+    ) {
+      return;
+    }
     const projectId = projectDetail.project.id;
     setLoadingMoreReqs(true);
     setProjectError('');
@@ -394,7 +468,14 @@ export function ProjectWorkWorkspace({
 
   // Pagination: load more tasks while preserving already-loaded requirements!
   const handleLoadMoreTasks = async () => {
-    if (!projectDetail || !projectDetail.nextTaskBeforeId || loadingMoreTasks) return;
+    if (
+      !projectDetail ||
+      projectDetail.project.id !== routeProjectId ||
+      !projectDetail.nextTaskBeforeId ||
+      loadingMoreTasks
+    ) {
+      return;
+    }
     const projectId = projectDetail.project.id;
     setLoadingMoreTasks(true);
     setProjectError('');
@@ -677,12 +758,16 @@ export function ProjectWorkWorkspace({
       });
   }, [reconcileFreshProjectWork, routeProjectId]);
 
-  const activeProject = projectDetail?.project || null;
+  const scopedProjectDetail =
+    projectDetail && projectDetail.project.id === routeProjectId ? projectDetail : null;
+  const activeProject = scopedProjectDetail?.project || null;
   const activeProjectArchived = isProjectArchived(activeProject);
   const activeMachine = activeProject ? machinesById[activeProject.agentId] || null : null;
 
-  const requirements = projectDetail?.requirements || [];
-  const tasks = projectDetail?.tasks || [];
+  const requirements = scopedProjectDetail?.requirements || [];
+  const tasks = scopedProjectDetail?.tasks || [];
+  const nextRequirementBeforeId = scopedProjectDetail?.nextRequirementBeforeId || '';
+  const nextTaskBeforeId = scopedProjectDetail?.nextTaskBeforeId || '';
 
   const requirementsById = useMemo(() => {
     const map = new Map<string, Requirement>();
@@ -736,15 +821,158 @@ export function ProjectWorkWorkspace({
   const focusedTaskVisible = Boolean(
     projectMatchesRoute && routeTaskId && filteredTasks.some((task) => task.id === routeTaskId),
   );
+
+  const taskDeepLinkResolveKey =
+    projectMatchesRoute && isScheduleDeepLink && routeTaskId
+      ? `${user.id}|${routeProjectId}|${routeTaskId}|${routeScheduleId}|${routeOccurrenceId}|${projectLoadSeq}`
+      : '';
+  const needsTaskDeepLinkAutoResolve = Boolean(
+    taskDeepLinkResolveKey &&
+      !loadingProject &&
+      !projectError &&
+      !focusedTaskLoaded &&
+      Boolean(nextTaskBeforeId) &&
+      completedTaskDeepLinkKey !== taskDeepLinkResolveKey,
+  );
+  const isResolvingDeepLinkTask = resolvingDeepLinkTask || needsTaskDeepLinkAutoResolve;
+
+  // Bounded read-only auto-pagination for routeTaskId when a schedule deep link targets a task beyond page 1.
+  useEffect(() => {
+    if (!taskDeepLinkResolveKey || loadingProject || projectError) {
+      return;
+    }
+    if (completedTaskDeepLinkKeyRef.current === taskDeepLinkResolveKey) return;
+
+    const currentDetail = projectDetailRef.current;
+    if (!currentDetail || currentDetail.project.id !== routeProjectId) return;
+    if (
+      currentDetail.tasks.some((item) => item.id === routeTaskId) ||
+      !currentDetail.nextTaskBeforeId
+    ) {
+      completedTaskDeepLinkKeyRef.current = taskDeepLinkResolveKey;
+      setCompletedTaskDeepLinkKey(taskDeepLinkResolveKey);
+      return;
+    }
+
+    deepLinkTaskAbortRef.current?.abort();
+    const controller = new AbortController();
+    deepLinkTaskAbortRef.current = controller;
+    const gen = ++deepLinkTaskReqGenRef.current;
+    const startProjectReqGen = projectReqGenRef.current;
+    const submitUserId = user.id;
+    const targetProjectId = routeProjectId;
+    const targetTaskId = routeTaskId;
+    const initialCursor = currentDetail.nextTaskBeforeId;
+
+    setResolvingDeepLinkTask(true);
+
+    void (async () => {
+      let cursor = initialCursor;
+      let pagesWalked = 0;
+      try {
+        while (cursor && pagesWalked < PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES) {
+          pagesWalked += 1;
+          const next = await getProjectWork(
+            targetProjectId,
+            { taskBeforeId: cursor },
+            controller.signal,
+          );
+          if (
+            controller.signal.aborted ||
+            !mountedRef.current ||
+            gen !== deepLinkTaskReqGenRef.current ||
+            projectReqGenRef.current !== startProjectReqGen ||
+            currentUserIdRef.current !== submitUserId ||
+            currentProjectIdRef.current !== targetProjectId
+          ) {
+            return;
+          }
+          setProjectDetail((prev) => {
+            if (!prev || prev.project.id !== targetProjectId) return prev;
+            return {
+              ...prev,
+              project: next.project,
+              tasks: mergeById(prev.tasks, next.tasks),
+              nextTaskBeforeId: next.nextTaskBeforeId,
+            };
+          });
+          if (
+            next.tasks.some((item) => item.id === targetTaskId) ||
+            !next.nextTaskBeforeId ||
+            next.nextTaskBeforeId === cursor
+          ) {
+            break;
+          }
+          cursor = next.nextTaskBeforeId;
+        }
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          gen !== deepLinkTaskReqGenRef.current ||
+          projectReqGenRef.current !== startProjectReqGen ||
+          currentUserIdRef.current !== submitUserId ||
+          currentProjectIdRef.current !== targetProjectId
+        ) {
+          return;
+        }
+        setProjectError(describeProjectWorkError(err, wtRef.current));
+      } finally {
+        if (
+          !controller.signal.aborted &&
+          mountedRef.current &&
+          gen === deepLinkTaskReqGenRef.current &&
+          projectReqGenRef.current === startProjectReqGen &&
+          currentUserIdRef.current === submitUserId &&
+          currentProjectIdRef.current === targetProjectId
+        ) {
+          completedTaskDeepLinkKeyRef.current = taskDeepLinkResolveKey;
+          setCompletedTaskDeepLinkKey(taskDeepLinkResolveKey);
+          setResolvingDeepLinkTask(false);
+        }
+      }
+    })();
+
+    return () => {
+      deepLinkTaskReqGenRef.current += 1;
+      controller.abort();
+      if (mountedRef.current) {
+        setResolvingDeepLinkTask(false);
+      }
+    };
+  }, [loadingProject, projectError, routeProjectId, routeTaskId, taskDeepLinkResolveKey, user.id]);
+
+  const deepLinkTaskResolutionState: DeepLinkTaskResolutionState = useMemo(() => {
+    if (!routeTaskId) return 'none';
+    if (focusedTaskLoaded) return 'found';
+    if (!projectMatchesRoute || loadingProject || isResolvingDeepLinkTask) {
+      return projectError ? 'error' : 'loading';
+    }
+    if (projectError) return 'error';
+    if (nextTaskBeforeId) return 'not_loaded';
+    return 'not_found';
+  }, [
+    focusedTaskLoaded,
+    isResolvingDeepLinkTask,
+    loadingProject,
+    nextTaskBeforeId,
+    projectError,
+    projectMatchesRoute,
+    routeTaskId,
+  ]);
+
   const showDeepLinkBanner = Boolean(
     projectMatchesRoute &&
       !loadingProject &&
+      !isResolvingDeepLinkTask &&
       ((routeTaskId && !focusedTaskLoaded) || (!routeTaskId && routeDeliveryId)),
   );
 
-  // Smoothly scroll the deep-linked task card into view once rendered.
+  // Smoothly scroll the deep-linked task card into view once rendered
+  // (yield scroll focus to ProjectSchedulesPanel when a schedule/occurrence deep link is active).
   useEffect(() => {
-    if (!routeProjectId || !routeTaskId) {
+    if (!routeProjectId || !routeTaskId || isScheduleDeepLink) {
       lastScrolledDeepLinkRef.current = '';
       return;
     }
@@ -757,7 +985,7 @@ export function ProjectWorkWorkspace({
     if (typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [focusedTaskVisible, routeDeliveryId, routeProjectId, routeTaskId]);
+  }, [focusedTaskVisible, isScheduleDeepLink, routeDeliveryId, routeProjectId, routeTaskId]);
 
   const inspectorOpen = Boolean(routeProjectId && routeRequirementId && !projectNotFound);
   const taskInspectorOpen = Boolean(
@@ -765,6 +993,7 @@ export function ProjectWorkWorkspace({
       routeTaskId &&
       !routeRequirementId &&
       !projectNotFound &&
+      !(isScheduleDeepLink && !routeDeliveryId && !routeTaskInPath) &&
       (routeTaskInPath || focusedTaskLoaded),
   );
   const anyInspectorOpen = inspectorOpen || taskInspectorOpen;
@@ -1084,7 +1313,7 @@ export function ProjectWorkWorkspace({
               )}
 
               {/* Case 4: Loading active project */}
-              {routeProjectId && !projectNotFound && loadingProject && !activeProject && (
+              {routeProjectId && !projectNotFound && !projectError && (loadingProject || !activeProject) && (
                 <div className="work-section-card p-8 flex items-center justify-center gap-2 text-sm text-muted-foreground">
                   <RefreshCw className="h-4 w-4 animate-spin" />
                   <span>{wt.loading}</span>
@@ -1227,14 +1456,14 @@ export function ProjectWorkWorkspace({
                         <div className="space-y-1.5 min-w-0 flex-1">
                           <div className="font-semibold text-foreground">
                             {routeTaskId
-                              ? projectDetail?.nextTaskBeforeId
+                              ? nextTaskBeforeId
                                 ? wt.deepLinkBannerTitle
                                 : wt.deepLinkBannerNotFoundTitle
                               : wt.deepLinkBannerDeliveryOnlyTitle}
                           </div>
                           <p className="leading-relaxed text-muted-foreground">
                             {routeTaskId
-                              ? projectDetail?.nextTaskBeforeId
+                              ? nextTaskBeforeId
                                 ? wt.deepLinkBannerLoadMoreHint
                                 : wt.deepLinkBannerNotFoundHint
                               : wt.deepLinkBannerDeliveryOnlyHint}
@@ -1267,7 +1496,7 @@ export function ProjectWorkWorkspace({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {routeTaskId && Boolean(projectDetail?.nextTaskBeforeId) && (
+                        {routeTaskId && Boolean(nextTaskBeforeId) && (
                           <Button
                             type="button"
                             variant="secondary"
@@ -1394,7 +1623,7 @@ export function ProjectWorkWorkspace({
                       )}
                     </div>
 
-                    {Boolean(projectDetail?.nextRequirementBeforeId) && (
+                    {Boolean(nextRequirementBeforeId) && (
                       <div className="px-4 py-3 border-t border-border bg-muted/20">
                         <Button
                           type="button"
@@ -1564,6 +1793,25 @@ export function ProjectWorkWorkspace({
                                         </span>
                                       </span>
                                     )}
+                                    {routeScheduleId && (
+                                      <span
+                                        className="work-badge work-badge-delivery"
+                                        data-testid="work-focused-schedule-pill"
+                                        title={
+                                          routeOccurrenceId
+                                            ? `${routeScheduleId} · ${routeOccurrenceId}`
+                                            : routeScheduleId
+                                        }
+                                      >
+                                        <CalendarClock className="h-3 w-3 shrink-0" />
+                                        <span className="truncate max-w-[280px]">
+                                          {wt.deepLinkScheduleLabel}: {routeScheduleId}
+                                          {routeOccurrenceId
+                                            ? ` · ${wt.deepLinkOccurrenceLabel}: ${routeOccurrenceId}`
+                                            : ''}
+                                        </span>
+                                      </span>
+                                    )}
                                   </div>
                                   <Button
                                     type="button"
@@ -1692,7 +1940,7 @@ export function ProjectWorkWorkspace({
                       )}
                     </div>
 
-                    {Boolean(projectDetail?.nextTaskBeforeId) && (
+                    {Boolean(nextTaskBeforeId) && (
                       <div className="px-4 py-3 border-t border-border bg-muted/20">
                         <Button
                           type="button"
@@ -1721,7 +1969,14 @@ export function ProjectWorkWorkspace({
                     requirementsById={requirementsById}
                     selectedRequirementId={routeRequirementId}
                     selectedTaskId={routeTaskId}
-                    hasMoreTasks={Boolean(projectDetail?.nextTaskBeforeId)}
+                    deepLinkScheduleId={routeScheduleId}
+                    deepLinkOccurrenceId={routeOccurrenceId}
+                    taskResolutionState={deepLinkTaskResolutionState}
+                    onRetryTaskResolution={() => {
+                      if (routeProjectId) void loadProjectDetail(routeProjectId);
+                    }}
+                    onDismissDeepLink={handleDismissTaskDeepLink}
+                    hasMoreTasks={Boolean(nextTaskBeforeId)}
                     loadingMoreTasks={loadingMoreTasks}
                     refreshKey={scheduleRefreshKey}
                     createForTaskRequest={scheduleDraftRequest}
@@ -1790,7 +2045,7 @@ export function ProjectWorkWorkspace({
               loadingOlder={loadingOlderVersions}
               error={reqHistoryError}
               allProjectTasks={tasks}
-              hasMoreProjectTasks={Boolean(projectDetail?.nextTaskBeforeId)}
+              hasMoreProjectTasks={Boolean(nextTaskBeforeId)}
               loadingMoreTasks={loadingMoreTasks}
               onLoadMoreTasks={() => {
                 void handleLoadMoreTasks();

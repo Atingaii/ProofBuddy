@@ -14,30 +14,275 @@ const inbox = await loadTS('./src/app/lib/actionInbox.ts');
 const i18n = await loadTS('./src/app/lib/actionInboxI18n.ts');
 
 // 1. Defensive normalization of null / missing / malformed payloads
+assert.equal(inbox.INBOX_SCHEDULE_ISSUE_LIMIT, 50);
 assert.deepEqual(inbox.normalizeActionInboxSnapshot(null), {
   interactions: [],
   deliveries: [],
+  scheduleIssues: [],
   unavailableRunIds: [],
   hasMoreRuns: false,
   hasMoreDeliveries: false,
+  hasMoreScheduleIssues: false,
+  scheduleIssuesUnavailable: false,
 });
 assert.deepEqual(inbox.normalizeActionInboxSnapshot(undefined), inbox.emptyActionInboxSnapshot());
 assert.deepEqual(
   inbox.normalizeActionInboxSnapshot({
     interactions: null,
     deliveries: 'not-an-array',
+    scheduleIssues: 'not-an-array',
     unavailableRunIds: ['  ', 'run-off-1', 'run-off-1', 42, 'run-off-2'],
     hasMoreRuns: 'yes',
     hasMoreDeliveries: 1,
+    hasMoreScheduleIssues: 'true',
+    scheduleIssuesUnavailable: 1,
   }),
   {
     interactions: [],
     deliveries: [],
+    scheduleIssues: [],
     unavailableRunIds: ['run-off-1', 'run-off-2'],
     hasMoreRuns: false,
     hasMoreDeliveries: false,
+    hasMoreScheduleIssues: false,
+    scheduleIssuesUnavailable: false,
   },
 );
+
+// 1b. Old Hub compatibility: omitting all 3 additive schedule-issue fields defaults cleanly
+assert.deepEqual(
+  inbox.normalizeActionInboxSnapshot({
+    interactions: [],
+    deliveries: [
+      {
+        projectId: 'proj-old',
+        taskId: 'task-old',
+        deliveryId: 'del-old',
+        runId: 'run-old',
+        title: 'Old Hub Delivery',
+        requirementVersion: 1,
+        gitHead: 'deadbeef1234',
+      },
+    ],
+    unavailableRunIds: [],
+    hasMoreRuns: false,
+    hasMoreDeliveries: false,
+  }),
+  {
+    interactions: [],
+    deliveries: [
+      {
+        projectId: 'proj-old',
+        taskId: 'task-old',
+        deliveryId: 'del-old',
+        runId: 'run-old',
+        title: 'Old Hub Delivery',
+        requirementVersion: 1,
+        gitHead: 'deadbeef1234',
+      },
+    ],
+    scheduleIssues: [],
+    unavailableRunIds: [],
+    hasMoreRuns: false,
+    hasMoreDeliveries: false,
+    hasMoreScheduleIssues: false,
+    scheduleIssuesUnavailable: false,
+  },
+);
+
+// 1c. Schedule issue defensive normalization: drop malformed rows & normalize nextAttemptAt
+const scheduleNorm = inbox.normalizeActionInboxSnapshot({
+  scheduleIssues: [
+    null,
+    undefined,
+    'bad-string',
+    42,
+    ['not', 'an', 'object'],
+    { projectId: '', taskId: 't1', scheduleId: 's1', occurrenceId: 'o1', state: 'blocked' },
+    { projectId: 'p1', taskId: '  ', scheduleId: 's1', occurrenceId: 'o1', state: 'blocked' },
+    { projectId: 'p1', taskId: 't1', scheduleId: '', occurrenceId: 'o1', state: 'deferred' },
+    { projectId: 'p1', taskId: 't1', scheduleId: 's1', occurrenceId: '', state: 'deferred' },
+    { projectId: 'p1', taskId: 't1', scheduleId: 's1', occurrenceId: 'o-pending', state: 'pending' },
+    { projectId: 'p1', taskId: 't1', scheduleId: 's1', occurrenceId: 'o-accepted', state: 'accepted' },
+    { projectId: 'p1', taskId: 't1', scheduleId: 's1', occurrenceId: 'o-canceled', state: 'canceled' },
+    { projectId: 'p1', taskId: 't1', scheduleId: 's1', occurrenceId: 'o-empty-state', state: '' },
+    {
+      projectId: '  prj_a  ',
+      projectName: '  Alpha Repo  ',
+      taskId: '  ptk_1  ',
+      taskTitle: '  Nightly Proofs  ',
+      scheduleId: '  psc_1  ',
+      occurrenceId: '  pso_1  ',
+      requirementVersion: 4.9,
+      state: 'blocked',
+      reason: '  PROJECT_TASK_REVISION_CHANGED  ',
+      nextAttemptAt: 0,
+    },
+    {
+      projectId: 'prj_a',
+      projectName: '',
+      taskId: 'ptk_2',
+      taskTitle: '',
+      scheduleId: 'psc_2',
+      occurrenceId: 'pso_neg',
+      requirementVersion: -3,
+      state: 'blocked',
+      reason: 'PROJECT_ARCHIVED',
+      nextAttemptAt: -50,
+    },
+    {
+      projectId: 'prj_a',
+      projectName: 'Alpha Repo',
+      taskId: 'ptk_2',
+      taskTitle: 'Offline sync',
+      scheduleId: 'psc_2',
+      occurrenceId: 'pso_nan',
+      requirementVersion: Number.NaN,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: Number.NaN,
+    },
+    {
+      projectId: 'prj_a',
+      projectName: 'Alpha Repo',
+      taskId: 'ptk_2',
+      taskTitle: 'Offline sync inf',
+      scheduleId: 'psc_2',
+      occurrenceId: 'pso_inf',
+      requirementVersion: 2,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: Number.POSITIVE_INFINITY,
+    },
+    {
+      projectId: 'prj_a',
+      projectName: 'Alpha Repo',
+      taskId: 'ptk_2',
+      taskTitle: 'Offline sync str',
+      scheduleId: 'psc_2',
+      occurrenceId: 'pso_str',
+      requirementVersion: 2,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: '1764500123',
+    },
+    {
+      projectId: 'prj_a',
+      projectName: 'Alpha Repo',
+      taskId: 'ptk_2',
+      taskTitle: 'Offline sync frac < 1',
+      scheduleId: 'psc_2',
+      occurrenceId: 'pso_sub1',
+      requirementVersion: 1,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: 0.9,
+    },
+    {
+      projectId: 'prj_b',
+      projectName: 'Beta Repo',
+      taskId: 'ptk_3',
+      taskTitle: 'Retryable run',
+      scheduleId: 'psc_3',
+      occurrenceId: 'pso_valid_ts',
+      requirementVersion: 7,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: 1764501234.89,
+    },
+  ],
+  hasMoreScheduleIssues: true,
+  scheduleIssuesUnavailable: true,
+});
+assert.equal(scheduleNorm.hasMoreScheduleIssues, true);
+assert.equal(scheduleNorm.scheduleIssuesUnavailable, true);
+assert.deepEqual(scheduleNorm.scheduleIssues, [
+  {
+    projectId: 'prj_a',
+    projectName: 'Alpha Repo',
+    taskId: 'ptk_1',
+    taskTitle: 'Nightly Proofs',
+    scheduleId: 'psc_1',
+    occurrenceId: 'pso_1',
+    requirementVersion: 4,
+    state: 'blocked',
+    reason: 'PROJECT_TASK_REVISION_CHANGED',
+  },
+  {
+    projectId: 'prj_a',
+    projectName: '',
+    taskId: 'ptk_2',
+    taskTitle: '',
+    scheduleId: 'psc_2',
+    occurrenceId: 'pso_neg',
+    requirementVersion: 0,
+    state: 'blocked',
+    reason: 'PROJECT_ARCHIVED',
+  },
+  {
+    projectId: 'prj_a',
+    projectName: 'Alpha Repo',
+    taskId: 'ptk_2',
+    taskTitle: 'Offline sync',
+    scheduleId: 'psc_2',
+    occurrenceId: 'pso_nan',
+    requirementVersion: 0,
+    state: 'deferred',
+    reason: 'AGENT_OFFLINE',
+  },
+  {
+    projectId: 'prj_a',
+    projectName: 'Alpha Repo',
+    taskId: 'ptk_2',
+    taskTitle: 'Offline sync inf',
+    scheduleId: 'psc_2',
+    occurrenceId: 'pso_inf',
+    requirementVersion: 2,
+    state: 'deferred',
+    reason: 'AGENT_OFFLINE',
+  },
+  {
+    projectId: 'prj_a',
+    projectName: 'Alpha Repo',
+    taskId: 'ptk_2',
+    taskTitle: 'Offline sync str',
+    scheduleId: 'psc_2',
+    occurrenceId: 'pso_str',
+    requirementVersion: 2,
+    state: 'deferred',
+    reason: 'AGENT_OFFLINE',
+  },
+  {
+    projectId: 'prj_a',
+    projectName: 'Alpha Repo',
+    taskId: 'ptk_2',
+    taskTitle: 'Offline sync frac < 1',
+    scheduleId: 'psc_2',
+    occurrenceId: 'pso_sub1',
+    requirementVersion: 1,
+    state: 'deferred',
+    reason: 'AGENT_OFFLINE',
+  },
+  {
+    projectId: 'prj_b',
+    projectName: 'Beta Repo',
+    taskId: 'ptk_3',
+    taskTitle: 'Retryable run',
+    scheduleId: 'psc_3',
+    occurrenceId: 'pso_valid_ts',
+    requirementVersion: 7,
+    state: 'deferred',
+    reason: 'AGENT_OFFLINE',
+    nextAttemptAt: 1764501234,
+  },
+]);
+assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[0], false, 'nextAttemptAt=0 must be omitted');
+assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[1], false, 'negative nextAttemptAt must be omitted');
+assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[2], false, 'NaN nextAttemptAt must be omitted');
+assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[3], false, 'Infinity nextAttemptAt must be omitted');
+assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[4], false, 'string nextAttemptAt must be omitted');
+assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[5], false, 'fractional < 1 nextAttemptAt must be omitted');
+assert.equal(scheduleNorm.scheduleIssues[6].nextAttemptAt, 1764501234, 'positive nextAttemptAt must be integer-truncated');
 
 const normalized = inbox.normalizeActionInboxSnapshot({
   interactions: [
@@ -113,7 +358,7 @@ assert.deepEqual(normalized.unavailableRunIds, ['run-offline', 'run-timeout']);
 assert.equal(normalized.hasMoreRuns, true);
 assert.equal(normalized.hasMoreDeliveries, true);
 
-// 2. Priority sorting: approvals (1) > blocking questions (2) > non-blocking questions (3) > deliveries (4)
+// 2. Priority sorting: approvals (1) > blocking questions (2) > non-blocking questions (3) > deliveries (4) > blocked schedule issues (5) > deferred schedule issues (6)
 const orderingSnapshot = inbox.normalizeActionInboxSnapshot({
   interactions: [
     {
@@ -144,14 +389,75 @@ const orderingSnapshot = inbox.normalizeActionInboxSnapshot({
     { projectId: 'p1', taskId: 't1', deliveryId: 'd1', runId: 'r1', title: 'Delivery 1', requirementVersion: 2, gitHead: '1234567890abcdef' },
     { projectId: 'p1', taskId: 't2', deliveryId: 'd2', runId: '', title: 'Delivery 2', requirementVersion: 1, gitHead: 'fedcba0987654321' },
   ],
+  // Scrambled order: deferred first, then blocked, then deferred, then blocked
+  scheduleIssues: [
+    {
+      projectId: 'p1',
+      projectName: 'Alpha',
+      taskId: 't3',
+      taskTitle: 'Deferred 1',
+      scheduleId: 's3',
+      occurrenceId: 'occ-def-1',
+      requirementVersion: 2,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: 1764500500,
+    },
+    {
+      projectId: 'p1',
+      projectName: 'Alpha',
+      taskId: 't4',
+      taskTitle: 'Blocked 1',
+      scheduleId: 's4',
+      occurrenceId: 'occ-blk-1',
+      requirementVersion: 1,
+      state: 'blocked',
+      reason: 'PROJECT_TASK_REVISION_CHANGED',
+    },
+    {
+      projectId: 'p2',
+      projectName: 'Beta',
+      taskId: 't5',
+      taskTitle: 'Deferred 2',
+      scheduleId: 's5',
+      occurrenceId: 'occ-def-2',
+      requirementVersion: 0,
+      state: 'deferred',
+      reason: 'AGENT_OFFLINE',
+      nextAttemptAt: 1764500900,
+    },
+    {
+      projectId: 'p2',
+      projectName: 'Beta',
+      taskId: 't6',
+      taskTitle: 'Blocked 2',
+      scheduleId: 's6',
+      occurrenceId: 'occ-blk-2',
+      requirementVersion: 3,
+      state: 'blocked',
+      reason: 'PROJECT_ARCHIVED',
+    },
+  ],
   unavailableRunIds: ['run-u1'],
   hasMoreRuns: true,
   hasMoreDeliveries: false,
+  hasMoreScheduleIssues: true,
+  scheduleIssuesUnavailable: false,
 });
 
 const items = inbox.buildActionInboxItems(orderingSnapshot);
 assert.deepEqual(
-  items.map((item) => [item.kind, item.priority, item.kind === 'approval' ? item.approval.requestId : item.kind === 'question' ? item.question.requestId : item.delivery.deliveryId]),
+  items.map((item) => [
+    item.kind,
+    item.priority,
+    item.kind === 'approval'
+      ? item.approval.requestId
+      : item.kind === 'question'
+        ? item.question.requestId
+        : item.kind === 'delivery'
+          ? item.delivery.deliveryId
+          : item.issue.occurrenceId,
+  ]),
   [
     ['approval', 1, 'app-a'],
     ['approval', 1, 'app-b'],
@@ -161,24 +467,39 @@ assert.deepEqual(
     ['question', 3, 'q-nb-2'],
     ['delivery', 4, 'd1'],
     ['delivery', 4, 'd2'],
+    ['schedule_issue', 5, 'occ-blk-1'],
+    ['schedule_issue', 5, 'occ-blk-2'],
+    ['schedule_issue', 6, 'occ-def-1'],
+    ['schedule_issue', 6, 'occ-def-2'],
   ],
 );
+assert.equal(items[8].id, 'schedule-issue:p1:t4:s4:occ-blk-1');
+assert.equal(items[8].targetPath, '/work/projects/p1?task=t4&schedule=s4&occurrence=occ-blk-1');
+assert.equal(items[10].id, 'schedule-issue:p1:t3:s3:occ-def-1');
+assert.equal(items[10].targetPath, '/work/projects/p1?task=t3&schedule=s3&occurrence=occ-def-1');
 
 // 3. Summary counts and filtering
 const counts = inbox.summarizeActionInbox(orderingSnapshot, items);
 assert.deepEqual(counts, {
-  all: 8,
+  all: 12,
   approvals: 2,
   questions: 4,
   blockingQuestions: 2,
   nonBlockingQuestions: 2,
   deliveries: 2,
+  scheduleIssues: 4,
+  blockedScheduleIssues: 2,
+  deferredScheduleIssues: 2,
   unavailableRuns: 1,
 });
-assert.equal(inbox.filterActionInboxItems(items, 'all').length, 8);
+assert.equal(inbox.filterActionInboxItems(items, 'all').length, 12);
 assert.equal(inbox.filterActionInboxItems(items, 'approvals').length, 2);
 assert.equal(inbox.filterActionInboxItems(items, 'questions').length, 4);
 assert.equal(inbox.filterActionInboxItems(items, 'deliveries').length, 2);
+assert.deepEqual(
+  inbox.filterActionInboxItems(items, 'schedule_issues').map((item) => item.issue.occurrenceId),
+  ['occ-blk-1', 'occ-blk-2', 'occ-def-1', 'occ-def-2'],
+);
 
 // 3b. Partial coverage overlap: same runId legitimately in BOTH interactions (known approvals OR known questions) AND unavailableRunIds
 const partialOverlapSnapshot = inbox.normalizeActionInboxSnapshot({
@@ -246,6 +567,9 @@ assert.deepEqual(inbox.summarizeActionInbox(partialOverlapSnapshot, partialOverl
   blockingQuestions: 1,
   nonBlockingQuestions: 0,
   deliveries: 0,
+  scheduleIssues: 0,
+  blockedScheduleIssues: 0,
+  deferredScheduleIssues: 0,
   unavailableRuns: 3,
 });
 
@@ -265,6 +589,51 @@ assert.equal(
 assert.equal(
   inbox.buildInboxDeliveryWorkPath({ projectId: '', taskId: 't1', deliveryId: 'd1' }),
   '/work',
+);
+assert.equal(
+  inbox.buildInboxScheduleIssueWorkPath({
+    projectId: 'p1',
+    taskId: 't1',
+    scheduleId: 's1',
+    occurrenceId: 'o1',
+  }),
+  '/work/projects/p1?task=t1&schedule=s1&occurrence=o1',
+);
+assert.equal(
+  inbox.buildInboxScheduleIssueWorkPath({
+    projectId: 'proj/1 #a',
+    taskId: 'task 2&b=3',
+    scheduleId: 'sched/4#5',
+    occurrenceId: 'occ 6&7=8',
+  }),
+  '/work/projects/proj%2F1%20%23a?task=task%202%26b%3D3&schedule=sched%2F4%235&occurrence=occ%206%267%3D8',
+);
+assert.equal(
+  inbox.buildInboxScheduleIssueWorkPath({
+    projectId: '   ',
+    taskId: 't1',
+    scheduleId: 's1',
+    occurrenceId: 'o1',
+  }),
+  '/work',
+);
+assert.equal(
+  inbox.buildInboxScheduleIssueWorkPath({
+    projectId: 'p1',
+    taskId: '  ',
+    scheduleId: 's1',
+    occurrenceId: '',
+  }),
+  '/work/projects/p1?schedule=s1',
+);
+assert.equal(
+  inbox.buildInboxScheduleIssueWorkPath({
+    projectId: 'p1',
+    taskId: '',
+    scheduleId: '',
+    occurrenceId: '',
+  }),
+  '/work/projects/p1',
 );
 assert.equal(items[6].runPath, '/orchestrate/runs/r1');
 assert.equal(items[7].runPath, null, 'delivery without runId omits View run path');
@@ -381,6 +750,7 @@ for (const key of enKeys) {
   );
   for (const val of [enVal, zhVal]) {
     assert.doesNotMatch(val, /ProofBridge|Codex Bridge|Codex-Bridge/i, `retired brand leaked in ${key}`);
+    assert.doesNotMatch(val, /\bagent\b/i, `machine terminology must never say "Agent" in ${key}`);
   }
 }
 
@@ -388,6 +758,12 @@ assert.equal(i18n.actionInboxNavLabel('en'), 'Action Inbox');
 assert.equal(i18n.actionInboxNavLabel('zh'), '待办收件箱');
 assert.equal(i18n.actionInboxText.en.navWork, 'Work');
 assert.equal(i18n.actionInboxText.zh.navWork, '工作');
+assert.equal(i18n.actionInboxText.en.filterScheduleIssues, 'Schedule issues');
+assert.equal(i18n.actionInboxText.zh.filterScheduleIssues, '计划异常');
 assert.equal(i18n.formatActionInboxText('Checked {limit} runs', { limit: 24 }), 'Checked 24 runs');
+assert.equal(
+  i18n.formatActionInboxText(i18n.actionInboxText.en.moreScheduleIssuesTitle, { limit: inbox.INBOX_SCHEDULE_ISSUE_LIMIT }),
+  'Showing the first 50 schedule issues',
+);
 
-console.log('Action Inbox unit checks passed: normalization, priority sorting, URL builders, legacy 404 classification, read-only GET transport, summaries, and en/zh i18n parity.');
+console.log('Action Inbox unit checks passed: normalization (including scheduleIssues & Old Hub compat), priority sorting (1-6), URL builders, legacy 404 classification, read-only GET transport, summaries, and en/zh i18n parity.');

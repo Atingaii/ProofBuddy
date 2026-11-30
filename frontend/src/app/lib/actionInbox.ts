@@ -1,6 +1,7 @@
 import type { Agent, UserInputOption, UserInputQuestion, UserInputRequest } from './types';
 
 export const INBOX_RUN_LIMIT = 24;
+export const INBOX_SCHEDULE_ISSUE_LIMIT = 50;
 
 export type InboxApprovalRequest = {
   instanceId?: string;
@@ -36,17 +37,40 @@ export type InboxDelivery = {
   gitHead: string;
 };
 
+export type InboxScheduleIssueState = 'blocked' | 'deferred';
+
+export type InboxScheduleIssue = {
+  projectId: string;
+  projectName: string;
+  taskId: string;
+  taskTitle: string;
+  scheduleId: string;
+  occurrenceId: string;
+  requirementVersion: number;
+  state: InboxScheduleIssueState;
+  reason: string;
+  nextAttemptAt?: number;
+};
+
 export type ActionInboxSnapshot = {
   interactions: InboxRunInteraction[];
   deliveries: InboxDelivery[];
+  scheduleIssues: InboxScheduleIssue[];
   unavailableRunIds: string[];
   hasMoreRuns: boolean;
   hasMoreDeliveries: boolean;
+  hasMoreScheduleIssues: boolean;
+  scheduleIssuesUnavailable: boolean;
 };
 
-export type ActionInboxItemKind = 'approval' | 'question' | 'delivery';
-export type ActionInboxFilter = 'all' | 'approvals' | 'questions' | 'deliveries';
-export type ActionInboxPriority = 1 | 2 | 3 | 4;
+export type ActionInboxItemKind = 'approval' | 'question' | 'delivery' | 'schedule_issue';
+export type ActionInboxFilter =
+  | 'all'
+  | 'approvals'
+  | 'questions'
+  | 'deliveries'
+  | 'schedule_issues';
+export type ActionInboxPriority = 1 | 2 | 3 | 4 | 5 | 6;
 
 export type ActionInboxApprovalItem = {
   id: string;
@@ -80,10 +104,19 @@ export type ActionInboxDeliveryItem = {
   runPath: string | null;
 };
 
+export type ActionInboxScheduleIssueItem = {
+  id: string;
+  kind: 'schedule_issue';
+  priority: 5 | 6;
+  issue: InboxScheduleIssue;
+  targetPath: string;
+};
+
 export type ActionInboxItem =
   | ActionInboxApprovalItem
   | ActionInboxQuestionItem
-  | ActionInboxDeliveryItem;
+  | ActionInboxDeliveryItem
+  | ActionInboxScheduleIssueItem;
 
 export type ActionInboxCounts = {
   all: number;
@@ -92,6 +125,9 @@ export type ActionInboxCounts = {
   blockingQuestions: number;
   nonBlockingQuestions: number;
   deliveries: number;
+  scheduleIssues: number;
+  blockedScheduleIssues: number;
+  deferredScheduleIssues: number;
   unavailableRuns: number;
 };
 
@@ -117,9 +153,12 @@ export function emptyActionInboxSnapshot(): ActionInboxSnapshot {
   return {
     interactions: [],
     deliveries: [],
+    scheduleIssues: [],
     unavailableRunIds: [],
     hasMoreRuns: false,
     hasMoreDeliveries: false,
+    hasMoreScheduleIssues: false,
+    scheduleIssuesUnavailable: false,
   };
 }
 
@@ -296,6 +335,36 @@ function normalizeInboxDelivery(raw: unknown): InboxDelivery | null {
   };
 }
 
+function normalizeInboxScheduleIssue(raw: unknown): InboxScheduleIssue | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const projectId = asTrimmedString(record.projectId);
+  const taskId = asTrimmedString(record.taskId);
+  const scheduleId = asTrimmedString(record.scheduleId);
+  const occurrenceId = asTrimmedString(record.occurrenceId);
+  if (!projectId || !taskId || !scheduleId || !occurrenceId) return null;
+  const state: InboxScheduleIssueState | null =
+    record.state === 'blocked' || record.state === 'deferred' ? record.state : null;
+  if (!state) return null;
+  const truncatedNextAttemptAt =
+    typeof record.nextAttemptAt === 'number' && Number.isFinite(record.nextAttemptAt)
+      ? Math.trunc(record.nextAttemptAt)
+      : 0;
+  const nextAttemptAt = truncatedNextAttemptAt > 0 ? truncatedNextAttemptAt : undefined;
+  return {
+    projectId,
+    projectName: asTrimmedString(record.projectName),
+    taskId,
+    taskTitle: asTrimmedString(record.taskTitle),
+    scheduleId,
+    occurrenceId,
+    requirementVersion: asNonNegativeInt(record.requirementVersion),
+    state,
+    reason: asTrimmedString(record.reason),
+    ...(nextAttemptAt !== undefined ? { nextAttemptAt } : {}),
+  };
+}
+
 export function normalizeActionInboxSnapshot(raw: unknown): ActionInboxSnapshot {
   const record = asRecord(raw);
   if (!record) return emptyActionInboxSnapshot();
@@ -312,6 +381,12 @@ export function normalizeActionInboxSnapshot(raw: unknown): ActionInboxSnapshot 
       .filter((item): item is InboxDelivery => item !== null)
     : [];
 
+  const scheduleIssues = Array.isArray(record.scheduleIssues)
+    ? record.scheduleIssues
+      .map(normalizeInboxScheduleIssue)
+      .filter((item): item is InboxScheduleIssue => item !== null)
+    : [];
+
   const unavailableRunIds: string[] = [];
   if (Array.isArray(record.unavailableRunIds)) {
     const seen = new Set<string>();
@@ -326,9 +401,12 @@ export function normalizeActionInboxSnapshot(raw: unknown): ActionInboxSnapshot 
   return {
     interactions,
     deliveries,
+    scheduleIssues,
     unavailableRunIds,
     hasMoreRuns: record.hasMoreRuns === true,
     hasMoreDeliveries: record.hasMoreDeliveries === true,
+    hasMoreScheduleIssues: record.hasMoreScheduleIssues === true,
+    scheduleIssuesUnavailable: record.scheduleIssuesUnavailable === true,
   };
 }
 
@@ -360,6 +438,22 @@ export function buildInboxDeliveryWorkPath(
   const cleanDeliveryId = delivery.deliveryId.trim();
   if (cleanTaskId) queryParts.push(`task=${encodeURIComponent(cleanTaskId)}`);
   if (cleanDeliveryId) queryParts.push(`delivery=${encodeURIComponent(cleanDeliveryId)}`);
+  return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base;
+}
+
+export function buildInboxScheduleIssueWorkPath(
+  issue: Pick<InboxScheduleIssue, 'projectId' | 'taskId' | 'scheduleId' | 'occurrenceId'>,
+): string {
+  const cleanProjectId = issue.projectId.trim();
+  if (!cleanProjectId) return '/work';
+  const base = `/work/projects/${encodeURIComponent(cleanProjectId)}`;
+  const queryParts: string[] = [];
+  const cleanTaskId = issue.taskId.trim();
+  const cleanScheduleId = issue.scheduleId.trim();
+  const cleanOccurrenceId = issue.occurrenceId.trim();
+  if (cleanTaskId) queryParts.push(`task=${encodeURIComponent(cleanTaskId)}`);
+  if (cleanScheduleId) queryParts.push(`schedule=${encodeURIComponent(cleanScheduleId)}`);
+  if (cleanOccurrenceId) queryParts.push(`occurrence=${encodeURIComponent(cleanOccurrenceId)}`);
   return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base;
 }
 
@@ -418,6 +512,19 @@ export function buildActionInboxItems(snapshot: ActionInboxSnapshot): ActionInbo
     });
   }
 
+  for (const issue of snapshot.scheduleIssues) {
+    collected.push({
+      order: order++,
+      item: {
+        id: `schedule-issue:${issue.projectId}:${issue.taskId}:${issue.scheduleId}:${issue.occurrenceId}`,
+        kind: 'schedule_issue',
+        priority: issue.state === 'blocked' ? 5 : 6,
+        issue,
+        targetPath: buildInboxScheduleIssueWorkPath(issue),
+      },
+    });
+  }
+
   collected.sort((a, b) => a.item.priority - b.item.priority || a.order - b.order);
   return collected.map((entry) => entry.item);
 }
@@ -431,17 +538,23 @@ export function summarizeActionInbox(
   let blockingQuestions = 0;
   let nonBlockingQuestions = 0;
   let deliveries = 0;
+  let blockedScheduleIssues = 0;
+  let deferredScheduleIssues = 0;
   for (const item of list) {
     if (item.kind === 'approval') {
       approvals += 1;
     } else if (item.kind === 'question') {
       if (item.blocking) blockingQuestions += 1;
       else nonBlockingQuestions += 1;
-    } else {
+    } else if (item.kind === 'delivery') {
       deliveries += 1;
+    } else {
+      if (item.issue.state === 'blocked') blockedScheduleIssues += 1;
+      else deferredScheduleIssues += 1;
     }
   }
   const questions = blockingQuestions + nonBlockingQuestions;
+  const scheduleIssues = blockedScheduleIssues + deferredScheduleIssues;
   return {
     all: list.length,
     approvals,
@@ -449,6 +562,9 @@ export function summarizeActionInbox(
     blockingQuestions,
     nonBlockingQuestions,
     deliveries,
+    scheduleIssues,
+    blockedScheduleIssues,
+    deferredScheduleIssues,
     unavailableRuns: snapshot.unavailableRunIds.length,
   };
 }
@@ -460,7 +576,8 @@ export function filterActionInboxItems(
   if (filter === 'all') return items;
   if (filter === 'approvals') return items.filter((item) => item.kind === 'approval');
   if (filter === 'questions') return items.filter((item) => item.kind === 'question');
-  return items.filter((item) => item.kind === 'delivery');
+  if (filter === 'deliveries') return items.filter((item) => item.kind === 'delivery');
+  return items.filter((item) => item.kind === 'schedule_issue');
 }
 
 export function shortGitSha(sha: string): string {

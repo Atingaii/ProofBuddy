@@ -203,6 +203,51 @@ const en = {
   cancelOccurrenceNote:
     'Canceling stops a pending or deferred occurrence before dispatch. Already accepted runs remain untouched.',
 
+  // Deep-link resolution badges & status banners
+  deepLinkResolvingTitle: 'Locating linked schedule occurrence...',
+  deepLinkResolvingHint:
+    'Checking read-only project schedule and occurrence pages for the exact linked target.',
+  deepLinkFocusedScheduleBadge: 'Linked schedule',
+  deepLinkFocusedOccurrenceBadge: 'Linked occurrence',
+  deepLinkIncompleteTitle: 'Incomplete schedule link',
+  deepLinkIncompleteHint:
+    'This link specifies an occurrence without a schedule ID. No schedule was expanded automatically.',
+  deepLinkUnsupportedTitle: 'Linked schedule unavailable on this Hub',
+  deepLinkUnsupportedHint:
+    'This Hub does not support project scheduling endpoints, so the linked schedule or occurrence cannot be inspected here.',
+  deepLinkTaskNotFoundTitle: 'Linked task not found in this project',
+  deepLinkTaskNotFoundHint:
+    'The task referenced by this link does not exist in this project. No schedule was expanded automatically.',
+  deepLinkTaskNotLoadedTitle: 'Linked task is beyond loaded pages',
+  deepLinkTaskNotLoadedHint:
+    'The task referenced by this link was not found within the automatically scanned pages. Load more tasks to verify ownership before expanding its schedule.',
+  deepLinkTaskMismatchTitle: 'Linked schedule does not belong to the linked task',
+  deepLinkTaskMismatchHint:
+    'The schedule ID in this link belongs to a different task than the task ID in the URL, so no schedule was highlighted or expanded automatically.',
+  deepLinkScheduleNotFoundTitle: 'Linked schedule not found in this project',
+  deepLinkScheduleNotFoundHint:
+    'All schedules in this project were checked and this schedule ID was not found. No other schedule was expanded.',
+  deepLinkScheduleNotLoadedTitle: 'Linked schedule is beyond loaded pages',
+  deepLinkScheduleNotLoadedHint:
+    'This schedule was not found within the automatically scanned pages. Load more schedules to locate and highlight it.',
+  deepLinkScheduleErrorTitle: 'Could not load linked schedule',
+  deepLinkScheduleErrorHint:
+    'Failed to load project schedules while locating the linked target. Retry to check again.',
+  deepLinkOccurrenceNotFoundTitle: 'Linked occurrence not found for this schedule',
+  deepLinkOccurrenceNotFoundHint:
+    'All occurrences for this schedule were checked and this occurrence ID was not found. No other occurrence was highlighted.',
+  deepLinkOccurrenceNotLoadedTitle: 'Linked occurrence is beyond loaded pages',
+  deepLinkOccurrenceNotLoadedHint:
+    'This occurrence was not found within the automatically scanned pages. Load more occurrences to locate and highlight it.',
+  deepLinkOccurrenceErrorTitle: 'Could not load linked occurrence',
+  deepLinkOccurrenceErrorHint:
+    'Failed to load occurrence history while locating the linked target. Retry to check again.',
+  deepLinkDismiss: 'Dismiss',
+  deepLinkRetry: 'Retry',
+  deepLinkScheduleLabel: 'Schedule',
+  deepLinkOccurrenceLabel: 'Occurrence',
+  deepLinkTaskLabel: 'Task',
+
   // Occurrence states
   occurrenceStates: {
     pending: 'Pending',
@@ -451,6 +496,47 @@ const zh: ProjectSchedulesText = {
   cancelOccurrenceButton: '取消待执行批次',
   cancelingOccurrenceButton: '正在取消...',
   cancelOccurrenceNote: '取消仅作用于尚未派发的待执行或已退避批次，已接受的运行不受影响。',
+
+  // Deep-link resolution badges & status banners
+  deepLinkResolvingTitle: '正在定位关联的定时计划批次...',
+  deepLinkResolvingHint: '正在按只读分页查找与该链接精确匹配的定时计划及执行批次。',
+  deepLinkFocusedScheduleBadge: '定位计划',
+  deepLinkFocusedOccurrenceBadge: '定位批次',
+  deepLinkIncompleteTitle: '定时计划链接信息不完整',
+  deepLinkIncompleteHint: '该链接仅包含批次编号而缺少计划编号，未自动展开任何定时计划。',
+  deepLinkUnsupportedTitle: '当前 Hub 不支持查看关联的定时计划',
+  deepLinkUnsupportedHint:
+    '当前 Hub 未提供项目定时计划接口，无法定位或查看该链接指向的计划与批次。',
+  deepLinkTaskNotFoundTitle: '该项目中未找到链接指向的任务',
+  deepLinkTaskNotFoundHint:
+    '当前项目中不存在该链接指定的任务编号，未自动展开或高亮任何定时计划。',
+  deepLinkTaskNotLoadedTitle: '链接指向的任务位于更早的分页中',
+  deepLinkTaskNotLoadedHint:
+    '自动扫描的已加载任务页中未找到该任务。请继续加载更多任务以确认归属关系，再展开对应定时计划。',
+  deepLinkTaskMismatchTitle: '链接中的定时计划与目标任务不匹配',
+  deepLinkTaskMismatchHint:
+    '该链接指定的定时计划不属于链接中的目标任务，已拒绝自动高亮或展开其他计划。',
+  deepLinkScheduleNotFoundTitle: '该项目中未找到链接指向的定时计划',
+  deepLinkScheduleNotFoundHint:
+    '已检查该项目下的全部定时计划，未找到对应计划编号，且不会自动切换到其他计划。',
+  deepLinkScheduleNotLoadedTitle: '链接指向的定时计划位于更早的分页中',
+  deepLinkScheduleNotLoadedHint:
+    '自动扫描的已加载计划页中未找到该计划。可点击“加载更多计划”继续查找并定位。',
+  deepLinkScheduleErrorTitle: '加载关联定时计划失败',
+  deepLinkScheduleErrorHint: '查找链接指向的定时计划时发生请求错误，请重试以重新检查。',
+  deepLinkOccurrenceNotFoundTitle: '该计划下未找到链接指向的执行批次',
+  deepLinkOccurrenceNotFoundHint:
+    '已检查该计划的全部执行批次，未找到对应批次编号，且不会自动高亮其他批次。',
+  deepLinkOccurrenceNotLoadedTitle: '链接指向的执行批次位于更早的分页中',
+  deepLinkOccurrenceNotLoadedHint:
+    '自动扫描的已加载批次页中未找到该批次。可继续加载更多批次以查找并高亮。',
+  deepLinkOccurrenceErrorTitle: '加载关联执行批次失败',
+  deepLinkOccurrenceErrorHint: '查找链接指向的执行批次时发生请求错误，请重试以重新检查。',
+  deepLinkDismiss: '关闭提示',
+  deepLinkRetry: '重试',
+  deepLinkScheduleLabel: '计划',
+  deepLinkOccurrenceLabel: '批次',
+  deepLinkTaskLabel: '任务',
 
   // Occurrence states
   occurrenceStates: {

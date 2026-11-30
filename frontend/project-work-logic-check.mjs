@@ -644,6 +644,182 @@ for (const [p, r, opts] of [
   });
 }
 
+// 9b. Schedule & occurrence deep-link query param parsing, building, round-trips, and Inbox URL compatibility
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123?task=ptk_789&schedule=psc_111&occurrence=pso_222'),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    taskId: 'ptk_789',
+    scheduleId: 'psc_111',
+    occurrenceId: 'pso_222',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123?taskId=ptk_789&scheduleId=psc_111&occurrenceId=pso_222'),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    taskId: 'ptk_789',
+    scheduleId: 'psc_111',
+    occurrenceId: 'pso_222',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123?schedule=psc_111'),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    scheduleId: 'psc_111',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123?occurrence=pso_222'),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    occurrenceId: 'pso_222',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123?task=ptk_1&schedule=%20%20&occurrence='),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    taskId: 'ptk_1',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123/requirements/req_9?task=ptk_1&delivery=dlv_2&schedule=psc_3&occurrence=pso_4#occ'),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    requirementId: 'req_9',
+    taskId: 'ptk_1',
+    deliveryId: 'dlv_2',
+    scheduleId: 'psc_3',
+    occurrenceId: 'pso_4',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work/projects/prj_123/tasks/ptk_path?schedule=psc_3&occurrence=pso_4'),
+  {
+    kind: 'project',
+    projectId: 'prj_123',
+    taskId: 'ptk_path',
+    scheduleId: 'psc_3',
+    occurrenceId: 'pso_4',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work?project=prj_q&task=ptk_q&schedule=psc_q&occurrence=pso_q'),
+  {
+    kind: 'project',
+    projectId: 'prj_q',
+    taskId: 'ptk_q',
+    scheduleId: 'psc_q',
+    occurrenceId: 'pso_q',
+  },
+);
+assert.deepEqual(
+  parseProjectWorkPath('/work?schedule=psc_111&occurrence=pso_222'),
+  { kind: 'index' },
+);
+
+assert.equal(
+  buildProjectWorkPath('prj_123', undefined, {
+    taskId: 'ptk_789',
+    scheduleId: 'psc_111',
+    occurrenceId: 'pso_222',
+  }),
+  '/work/projects/prj_123?task=ptk_789&schedule=psc_111&occurrence=pso_222',
+);
+assert.equal(
+  buildProjectWorkPath('prj_123', undefined, {
+    taskId: 'ptk_789',
+    deliveryId: 'dlv_456',
+    scheduleId: 'psc_111',
+    occurrenceId: 'pso_222',
+  }),
+  '/work/projects/prj_123?task=ptk_789&delivery=dlv_456&schedule=psc_111&occurrence=pso_222',
+);
+assert.equal(
+  buildProjectWorkPath('prj_123', undefined, {
+    taskId: '  ',
+    scheduleId: '  psc_111  ',
+    occurrenceId: '   ',
+  }),
+  '/work/projects/prj_123?schedule=psc_111',
+);
+assert.equal(
+  buildProjectWorkPath('prj_123', undefined, {
+    scheduleId: '  ',
+    occurrenceId: '',
+  }),
+  '/work/projects/prj_123',
+);
+
+for (const [p, r, opts] of [
+  ['prj_1', undefined, { taskId: 'ptk_1', scheduleId: 'psc_1', occurrenceId: 'pso_1' }],
+  ['prj_1', undefined, { scheduleId: 'psc_only' }],
+  ['prj_1', undefined, { occurrenceId: 'pso_only' }],
+  [
+    'prj/space #1',
+    undefined,
+    {
+      taskId: 'ptk/1 & =2',
+      scheduleId: 'psc/3 #4',
+      occurrenceId: 'pso/5 &6=7',
+    },
+  ],
+  [
+    'prj_1',
+    'req_2',
+    {
+      taskId: 'ptk_1',
+      deliveryId: 'dlv_2',
+      scheduleId: 'psc_3',
+      occurrenceId: 'pso_4',
+    },
+  ],
+]) {
+  const built = buildProjectWorkPath(p, r, opts);
+  const parsed = parseProjectWorkPath(built);
+  assert.deepEqual(parsed, {
+    kind: 'project',
+    projectId: p,
+    ...(r ? { requirementId: r } : {}),
+    ...(opts?.taskId ? { taskId: opts.taskId } : {}),
+    ...(opts?.deliveryId ? { deliveryId: opts.deliveryId } : {}),
+    ...(opts?.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+    ...(opts?.occurrenceId ? { occurrenceId: opts.occurrenceId } : {}),
+  });
+}
+
+// Verify exact compatibility with Action Inbox buildInboxScheduleIssueWorkPath
+{
+  const inboxMod = await import(dataURL(compile('./src/app/lib/actionInbox.ts')));
+  for (const issue of [
+    { projectId: 'prj_main', taskId: 'ptk_1', scheduleId: 'psc_1', occurrenceId: 'pso_1' },
+    { projectId: 'prj/with space#1', taskId: 'ptk/2&a=b', scheduleId: 'psc/3 #c', occurrenceId: 'pso/4&d=e' },
+  ]) {
+    const inboxPath = inboxMod.buildInboxScheduleIssueWorkPath(issue);
+    const workPath = buildProjectWorkPath(issue.projectId, undefined, {
+      taskId: issue.taskId,
+      scheduleId: issue.scheduleId,
+      occurrenceId: issue.occurrenceId,
+    });
+    assert.equal(inboxPath, workPath, 'buildInboxScheduleIssueWorkPath must match buildProjectWorkPath verbatim');
+    assert.deepEqual(parseProjectWorkPath(inboxPath), {
+      kind: 'project',
+      projectId: issue.projectId,
+      taskId: issue.taskId,
+      scheduleId: issue.scheduleId,
+      occurrenceId: issue.occurrenceId,
+    });
+  }
+}
+
 // 10. Mock fetch contract tests for all 9 API functions & ProjectWorkApiError extraction
 const originalFetch = globalThis.fetch;
 try {

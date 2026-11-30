@@ -93,11 +93,15 @@ export type ProjectWorkRoute =
       requirementId?: string;
       taskId?: string;
       deliveryId?: string;
+      scheduleId?: string;
+      occurrenceId?: string;
     };
 
 export type ProjectWorkPathOptions = {
   taskId?: string;
   deliveryId?: string;
+  scheduleId?: string;
+  occurrenceId?: string;
 };
 
 export type ProjectWorkErrorCode =
@@ -590,14 +594,24 @@ function safeDecodeURIComponent(segment: string): string {
   }
 }
 
-function parseProjectWorkQuery(rawSearch: string): { taskId?: string; deliveryId?: string } {
+function parseProjectWorkQuery(rawSearch: string): {
+  taskId?: string;
+  deliveryId?: string;
+  scheduleId?: string;
+  occurrenceId?: string;
+} {
   if (!rawSearch) return {};
   const params = new URLSearchParams(rawSearch);
   const taskId = params.get('task')?.trim() || params.get('taskId')?.trim() || '';
   const deliveryId = params.get('delivery')?.trim() || params.get('deliveryId')?.trim() || '';
+  const scheduleId = params.get('schedule')?.trim() || params.get('scheduleId')?.trim() || '';
+  const occurrenceId =
+    params.get('occurrence')?.trim() || params.get('occurrenceId')?.trim() || '';
   return {
     ...(taskId ? { taskId } : {}),
     ...(deliveryId ? { deliveryId } : {}),
+    ...(scheduleId ? { scheduleId } : {}),
+    ...(occurrenceId ? { occurrenceId } : {}),
   };
 }
 
@@ -665,8 +679,12 @@ export function buildProjectWorkPath(
   const queryParts: string[] = [];
   const cleanTaskId = options?.taskId?.trim();
   const cleanDeliveryId = options?.deliveryId?.trim();
+  const cleanScheduleId = options?.scheduleId?.trim();
+  const cleanOccurrenceId = options?.occurrenceId?.trim();
   if (cleanTaskId) queryParts.push(`task=${encodeURIComponent(cleanTaskId)}`);
   if (cleanDeliveryId) queryParts.push(`delivery=${encodeURIComponent(cleanDeliveryId)}`);
+  if (cleanScheduleId) queryParts.push(`schedule=${encodeURIComponent(cleanScheduleId)}`);
+  if (cleanOccurrenceId) queryParts.push(`occurrence=${encodeURIComponent(cleanOccurrenceId)}`);
   return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base;
 }
 

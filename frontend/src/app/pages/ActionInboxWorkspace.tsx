@@ -45,6 +45,11 @@ import {
   type ActionInboxSnapshot,
 } from '../lib/actionInbox';
 import { formatActionInboxText, getActionInboxText } from '../lib/actionInboxI18n';
+import {
+  MoreScheduleIssuesBanner,
+  ScheduleIssueCard,
+  ScheduleIssuesUnavailableBanner,
+} from '../components/action-inbox/ScheduleIssueCard';
 import { BrandIcon } from '../components/BrandIcon';
 import { MobileViewport } from '../components/MobileSurface';
 import { Button } from '../components/ui';
@@ -59,7 +64,19 @@ type ActionInboxWorkspaceProps = {
   navigate: (path: string, options?: { replace?: boolean }) => void;
 };
 
-const FILTER_ORDER: readonly ActionInboxFilter[] = ['all', 'approvals', 'questions', 'deliveries'];
+const FILTER_ORDER: readonly ActionInboxFilter[] = [
+  'all',
+  'approvals',
+  'questions',
+  'deliveries',
+  'schedule_issues',
+];
+
+const EMPTY_AGENTS: Agent[] = [];
+
+function filterTabId(filter: ActionInboxFilter): string {
+  return filter === 'schedule_issues' ? 'inbox-tab-schedule-issues' : `inbox-tab-${filter}`;
+}
 
 function formatClock(date: Date, language: Language): string {
   try {
@@ -83,6 +100,7 @@ export function ActionInboxWorkspace({
   navigate,
 }: ActionInboxWorkspaceProps) {
   const copy = getActionInboxText(language);
+  const [dataUserId, setDataUserId] = useState(user.id);
   const [snapshot, setSnapshot] = useState<ActionInboxSnapshot>(emptyActionInboxSnapshot);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -92,6 +110,13 @@ export function ActionInboxWorkspace({
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActionInboxFilter>('all');
 
+  const mountedRef = useRef(true);
+  const currentUserIdRef = useRef(user.id);
+  currentUserIdRef.current = user.id;
+  const prevUserIdRef = useRef(user.id);
+  const errorFallbackRef = useRef(copy.errorFallback);
+  errorFallbackRef.current = copy.errorFallback;
+
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const tabRefs = useRef<Record<ActionInboxFilter, HTMLButtonElement | null>>({
@@ -99,13 +124,22 @@ export function ActionInboxWorkspace({
     approvals: null,
     questions: null,
     deliveries: null,
+    schedule_issues: null,
   });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadInbox = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++requestSeqRef.current;
+    const submitUserId = currentUserIdRef.current;
 
     setLoading(true);
     setError('');
@@ -116,7 +150,15 @@ export function ActionInboxWorkspace({
         fetchActionInbox(controller.signal),
         agentsPromise,
       ]);
-      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+      if (
+        !mountedRef.current ||
+        seq !== requestSeqRef.current ||
+        controller.signal.aborted ||
+        currentUserIdRef.current !== submitUserId
+      ) {
+        return;
+      }
+      setDataUserId(submitUserId);
       setSnapshot(nextSnapshot);
       if (nextAgents !== null) {
         setAgents(nextAgents);
@@ -126,7 +168,15 @@ export function ActionInboxWorkspace({
       setHasLoaded(true);
       setLastUpdatedAt(new Date());
     } catch (err) {
-      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+      if (
+        !mountedRef.current ||
+        seq !== requestSeqRef.current ||
+        controller.signal.aborted ||
+        currentUserIdRef.current !== submitUserId
+      ) {
+        return;
+      }
+      setDataUserId(submitUserId);
       if (isInboxUnsupportedError(err)) {
         setUnsupported(true);
         setError('');
@@ -134,42 +184,82 @@ export function ActionInboxWorkspace({
         setHasLoaded(true);
       } else {
         setUnsupported(false);
-        setError(err instanceof Error && err.message.trim() ? err.message : copy.errorFallback);
+        setError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : errorFallbackRef.current,
+        );
       }
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (
+        mountedRef.current &&
+        seq === requestSeqRef.current &&
+        !controller.signal.aborted &&
+        currentUserIdRef.current === submitUserId
+      ) {
         setLoading(false);
       }
     }
-  }, [copy.errorFallback]);
+  }, []);
 
   useEffect(() => {
+    currentUserIdRef.current = user.id;
+    if (prevUserIdRef.current !== user.id) {
+      prevUserIdRef.current = user.id;
+      abortRef.current?.abort();
+      requestSeqRef.current += 1;
+      setDataUserId(user.id);
+      setSnapshot(emptyActionInboxSnapshot());
+      setAgents([]);
+      setActiveFilter('all');
+      setLoading(true);
+      setHasLoaded(false);
+      setError('');
+      setUnsupported(false);
+      setLastUpdatedAt(null);
+    }
     void loadInbox();
     return () => {
       abortRef.current?.abort();
     };
   }, [loadInbox, user.id]);
 
-  const items = useMemo(() => buildActionInboxItems(snapshot), [snapshot]);
-  const counts = useMemo(() => summarizeActionInbox(snapshot, items), [snapshot, items]);
+  const userMismatch = dataUserId !== user.id;
+  const scopedSnapshot = useMemo(
+    () => (userMismatch ? emptyActionInboxSnapshot() : snapshot),
+    [userMismatch, snapshot],
+  );
+  const scopedAgents = userMismatch ? EMPTY_AGENTS : agents;
+  const scopedLoading = userMismatch ? true : loading;
+  const scopedHasLoaded = userMismatch ? false : hasLoaded;
+  const scopedUnsupported = userMismatch ? false : unsupported;
+  const scopedError = userMismatch ? '' : error;
+  const scopedLastUpdatedAt = userMismatch ? null : lastUpdatedAt;
+  const scopedActiveFilter: ActionInboxFilter = userMismatch ? 'all' : activeFilter;
+
+  const items = useMemo(() => buildActionInboxItems(scopedSnapshot), [scopedSnapshot]);
+  const counts = useMemo(
+    () => summarizeActionInbox(scopedSnapshot, items),
+    [scopedSnapshot, items],
+  );
   const filteredItems = useMemo(
-    () => filterActionInboxItems(items, activeFilter),
-    [items, activeFilter],
+    () => filterActionInboxItems(items, scopedActiveFilter),
+    [items, scopedActiveFilter],
   );
 
   const liveStatusText = useMemo(() => {
-    if (loading) return copy.statusLoading;
-    if (unsupported) return copy.statusUnsupported;
-    if (error) return copy.statusError;
-    if (!hasLoaded) return '';
+    if (scopedLoading) return copy.statusLoading;
+    if (scopedUnsupported) return copy.statusUnsupported;
+    if (scopedError) return copy.statusError;
+    if (!scopedHasLoaded) return '';
     if (counts.all === 0) return copy.statusEmpty;
     if (counts.all === 1) return copy.statusReadySingle;
     return formatActionInboxText(copy.statusReadyPlural, { count: counts.all });
   }, [
-    loading,
-    unsupported,
-    error,
-    hasLoaded,
+    scopedLoading,
+    scopedUnsupported,
+    scopedError,
+    scopedHasLoaded,
     counts.all,
     copy.statusLoading,
     copy.statusUnsupported,
@@ -199,7 +289,7 @@ export function ActionInboxWorkspace({
   };
 
   const renderMachineChip = (agentId: string) => {
-    const machine = resolveInboxMachine(agentId, agents);
+    const machine = resolveInboxMachine(agentId, scopedAgents);
     const label = machine.name || copy.machineUnknown;
     const statusText =
       machine.online === true
@@ -523,7 +613,16 @@ export function ActionInboxWorkspace({
   const renderItem = (item: ActionInboxItem) => {
     if (item.kind === 'approval') return renderApprovalCard(item);
     if (item.kind === 'question') return renderQuestionCard(item);
-    return renderDeliveryCard(item);
+    if (item.kind === 'delivery') return renderDeliveryCard(item);
+    return (
+      <ScheduleIssueCard
+        key={item.id}
+        item={item}
+        copy={copy}
+        language={language}
+        onNavigate={navigate}
+      />
+    );
   };
 
   const filterTabs: Array<{ key: ActionInboxFilter; label: string; count: number }> = [
@@ -531,6 +630,7 @@ export function ActionInboxWorkspace({
     { key: 'approvals', label: copy.filterApprovals, count: counts.approvals },
     { key: 'questions', label: copy.filterQuestions, count: counts.questions },
     { key: 'deliveries', label: copy.filterDeliveries, count: counts.deliveries },
+    { key: 'schedule_issues', label: copy.filterScheduleIssues, count: counts.scheduleIssues },
   ];
 
   return (
@@ -599,11 +699,11 @@ export function ActionInboxWorkspace({
               size="sm"
               className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="inbox-refresh-btn"
-              disabled={loading}
+              disabled={scopedLoading}
               onClick={() => void loadInbox()}
             >
-              <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', loading && 'animate-spin')} aria-hidden="true" />
-              <span>{loading ? copy.refreshing : copy.refresh}</span>
+              <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', scopedLoading && 'animate-spin')} aria-hidden="true" />
+              <span>{scopedLoading ? copy.refreshing : copy.refresh}</span>
             </Button>
             <Button
               type="button"
@@ -645,10 +745,10 @@ export function ActionInboxWorkspace({
             data-testid="inbox-live-status"
             className="text-xs text-muted-foreground tabular-nums"
           >
-            {loading
+            {scopedLoading
               ? copy.statusLoading
-              : lastUpdatedAt && !error && !unsupported
-                ? `${liveStatusText} · ${formatActionInboxText(copy.lastUpdated, { time: formatClock(lastUpdatedAt, language) })}`
+              : scopedLastUpdatedAt && !scopedError && !scopedUnsupported
+                ? `${liveStatusText} · ${formatActionInboxText(copy.lastUpdated, { time: formatClock(scopedLastUpdatedAt, language) })}`
                 : liveStatusText}
           </div>
         </div>
@@ -661,7 +761,7 @@ export function ActionInboxWorkspace({
           <p className="min-w-0 leading-relaxed">{copy.readOnlyNotice}</p>
         </div>
 
-        {error && (
+        {scopedError && (
           <section
             role="alert"
             data-testid="inbox-error-state"
@@ -671,7 +771,7 @@ export function ActionInboxWorkspace({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
               <div className="min-w-0 space-y-0.5">
                 <h2 className="font-semibold text-destructive">{copy.errorTitle}</h2>
-                <p className="text-xs text-foreground/90 break-words">{error}</p>
+                <p className="text-xs text-foreground/90 break-words">{scopedError}</p>
               </div>
             </div>
             <Button
@@ -680,16 +780,16 @@ export function ActionInboxWorkspace({
               size="sm"
               className="min-h-11 sm:min-h-9 gap-1.5 rounded-lg px-3.5 focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="inbox-retry-btn"
-              disabled={loading}
+              disabled={scopedLoading}
               onClick={() => void loadInbox()}
             >
-              <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} aria-hidden="true" />
+              <RefreshCw className={cn('h-3.5 w-3.5', scopedLoading && 'animate-spin')} aria-hidden="true" />
               <span>{copy.retry}</span>
             </Button>
           </section>
         )}
 
-        {unsupported ? (
+        {scopedUnsupported ? (
           <section
             data-testid="inbox-unsupported-state"
             className="rounded-xl border border-border bg-card p-6 space-y-4"
@@ -736,63 +836,69 @@ export function ActionInboxWorkspace({
               </Button>
             </div>
           </section>
-        ) : loading && !hasLoaded ? (
+        ) : scopedLoading && !scopedHasLoaded ? (
           <div className="space-y-3" data-testid="inbox-loading-skeleton" aria-busy="true">
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {[0, 1, 2, 3].map((slot) => (
-                <div key={slot} className="h-20 animate-pulse rounded-xl border border-border bg-muted/40" />
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+              {[0, 1, 2, 3, 4].map((slot) => (
+                <div
+                  key={slot}
+                  className={cn(
+                    'h-20 animate-pulse rounded-xl border border-border bg-muted/40',
+                    slot === 4 && 'col-span-2 sm:col-span-1',
+                  )}
+                />
               ))}
             </div>
             <div className="h-36 animate-pulse rounded-xl border border-border bg-muted/30" />
             <div className="h-32 animate-pulse rounded-xl border border-border bg-muted/30" />
           </div>
-        ) : hasLoaded ? (
+        ) : scopedHasLoaded ? (
           <>
             <section
               aria-label={copy.summaryTotal}
               data-testid="inbox-summary-strip"
-              className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+              className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5"
             >
-              <div className="rounded-xl border border-border bg-card px-3.5 py-3">
-                <div className="text-xs text-muted-foreground">{copy.summaryTotal}</div>
+              <div className="min-w-0 rounded-xl border border-border bg-card px-3.5 py-3">
+                <div className="truncate text-xs text-muted-foreground">{copy.summaryTotal}</div>
                 <div className="mt-1 text-2xl font-semibold tabular-nums" data-testid="inbox-count-all">
                   {counts.all}
                 </div>
                 {counts.unavailableRuns > 0 && (
-                  <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 tabular-nums">
+                  <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 tabular-nums break-words">
                     {formatActionInboxText(copy.summaryUnavailable, { count: counts.unavailableRuns })}
                   </div>
                 )}
               </div>
 
-              <div className="rounded-xl border border-amber-500/30 bg-card px-3.5 py-3">
+              <div className="min-w-0 rounded-xl border border-amber-500/30 bg-card px-3.5 py-3">
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span
                     className={cn(
-                      'h-2 w-2 rounded-full',
+                      'h-2 w-2 shrink-0 rounded-full',
                       counts.approvals > 0 ? 'bg-amber-500' : 'bg-muted-foreground/40',
                     )}
                     aria-hidden="true"
                   />
-                  <span>{copy.summaryApprovals}</span>
+                  <span className="truncate">{copy.summaryApprovals}</span>
                 </div>
                 <div className="mt-1 text-2xl font-semibold tabular-nums" data-testid="inbox-count-approvals">
                   {counts.approvals}
                 </div>
               </div>
 
-              <div className="rounded-xl border border-blue-500/30 bg-card px-3.5 py-3">
+              <div className="min-w-0 rounded-xl border border-blue-500/30 bg-card px-3.5 py-3">
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span
                     className={cn(
-                      'h-2 w-2 rounded-full',
+                      'h-2 w-2 shrink-0 rounded-full',
                       counts.questions > 0 ? 'bg-blue-500' : 'bg-muted-foreground/40',
                     )}
                     aria-hidden="true"
                   />
-                  <span>{copy.summaryQuestions}</span>
+                  <span className="truncate">{copy.summaryQuestions}</span>
                 </div>
-                <div className="mt-1 flex items-baseline gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="text-2xl font-semibold tabular-nums" data-testid="inbox-count-questions">
                     {counts.questions}
                   </span>
@@ -806,20 +912,66 @@ export function ActionInboxWorkspace({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-emerald-500/30 bg-card px-3.5 py-3">
+              <div className="min-w-0 rounded-xl border border-emerald-500/30 bg-card px-3.5 py-3">
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span
                     className={cn(
-                      'h-2 w-2 rounded-full',
+                      'h-2 w-2 shrink-0 rounded-full',
                       counts.deliveries > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40',
                     )}
                     aria-hidden="true"
                   />
-                  <span>{copy.summaryDeliveries}</span>
+                  <span className="truncate">{copy.summaryDeliveries}</span>
                 </div>
                 <div className="mt-1 text-2xl font-semibold tabular-nums" data-testid="inbox-count-deliveries">
                   {counts.deliveries}
                 </div>
+              </div>
+
+              <div
+                className={cn(
+                  'min-w-0 col-span-2 sm:col-span-1 rounded-xl border bg-card px-3.5 py-3',
+                  counts.blockedScheduleIssues > 0
+                    ? 'border-rose-500/35'
+                    : counts.scheduleIssues > 0 || scopedSnapshot.scheduleIssuesUnavailable
+                      ? 'border-amber-500/35'
+                      : 'border-border',
+                )}
+              >
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span
+                    className={cn(
+                      'h-2 w-2 shrink-0 rounded-full',
+                      counts.blockedScheduleIssues > 0
+                        ? 'bg-rose-500'
+                        : counts.scheduleIssues > 0 || scopedSnapshot.scheduleIssuesUnavailable
+                          ? 'bg-amber-500'
+                          : 'bg-muted-foreground/40',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{copy.summaryScheduleIssues}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="inbox-count-schedule-issues"
+                  >
+                    {counts.scheduleIssues}
+                  </span>
+                  {counts.blockedScheduleIssues > 0 && (
+                    <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300 tabular-nums">
+                      {formatActionInboxText(copy.summaryBlockedCount, {
+                        count: counts.blockedScheduleIssues,
+                      })}
+                    </span>
+                  )}
+                </div>
+                {scopedSnapshot.scheduleIssuesUnavailable && (
+                  <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 break-words">
+                    {copy.summaryScheduleIssuesUnavailable}
+                  </div>
+                )}
               </div>
             </section>
 
@@ -830,7 +982,8 @@ export function ActionInboxWorkspace({
               className="flex flex-wrap items-center gap-2 border-b border-border pb-3"
             >
               {filterTabs.map((tab) => {
-                const selected = activeFilter === tab.key;
+                const selected = scopedActiveFilter === tab.key;
+                const tabId = filterTabId(tab.key);
                 return (
                   <button
                     key={tab.key}
@@ -839,10 +992,10 @@ export function ActionInboxWorkspace({
                     }}
                     type="button"
                     role="tab"
-                    id={`inbox-tab-${tab.key}`}
+                    id={tabId}
                     aria-selected={selected}
                     aria-controls="inbox-tabpanel"
-                    data-testid={`inbox-tab-${tab.key}`}
+                    data-testid={tabId}
                     onClick={() => setActiveFilter(tab.key)}
                     onKeyDown={(event) => handleTabKeyDown(event, tab.key)}
                     className={cn(
@@ -868,7 +1021,7 @@ export function ActionInboxWorkspace({
               })}
             </div>
 
-            {snapshot.unavailableRunIds.length > 0 && (
+            {scopedSnapshot.unavailableRunIds.length > 0 && (
               <section
                 data-testid="inbox-unavailable-panel"
                 className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] p-4 space-y-3"
@@ -880,10 +1033,10 @@ export function ActionInboxWorkspace({
                   />
                   <div className="min-w-0 space-y-1">
                     <h2 className="text-sm font-semibold text-foreground">
-                      {snapshot.unavailableRunIds.length === 1
+                      {scopedSnapshot.unavailableRunIds.length === 1
                         ? copy.unavailableTitleSingle
                         : formatActionInboxText(copy.unavailableTitlePlural, {
-                            count: snapshot.unavailableRunIds.length,
+                            count: scopedSnapshot.unavailableRunIds.length,
                           })}
                     </h2>
                     <p className="text-xs text-muted-foreground leading-relaxed">
@@ -892,7 +1045,7 @@ export function ActionInboxWorkspace({
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {snapshot.unavailableRunIds.map((runId) => (
+                  {scopedSnapshot.unavailableRunIds.map((runId) => (
                     <button
                       key={runId}
                       type="button"
@@ -909,9 +1062,15 @@ export function ActionInboxWorkspace({
               </section>
             )}
 
-            {(snapshot.hasMoreRuns || snapshot.hasMoreDeliveries) && (
+            {scopedSnapshot.scheduleIssuesUnavailable && (
+              <ScheduleIssuesUnavailableBanner copy={copy} onNavigate={navigate} />
+            )}
+
+            {(scopedSnapshot.hasMoreRuns ||
+              scopedSnapshot.hasMoreDeliveries ||
+              scopedSnapshot.hasMoreScheduleIssues) && (
               <div className="space-y-2.5">
-                {snapshot.hasMoreRuns && (
+                {scopedSnapshot.hasMoreRuns && (
                   <div
                     data-testid="inbox-more-runs-banner"
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-3"
@@ -939,7 +1098,7 @@ export function ActionInboxWorkspace({
                   </div>
                 )}
 
-                {snapshot.hasMoreDeliveries && (
+                {scopedSnapshot.hasMoreDeliveries && (
                   <div
                     data-testid="inbox-more-deliveries-banner"
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-3"
@@ -964,13 +1123,17 @@ export function ActionInboxWorkspace({
                     </Button>
                   </div>
                 )}
+
+                {scopedSnapshot.hasMoreScheduleIssues && (
+                  <MoreScheduleIssuesBanner copy={copy} onNavigate={navigate} />
+                )}
               </div>
             )}
 
             <div
               id="inbox-tabpanel"
               role="tabpanel"
-              aria-labelledby={`inbox-tab-${activeFilter}`}
+              aria-labelledby={filterTabId(scopedActiveFilter)}
               data-testid="inbox-items-region"
             >
               {items.length === 0 ? (

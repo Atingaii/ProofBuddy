@@ -869,6 +869,9 @@ try {
   assert.equal(await page.getByTestId('inbox-tab-questions').getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('[data-testid="inbox-items-list"] article').count(), 3);
   await page.keyboard.press('End');
+  assert.equal(await page.getByTestId('inbox-tab-schedule-issues').getAttribute('aria-selected'), 'true');
+  await page.getByTestId('inbox-filter-empty-state').waitFor();
+  await page.keyboard.press('ArrowLeft');
   assert.equal(await page.getByTestId('inbox-tab-deliveries').getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('[data-testid="inbox-items-list"] article').count(), 2);
   await page.keyboard.press('Home');
