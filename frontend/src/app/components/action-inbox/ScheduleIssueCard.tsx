@@ -63,7 +63,7 @@ export function ScheduleIssueCard({
   const hasDistinctExplanation =
     isReasonCode && localizedReason.length > 0 && localizedReason !== rawReason;
   const formattedNextAttempt =
-    typeof issue.nextAttemptAt === 'number' && issue.nextAttemptAt > 0
+    !isBlocked && typeof issue.nextAttemptAt === 'number' && issue.nextAttemptAt > 0
       ? formatScheduleTimestamp(issue.nextAttemptAt, language)
       : '';
   const projectLabel = issue.projectName || issue.projectId || copy.untitledProject;

@@ -625,7 +625,7 @@ function createFixtureBackend() {
           prompt: 'Archived recurring check',
           maxTurns: 2,
           state: 'blocked',
-          reason: 'PROJECT_ARCHIVED',
+          reason: 'STORE_ERROR',
           createdAt: now - 3945,
           attempts: 1,
         },
@@ -744,7 +744,7 @@ function createFixtureBackend() {
           occurrenceId: 'occ_blk_arch',
           requirementVersion: 2,
           state: 'blocked',
-          reason: 'PROJECT_ARCHIVED',
+          reason: 'STORE_ERROR',
         },
       ],
       unavailableRunIds: ['run_off_1'],
@@ -1097,8 +1097,9 @@ try {
   assert.match(blkRevReasonText, /requirement version changed/i);
 
   const blkArchReasonText = await page.getByTestId('inbox-schedule-issue-reason-occ_blk_arch').innerText();
-  assert.match(blkArchReasonText, /PROJECT_ARCHIVED/);
-  assert.match(blkArchReasonText, /archived and read-only/i);
+  assert.match(blkArchReasonText, /STORE_ERROR/);
+  assert.match(blkArchReasonText, /storage error interrupted dispatch/i);
+  assert.doesNotMatch(blkArchReasonText, /retrying/i);
 
   const defOfflineReasonText = await page.getByTestId('inbox-schedule-issue-reason-occ_def_offline').innerText();
   assert.match(defOfflineReasonText, /AGENT_OFFLINE/);
@@ -1160,11 +1161,11 @@ try {
   );
   assert.match(
     await page.getByTestId('inbox-schedule-issue-reason-occ_blk_arch').innerText(),
-    /项目已归档为只读状态/,
+    /服务端存储暂时出错，派发中断/,
   );
   assert.match(
     await page.getByTestId('inbox-schedule-issue-reason-occ_def_offline').innerText(),
-    /项目绑定的机器当前离线/,
+    /项目绑定的机器离线/,
   );
   assert.match(
     await page.getByTestId('inbox-schedule-issue-next-attempt-occ_def_offline').innerText(),
@@ -1205,17 +1206,19 @@ try {
   assert.equal(await page.getByTestId('inbox-schedule-issues-unavailable-link').getAttribute('href'), '/work');
   await page.getByTestId('inbox-item-approval-app-partial-1').waitFor({ state: 'visible' });
   await page.getByTestId('inbox-item-delivery-del-partial-1').waitFor({ state: 'visible' });
-  // Switching to Schedule issues filter preserves unavailable banner alongside filter-empty state
+  // Switching to Schedule issues keeps the unavailable banner as the state for that list.
   await page.getByTestId('inbox-tab-schedule-issues').click();
-  await page.getByTestId('inbox-filter-empty-state').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('inbox-schedule-issues-unavailable-banner').isVisible(), true);
+  assert.equal(await page.getByTestId('inbox-filter-empty-state').count(), 0);
   await page.getByTestId('inbox-tab-all').click();
 
-  // Partial failure when items list is completely empty still keeps unavailable banner visible
+  // The empty partial response does not report an all-clear state.
   backend.setInboxMode('partialUnavailableEmpty');
   await page.getByTestId('inbox-refresh-btn').click();
-  await page.getByTestId('inbox-empty-state').waitFor({ state: 'visible' });
+  await page.getByTestId('inbox-item-approval-app-partial-1').waitFor({ state: 'detached' });
   await page.getByTestId('inbox-schedule-issues-unavailable-banner').waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('inbox-empty-state').count(), 0);
+  assert.equal((await page.getByTestId('inbox-count-schedule-issues').innerText()).trim(), '—');
 
   // Old Hub omitting all 3 additive schedule-issue fields renders cleanly
   backend.setInboxMode('oldHubOmitted');
@@ -1241,13 +1244,10 @@ try {
     'clicking schedule issue card did not navigate to exact Project Work URL',
   );
 
-  // Task focused, pill visible, right-hand TaskExecutionInspector NOT forced open
+  // The valid task focuses without forcing the TaskExecutionInspector open.
   await page.getByTestId('work-task-item-ptk_1').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('work-task-item-ptk_1').getAttribute('data-focused-task'), 'true');
   await page.getByTestId('work-focused-task-bar').waitFor({ state: 'visible' });
-  const focusPillText = await page.getByTestId('work-focused-schedule-pill').innerText();
-  assert.match(focusPillText, /psc_1/);
-  assert.match(focusPillText, /occ_blk_rev/);
   assert.equal(
     await page.getByTestId('work-task-inspector').count(),
     0,
@@ -1313,7 +1313,7 @@ try {
     'page-2 occurrence did not re-highlight after reload',
   );
 
-  // C3: Archived project blocked schedule issue (PROJECT_ARCHIVED) -> read-only expansion & highlight
+  // C3: The source was archived after the Inbox snapshot, so its history opens read-only.
   await page.goto(`${baseURL}/inbox`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('inbox-open-schedule-issue-occ_blk_arch').click();
   await waitUntil(

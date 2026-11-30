@@ -252,6 +252,7 @@ export function ActionInboxWorkspace({
     if (scopedUnsupported) return copy.statusUnsupported;
     if (scopedError) return copy.statusError;
     if (!scopedHasLoaded) return '';
+    if (counts.all === 0 && scopedSnapshot.scheduleIssuesUnavailable) return copy.summaryScheduleIssuesUnavailable;
     if (counts.all === 0) return copy.statusEmpty;
     if (counts.all === 1) return copy.statusReadySingle;
     return formatActionInboxText(copy.statusReadyPlural, { count: counts.all });
@@ -260,14 +261,18 @@ export function ActionInboxWorkspace({
     scopedUnsupported,
     scopedError,
     scopedHasLoaded,
+    scopedSnapshot.scheduleIssuesUnavailable,
     counts.all,
     copy.statusLoading,
     copy.statusUnsupported,
     copy.statusError,
+    copy.summaryScheduleIssuesUnavailable,
     copy.statusEmpty,
     copy.statusReadySingle,
     copy.statusReadyPlural,
   ]);
+  const showIncompleteEmpty = scopedSnapshot.scheduleIssuesUnavailable && filteredItems.length === 0 &&
+    (items.length === 0 || scopedActiveFilter === 'schedule_issues');
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: ActionInboxFilter) => {
     const idx = FILTER_ORDER.indexOf(current);
@@ -957,7 +962,7 @@ export function ActionInboxWorkspace({
                     className="text-2xl font-semibold tabular-nums"
                     data-testid="inbox-count-schedule-issues"
                   >
-                    {counts.scheduleIssues}
+                    {scopedSnapshot.scheduleIssuesUnavailable ? '—' : counts.scheduleIssues}
                   </span>
                   {counts.blockedScheduleIssues > 0 && (
                     <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300 tabular-nums">
@@ -1136,7 +1141,7 @@ export function ActionInboxWorkspace({
               aria-labelledby={filterTabId(scopedActiveFilter)}
               data-testid="inbox-items-region"
             >
-              {items.length === 0 ? (
+              {showIncompleteEmpty ? null : items.length === 0 ? (
                 <section
                   data-testid="inbox-empty-state"
                   className="rounded-xl border border-border bg-card px-6 py-10 text-center space-y-4"

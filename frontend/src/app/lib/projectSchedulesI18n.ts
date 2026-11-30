@@ -273,7 +273,7 @@ const en = {
     PROJECT_ARCHIVED:
       'Blocked because this project is archived and read-only. The schedule was automatically paused.',
     AGENT_OFFLINE:
-      'The project’s machine is offline or could not receive dispatch. Waiting to retry automatically until reconnect or bounded retry limit.',
+      'The project’s machine is offline or could not receive dispatch.',
     RUN_ACTIVE:
       'Deferred because this task’s orchestration run is currently active. The scheduler will check again automatically.',
     PROJECT_DIRECTORY_UNAVAILABLE:
@@ -285,7 +285,7 @@ const en = {
     PROJECT_TASK_REQUEST_CONFLICT:
       'Blocked because this occurrence’s task request key conflicted with a different recorded instruction.',
     PROJECT_TASK_RECEIPT_UNCONFIRMED:
-      'Dispatch could not confirm a saved prompt receipt. Retrying safely with the same occurrence key to avoid duplicate execution.',
+      'Dispatch could not confirm a saved prompt receipt.',
     WORKSPACE_CONFLICT:
       'Blocked because continuing this task requires its original machine and working directory.',
     PROJECT_PARTICIPANT_CONFLICT:
@@ -295,7 +295,7 @@ const en = {
     NOT_FOUND:
       'Blocked because the project, task, or bound machine could no longer be found.',
     STORE_ERROR:
-      'A temporary server storage error interrupted dispatch. Retrying with bounded backoff.',
+      'A temporary server storage error interrupted dispatch.',
   } satisfies Record<ProjectScheduleReasonKey, string>,
 
   // Exhaustive backend HTTP error descriptions (never use "Agent" in user copy)
@@ -558,7 +558,7 @@ const zh: ProjectSchedulesText = {
     PROJECT_TASK_CHANGED: '目标任务在派发被接受前已发生变更，批次被阻塞。',
     PROJECT_SCHEDULE_UNBOUNDED_RUN: '目标任务已有运行缺少有界执行策略保证，无法定时派发。',
     PROJECT_ARCHIVED: '项目已归档为只读状态，批次被阻塞，且计划已自动暂停。',
-    AGENT_OFFLINE: '项目绑定的机器当前离线或无法接收派发，正在有界重试等待机器重新上线。',
+    AGENT_OFFLINE: '项目绑定的机器离线或无法接收派发。',
     RUN_ACTIVE: '该任务的编排运行正在活跃执行中，批次已退避并将在稍后自动重新核对。',
     PROJECT_DIRECTORY_UNAVAILABLE:
       '项目目录已不在绑定机器的上报目录列表中，请配置目录并重连机器后再启用计划。',
@@ -567,13 +567,13 @@ const zh: ProjectSchedulesText = {
     PROJECT_TASK_HISTORY_MISSING: '该任务已保存的编排运行历史在服务端缺失，批次已阻塞。',
     PROJECT_TASK_REQUEST_CONFLICT: '该批次对应的任务请求键与已有不同指令发生冲突，批次已阻塞。',
     PROJECT_TASK_RECEIPT_UNCONFIRMED:
-      '未能确认派发后的指令回执，正在使用同一批次键安全重试以避免重复执行。',
+      '未能确认派发后的指令回执。',
     WORKSPACE_CONFLICT: '继续执行该任务必须沿用原始绑定的机器与工作目录，批次已阻塞。',
     PROJECT_PARTICIPANT_CONFLICT: '继续执行该任务必须保留原有的协作角色与运行时配置，批次已阻塞。',
     ORCHESTRATION_CAPABILITY_UNAVAILABLE:
       '绑定机器不满足所需的编排能力、协作模板或网页审批要求，批次已阻塞。',
     NOT_FOUND: '未找到对应的项目、任务或绑定机器，批次已阻塞。',
-    STORE_ERROR: '服务端存储暂时出错导致派发中断，正在按有界退避策略重试。',
+    STORE_ERROR: '服务端存储暂时出错，派发中断。',
   },
 
   // Exhaustive backend HTTP error descriptions (never use "Agent" in user copy)

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"slices"
@@ -215,6 +216,10 @@ func TestInboxProjectsOnlyCurrentOwnedScheduleIssues(t *testing.T) {
 	if offlineView["projectId"] != project.ID || offlineView["taskId"] != task.ID || offlineView["scheduleId"] != offline.ID || offlineView["nextAttemptAt"] != float64(offlineItem.NextAttemptAt) {
 		t.Fatalf("offline issue lost its source: %#v", offlineView)
 	}
+	if offlineView["projectName"] != project.Name || offlineView["taskTitle"] != task.Title || offlineView["state"] != "deferred" ||
+		offlineView["reason"] != "AGENT_OFFLINE" || offlineView["requirementVersion"] != float64(0) {
+		t.Fatalf("offline issue lost its presentation or authorization data: %#v", offlineView)
+	}
 	if got := issues(other.ID); len(got) != 1 || got[0].(map[string]any)["occurrenceId"] != peerItem.ID {
 		t.Fatalf("foreign account scope changed: %#v", got)
 	}
@@ -252,5 +257,26 @@ func TestInboxProjectsOnlyCurrentOwnedScheduleIssues(t *testing.T) {
 	items := page["scheduleIssues"].([]any)
 	if page["hasMoreScheduleIssues"] != true || len(items) != store.ProjectPageSize || items[0].(map[string]any)["occurrenceId"] != blockedItem.ID {
 		t.Fatalf("schedule issue limit lost count or priority: more=%v, count=%d, blocked occurrence=%s", page["hasMoreScheduleIssues"], len(items), blockedItem.ID)
+	}
+}
+
+func TestInboxKeepsRunStateWhenScheduleIssuesAreUnavailable(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	run := createOrchestrationRun(t, st, uid, agentID)
+	// Break only the schedule projection in the temporary database.
+	db, err := sql.Open("sqlite", s.cfg.Hub.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DROP TABLE project_schedule_occurrences`); err != nil {
+		t.Fatal(err)
+	}
+	view := getJSON(t, s, uid, "/api/inbox", http.StatusOK)
+	if view["scheduleIssuesUnavailable"] != true || view["hasMoreScheduleIssues"] != false || len(view["scheduleIssues"].([]any)) != 0 {
+		t.Fatalf("schedule failure was not reported as partial: %#v", view)
+	}
+	if unavailable := view["unavailableRunIds"].([]any); len(unavailable) != 1 || unavailable[0] != run.ID {
+		t.Fatalf("schedule failure affected run reporting: %#v", view)
 	}
 }

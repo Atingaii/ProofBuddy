@@ -782,10 +782,12 @@ export function ProjectWorkWorkspace({
     return reqHistory?.requirement || requirementsById.get(routeRequirementId) || null;
   }, [reqHistory?.requirement, requirementsById, routeRequirementId]);
 
-  const selectedTask: ProjectTask | null = useMemo(() => {
-    if (!routeTaskId) return null;
-    return tasks.find((item) => item.id === routeTaskId) || null;
-  }, [routeTaskId, tasks]);
+  const isRouteTask = useCallback(
+    (task: ProjectTask) => Boolean(routeTaskId && task.id === routeTaskId &&
+      (!isScheduleDeepLink || task.projectId === routeProjectId)),
+    [isScheduleDeepLink, routeProjectId, routeTaskId],
+  );
+  const selectedTask = useMemo(() => tasks.find(isRouteTask) ?? null, [isRouteTask, tasks]);
 
   const taskCounts = useMemo(() => {
     let linked = 0;
@@ -815,14 +817,8 @@ export function ProjectWorkWorkspace({
   }, [onlySelectedRequirementTasks, routeRequirementId, taskFilter, tasks]);
 
   const projectMatchesRoute = Boolean(activeProject && activeProject.id === routeProjectId);
-  const focusedTaskLoaded = Boolean(
-    projectMatchesRoute && routeTaskId && tasks.some(
-      (task) => task.id === routeTaskId && (!isScheduleDeepLink || task.projectId === routeProjectId),
-    ),
-  );
-  const focusedTaskVisible = Boolean(
-    projectMatchesRoute && routeTaskId && filteredTasks.some((task) => task.id === routeTaskId),
-  );
+  const focusedTaskLoaded = Boolean(projectMatchesRoute && selectedTask);
+  const focusedTaskVisible = projectMatchesRoute && filteredTasks.some(isRouteTask);
 
   const taskDeepLinkResolveKey =
     projectMatchesRoute && isScheduleDeepLink && routeTaskId
@@ -966,6 +962,7 @@ export function ProjectWorkWorkspace({
 
   const showDeepLinkBanner = Boolean(
     projectMatchesRoute &&
+      !isScheduleDeepLink &&
       !loadingProject &&
       !isResolvingDeepLinkTask &&
       ((routeTaskId && !focusedTaskLoaded) || (!routeTaskId && routeDeliveryId)),
@@ -1755,7 +1752,7 @@ export function ProjectWorkWorkspace({
                               task.requirementVersion < linkedReq.currentVersion,
                           );
 
-                          const isFocusedTask = Boolean(routeTaskId && task.id === routeTaskId);
+                          const isFocusedTask = isRouteTask(task);
 
                           return (
                             <article
@@ -1792,25 +1789,6 @@ export function ProjectWorkWorkspace({
                                         <Inbox className="h-3 w-3 shrink-0" />
                                         <span className="truncate max-w-[220px]">
                                           {wt.deepLinkDeliveryLabel}: {routeDeliveryId}
-                                        </span>
-                                      </span>
-                                    )}
-                                    {routeScheduleId && (
-                                      <span
-                                        className="work-badge work-badge-delivery"
-                                        data-testid="work-focused-schedule-pill"
-                                        title={
-                                          routeOccurrenceId
-                                            ? `${routeScheduleId} · ${routeOccurrenceId}`
-                                            : routeScheduleId
-                                        }
-                                      >
-                                        <CalendarClock className="h-3 w-3 shrink-0" />
-                                        <span className="truncate max-w-[280px]">
-                                          {wt.deepLinkScheduleLabel}: {routeScheduleId}
-                                          {routeOccurrenceId
-                                            ? ` · ${wt.deepLinkOccurrenceLabel}: ${routeOccurrenceId}`
-                                            : ''}
                                         </span>
                                       </span>
                                     )}

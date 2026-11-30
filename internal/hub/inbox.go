@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string)
 	}
 	scheduleIssues, scheduleErr := s.store.PendingInboxScheduleIssues(ctx, uid)
 	if scheduleErr != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "[hub] inbox schedule issues unavailable", "error", scheduleErr)
+		}
 		scheduleIssues = []store.InboxScheduleIssue{}
 	}
 	moreScheduleIssues := len(scheduleIssues) > store.ProjectPageSize
