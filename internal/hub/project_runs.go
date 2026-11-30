@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/rollout"
 	"github.com/tencent/codex-bridge/internal/serverutil"
 	"github.com/tencent/codex-bridge/internal/store"
 )
@@ -16,11 +17,12 @@ import (
 var projectDeliveryHead = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 type projectTaskRunRequest struct {
-	RequirementVersion int    `json:"requirementVersion"`
-	Prompt             string `json:"prompt"`
-	Template           string `json:"template"`
-	MaxTurns           int    `json:"maxTurns"`
-	AssistantRouteID   string `json:"-"`
+	RequirementVersion int      `json:"requirementVersion"`
+	Prompt             string   `json:"prompt"`
+	Template           string   `json:"template"`
+	MaxTurns           int      `json:"maxTurns"`
+	RestartNativeTasks []string `json:"restartNativeTasks,omitempty"`
+	AssistantRouteID   string   `json:"-"`
 }
 
 func (s *Server) handleGetProjectTask(w http.ResponseWriter, r *http.Request, uid string) {
@@ -80,7 +82,8 @@ func (s *Server) runProjectTask(ctx context.Context, uid, projectID, taskID stri
 	if err := s.validateProjectExecutionDirectory(ctx, uid, scope); err != nil {
 		return store.OrchestrationRun{}, false, err
 	}
-	if caps, _ := s.pool.AgentCapabilities(scope.AgentID); !projectTaskRuntimeAvailable(caps, protocol.ProjectTaskContextVersion) {
+	caps, _ := s.pool.AgentCapabilities(scope.AgentID)
+	if !projectTaskRuntimeAvailable(caps, protocol.ProjectTaskContextVersion) {
 		return store.OrchestrationRun{}, false, &operationError{http.StatusConflict, "PROJECT_TASK_RUNTIME_UNAVAILABLE", "connect a Bridge that supports durable project tasks"}
 	}
 	scope.AssistantRouteID = input.AssistantRouteID
@@ -89,7 +92,7 @@ func (s *Server) runProjectTask(ctx context.Context, uid, projectID, taskID stri
 		prompt = scope.Goal
 	}
 	req := orchestrationCreateRequest{AgentID: scope.AgentID, CWD: scope.CWD, Title: scope.TaskTitle, Template: input.Template,
-		ExecutionMode: "bounded", Prompt: prompt, MaxTurns: input.MaxTurns, ProjectTask: &scope}
+		ExecutionMode: "bounded", Prompt: prompt, MaxTurns: input.MaxTurns, ProjectTask: &scope, RestartNativeTasks: input.RestartNativeTasks}
 	if scope.RunID == "" {
 		run, err := s.createOrchestrationOperation(ctx, uid, req, "")
 		return run, err == nil, err
@@ -101,20 +104,30 @@ func (s *Server) runProjectTask(ctx context.Context, uid, projectID, taskID stri
 	if err != nil {
 		return store.OrchestrationRun{}, false, err
 	}
-	if scope.LastPromptSeq == 0 && run.Status == store.OrchestrationQueued && run.Prompt == prompt && (input.Template == "" || input.Template == run.Template) {
-		// Run creation can commit before the first prompt is recorded. Only the
-		// original instruction can recover that empty, already bound run.
+	if scope.LastPromptSeq == 0 && run.Status == store.OrchestrationQueued && len(input.RestartNativeTasks) == 0 && (input.Template == "" || input.Template == run.Template) {
+		// Older versions could reserve a project run without accepting an
+		// instruction. Continue the same empty reservation with the current input.
+		if run.Template != "" && !collaborationTemplateAvailable(caps, run.Template) {
+			return store.OrchestrationRun{}, false, &operationError{http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", errCollaborationTemplateUnavailable.Error()}
+		}
+		user, err := s.store.UserByID(ctx, uid)
+		if err != nil {
+			return store.OrchestrationRun{}, false, err
+		}
 		response := &operationValidation{}
 		start, ok := s.normalizeOrchestrationStart(response, orchestrationStartRequest{ProjectTask: &scope,
-			ExecutionMode: run.ExecutionMode, Template: run.Template, AgentID: run.AgentID, CWD: run.CWD, Prompt: run.Prompt,
-			Mode: run.Mode, WorkerPair: run.WorkerPair, FirstCLI: run.FirstCLI, Profile: run.Profile, VerificationMode: run.VerificationMode, MaxTurns: run.MaxTurns})
+			ExecutionMode: run.ExecutionMode, Template: run.Template, AgentID: run.AgentID, CWD: run.CWD, Prompt: prompt,
+			Mode: run.Mode, WorkerPair: run.WorkerPair, FirstCLI: run.FirstCLI, Profile: run.Profile, VerificationMode: run.VerificationMode,
+			MaxTurns: run.MaxTurns, NativeContextCompaction: run.NativeContextCompaction,
+			PlanWorkspace: s.featureEnabled(rollout.FeatureOrchestrationPlanWorkspace, user)})
 		if !ok {
 			return store.OrchestrationRun{}, false, response.failure()
 		}
-		if err := s.startOrchestration(ctx, run, start, nil, false); err != nil {
+		if err := s.startOrchestration(ctx, run, start, nil, false, true); err != nil {
 			return store.OrchestrationRun{}, false, err
 		}
 		run.Status = store.OrchestrationRunning
+		run.Prompt = start.Prompt
 		return run, false, nil
 	}
 	run, err = s.continueOrchestrationOperation(ctx, uid, run, req, "")

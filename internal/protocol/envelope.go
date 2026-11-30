@@ -461,6 +461,7 @@ type OrchestrationStartPayload struct {
 	NativeBinding                  *TaskNativeBinding              `json:"nativeBinding,omitempty"`
 	ProjectTask                    *ProjectTaskRef                 `json:"projectTask,omitempty"`
 	ProjectInputContext            string                          `json:"projectInputContext,omitempty"`
+	RestartNativeTasks             []string                        `json:"restartNativeTasks,omitempty"`
 	RunID                          string                          `json:"runId"`
 	Mode                           string                          `json:"mode"`
 	WorkerPair                     string                          `json:"workerPair,omitempty"`

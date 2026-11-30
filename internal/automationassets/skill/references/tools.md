@@ -20,7 +20,7 @@ ProofBuddy and its aliases ProofBridge, Codex Bridge and CodexBridge use the sam
 | `proofbridge_update_preferences` | Save explicitly requested defaults with version conflict checks. |
 | `proofbridge_preview_run` | Resolve the template, participants, workspace and capabilities before starting. |
 | `proofbridge_start_run` | Accept a task with a stable client request ID; return run/submission identity. |
-| `proofbridge_continue_run` | Choose terminal follow-up or supported live instruction; preserve the original run. |
+| `proofbridge_continue_run` | Use terminal follow-up or a supported live instruction on the original run. Pass `restartNativeTasks` only when the user explicitly chooses which saved task contexts to recreate in a follow-up. |
 | `proofbridge_list_runs` | Query owned history with server filtering and bounded pagination. |
 | `proofbridge_get_run` | Read task or frozen submission result and evidence; query notifications separately. |
 | `proofbridge_get_run_events` | Read bounded pages using source cursors and truncation indicators. |

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,51 @@ import (
 	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/store"
 )
+
+func TestCollaborationTerminalPreparationFailureKeepsNativeBinding(t *testing.T) {
+	const runID = "existing-collaboration-attempt"
+	cwd := t.TempDir()
+	receipt := &protocol.TaskNativeBinding{Runtime: "claude", Slot: "claude", SessionID: "previous-native-claude-session", CWD: cwd}
+	payload := protocol.OrchestrationStartPayload{
+		RunID: runID, CWD: cwd, Template: protocol.CollaborationTemplateThreeRuntimes, Mode: "collaboration", MaxTurns: 1,
+		TaskGraph:     &protocol.TaskGraphPayload{Tasks: []protocol.TaskPayload{{Name: "integrate", Role: store.TaskRoleIntegrator, WorkerSlot: "claude", Runtime: "claude"}}},
+		NativeBinding: receipt, Resume: true, VerificationMode: "unsupported-test-mode",
+	}
+	cfg := config.Default()
+	m := NewOrchestrationManager(&cfg)
+	t.Cleanup(m.CloseAll)
+	out := make(chan protocol.Envelope, 16)
+	m.AttachOut(out)
+	m.run(context.Background(), payload)
+	for len(out) > 0 {
+		frame := <-out
+		if frame.Type != protocol.TypeOrchestrationEvent {
+			continue
+		}
+		event, err := protocol.Decode[protocol.OrchestrationEventPayload](frame)
+		if err == nil && event.Kind == "run.error" {
+			if event.RunEndData == nil || event.RunEndData.NativeBinding == nil || *event.RunEndData.NativeBinding != *receipt {
+				t.Fatalf("early failure discarded the confirmed native context: %+v", event)
+			}
+			var restored orchestrationSessionState
+			restored.restoreTaskBinding(receipt)
+			if restored.claudeSessionIDsCopy()["claude"] != receipt.SessionID {
+				t.Fatal("advertised default Claude session differs from the restored native context")
+			}
+			return
+		}
+	}
+	t.Fatal("did not observe the expected preparation error")
+}
+
+func TestAgentVerifierReadsFrozenProjectInput(t *testing.T) {
+	payload := protocol.OrchestrationStartPayload{TaskPrompt: "Continue the original run", ProjectTask: &protocol.ProjectTaskRef{TaskID: "verify-me", RequirementVersion: 2},
+		ProjectInputContext: `{"requirementVersion":2,"specification":"The exact target must be verified","knowledge":[{"title":"Approved criterion"}]}`}
+	prompt := composeAgentVerifierPrompt(payload)
+	if !strings.Contains(prompt, payload.ProjectInputContext) || !strings.Contains(prompt, payload.TaskPrompt) {
+		t.Fatal("independent verification missed the task or its frozen requirements")
+	}
+}
 
 func TestAntigravityOrchestrationTaskResumeApprovalsAndUsage(t *testing.T) {
 	const runtime = protocol.ChatRuntimeAntigravity

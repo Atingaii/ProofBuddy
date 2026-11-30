@@ -24,6 +24,7 @@
 | 原生 MCP 客户端 | `PROOFBRIDGE_TEST_REAL_CLIENTS=1`，使用 Codex 0.172.0 app-server 和 Claude Code 2.1.332，干净本机配置连临时 Hub | Codex 列出全部 24 项工具，包含项目知识检索；Claude Code 报告 Connected |
 | 原生 Skill 自然语言激活 | `PROOFBRIDGE_TEST_REAL_SKILL=1`，在隔离配置下加载现有 Skill 并发起有界只读请求 | Codex 测试模型 `gpt-6.1-sol` 超时。改用已在实际聊天验证的 `gpt-6.2-sol` 后，Codex 自动加载 Skill 并调用 `proofbridge_get_context`、`proofbridge_list_endpoints`，13.2 秒内完成。Claude Code 已连接 MCP，模型侧仍需登录 |
 | 三运行时持久编排 | 测试 Hub、同一真实 Bridge、真实 Antigravity 1.5.20 和 Codex/Claude 协议夹具。核对三方派发、原生审批后执行实际检查、ACP 用量、运行 ID 和跨轮的原生审查会话 ID | 通过。审查终端的结构化退出码为 `0`，首轮 ACP 用量为输入 `6600`、读缓存 `18977`、输出 `1996`。真实 Codex 加入同图的单独尝试在候选节点超时，Claude 未登录 |
+| 三个真实 CLI 的同一任务图 | 使用真实 Codex、Claude Code 2.1.332、Antigravity 1.5.20 及隔离 Hub/Bridge，通过浏览器审批协议仅批准测试库的只读命令。此场景关闭规划工作区 | 两轮任务均完成，三个运行时上报原生用量。四个任务槽位各自保留相同原生会话 ID，需求升级沿用同一公共 `runId`。首轮通过独立核验，实际 Git 提交由所有者验收。次轮审查收到更新后的完整冻结快照，保留有效旧条目，排除旧正文和草案 |
 | 项目需求与交付 | 同一隔离 Hub/Bridge 混合测试中，从实际 Git 仓库的已记录目录新建项目及需求，保存原生审查命令，提交指定 SHA 并由测试所有者验收。修订需求后显式续接 | 通过。原任务保留相同 `runId`，返回最初的原生审查会话。接口测试覆盖越权、并发修订、错误 SHA 及过期交付 |
 | OpenCode 原生 MCP 与 Skill 同步 | Linux ARM64 的 OpenCode 2.4.3，两个本地 MCP 地址和受控本机模型端点。用新版清单重新打开同一个原生会话 | 通过。收到两个地址的真实 MCP 初始化；原生 Skill 工具前后读出两版正文；同一会话 ID 和原生审批保持有效 |
 | OpenCode 网关用量对账 | 真实 OpenCode ACP 和用户提供的测试网关，模型 `gpt-6.1-terra`。分开检查原生响应及真实 Hub `/api/sessions/{sid}/stats`，中途重启 Bridge | 通过。原生样本测得 5,148 未缓存输入、17 可见输出、32 推理、总量 5,197。Hub/Bridge 实测回合记录了 22,426 缓存读取及准确总量；同一原生上下文续接，未改默认用户配置 |
@@ -36,9 +37,8 @@
 
 ## 证据边界
 
-两条安装接入验证为 Linux ARM64 本地隔离环境，原生聊天连通验证使用与浏览器
-相同的认证 WebSocket 与 HTTP API。编排新增第三种运行时、多机调度、最终用量图
-和 MCP/Skill 功能的整体上线验收仍按
+两条安装接入已在隔离 Linux ARM64 和 x86-64 实机验证。原生聊天和三运行时协作使用
+与浏览器相同的认证 WebSocket 与 HTTP API。多机调度、最终用量图和 MCP/Skill 的整体上线验收仍按
 [计划](../features/proofbuddy-multi-agent-roadmap.md)执行。
 
 agy Swarm 的 [工作台设计](../features/proofbuddy-multi-agent-workspace.md)

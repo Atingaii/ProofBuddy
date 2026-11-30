@@ -11,7 +11,9 @@
 - MCP `proofbridge_list_projects` 和 `proofbridge_get_project` 复用已存在的账号授权与项目读视图。项目协调先读取这些实际对象和当前需求版本。
 - 结构化路由建议与项目执行保留用户请求标识、原任务 ID、预期需求版本和实际 `runId`。后台协调按后续阶段提供。
 - `GET /api/assistant/routes` 查看自己的建议。`POST /api/assistant/routes` 或 MCP `proofbridge_propose_project_route` 保存 `requestId`、`projectId`、`taskId`、`requirementVersion`、`prompt`。同一个请求重复提交返回原建议。
-- `POST /api/assistant/routes/{routeID}/accept` 采用建议并调用正常的项目任务入口。运行记录接受对应用户指令时，同一事务记录路线和原 `runId`。`POST /api/assistant/routes/{routeID}/reject` 关闭待处理建议。需求已修订时，采用操作返回项目版本冲突。
+- `POST /api/assistant/routes/{routeID}/accept` 采用建议并调用正常的项目任务入口。用户指令、项目快照、可派发任务图和建议回执在同一事务提交，并记录原 `runId`。`POST /api/assistant/routes/{routeID}/reject` 关闭待处理建议。需求已修订时，采用操作返回项目版本冲突。
+
+更换默认 Assistant 所在机器的桌面流程列入后续切片。显式更换会保留原有对话供查阅。
 
 ## 实现步骤与验收
 

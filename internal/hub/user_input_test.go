@@ -309,7 +309,7 @@ func TestUserInputStartRequiresV3BridgeAndBrowserCapability(t *testing.T) {
 			agent := nativeUserInputTestAgent(agentID, version)
 			s.pool.RegisterAgent(agent)
 			defer s.pool.UnregisterAgent(agentID, agent)
-			if err := s.startOrchestration(context.Background(), run, orchestrationStartRequest{Prompt: "task", Mode: "collaboration", NativeUserInputClientVersion: 3}, nil, false); err != nil {
+			if err := s.startOrchestration(context.Background(), run, orchestrationStartRequest{Prompt: "task", Mode: "collaboration", NativeUserInputClientVersion: 3}, nil, false, false); err != nil {
 				t.Fatal(err)
 			}
 			select {

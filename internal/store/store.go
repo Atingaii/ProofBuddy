@@ -2145,6 +2145,22 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id, status, errText, usageJ
 }
 
 func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchestrationRunParams) (OrchestrationRun, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationRun{}, err
+	}
+	defer tx.Rollback()
+	run, err := createOrchestrationRunTx(ctx, tx, time.Now().Unix(), params)
+	if err != nil {
+		return OrchestrationRun{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationRun{}, err
+	}
+	return run, nil
+}
+
+func createOrchestrationRunTx(ctx context.Context, tx *sql.Tx, now int64, params CreateOrchestrationRunParams) (OrchestrationRun, error) {
 	if params.UserID == "" || params.AgentID == "" {
 		return OrchestrationRun{}, errors.New("user id and agent id are required")
 	}
@@ -2195,7 +2211,6 @@ func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchest
 	if err != nil {
 		return OrchestrationRun{}, err
 	}
-	now := time.Now().Unix()
 	run := OrchestrationRun{
 		ExecutionMode:           params.ExecutionMode,
 		Template:                params.Template,
@@ -2218,11 +2233,6 @@ func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchest
 		CreatedAt:               now,
 		UpdatedAt:               now,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return OrchestrationRun{}, err
-	}
-	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO orchestration_runs
 			(id, user_id, agent_id, title, mode, worker_pair, first_cli, profile, verification_mode, prompt, cwd, codex_thread_ids_json, native_context_compaction, max_turns, status, files_json, created_at, updated_at, execution_mode, template)
@@ -2246,9 +2256,6 @@ func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchest
 		}
 	}
 	if err = bindAutomationSubmissionTx(ctx, tx, params.AutomationSubmissionID, run.UserID, run.ID); err != nil {
-		return OrchestrationRun{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return OrchestrationRun{}, err
 	}
 	return run, nil
@@ -2282,22 +2289,30 @@ func (s *Store) OrchestrationWorkerProfiles(ctx context.Context, runID string) (
 // SetOrchestrationWorkerProfiles replaces a run's private encrypted bindings.
 // An empty map deliberately clears prior bindings for an explicit reset.
 func (s *Store) SetOrchestrationWorkerProfiles(ctx context.Context, runID string, profiles map[string]protocol.WorkerProfileBinding) error {
+	return setOrchestrationWorkerProfiles(ctx, s.db, time.Now().Unix(), runID, profiles)
+}
+
+type orchestrationExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func setOrchestrationWorkerProfiles(ctx context.Context, exec orchestrationExecutor, now int64, runID string, profiles map[string]protocol.WorkerProfileBinding) error {
 	if runID == "" {
 		return errors.New("run id is required")
 	}
 	if len(profiles) == 0 {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM orchestration_worker_profiles WHERE run_id = ?`, runID)
+		_, err := exec.ExecContext(ctx, `DELETE FROM orchestration_worker_profiles WHERE run_id = ?`, runID)
 		return err
 	}
 	raw, err := json.Marshal(profiles)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		INSERT INTO orchestration_worker_profiles (run_id, profiles_json, updated_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(run_id) DO UPDATE SET profiles_json = excluded.profiles_json, updated_at = excluded.updated_at
-	`, runID, string(raw), time.Now().Unix())
+	`, runID, string(raw), now)
 	return err
 }
 
@@ -2625,6 +2640,10 @@ func (s *Store) CancelOrchestrationRunIfStillCanceling(ctx context.Context, id, 
 }
 
 func (s *Store) UpdateOrchestrationRunSettings(ctx context.Context, id, agentID, mode, workerPair, firstCLI, profile, verificationMode, cwd, nativeContextCompaction string, maxTurns int, files []OrchestrationFile) error {
+	return updateOrchestrationRunSettings(ctx, s.db, time.Now().Unix(), id, agentID, mode, workerPair, firstCLI, profile, verificationMode, cwd, nativeContextCompaction, maxTurns, files)
+}
+
+func updateOrchestrationRunSettings(ctx context.Context, exec orchestrationExecutor, now int64, id, agentID, mode, workerPair, firstCLI, profile, verificationMode, cwd, nativeContextCompaction string, maxTurns int, files []OrchestrationFile) error {
 	if id == "" || agentID == "" {
 		return errors.New("run id and agent id are required")
 	}
@@ -2649,8 +2668,7 @@ func (s *Store) UpdateOrchestrationRunSettings(ctx context.Context, id, agentID,
 	if err != nil {
 		return err
 	}
-	now := time.Now().Unix()
-	_, err = s.db.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		UPDATE orchestration_runs
 		SET agent_id = ?, mode = ?, worker_pair = ?, first_cli = ?, profile = ?, verification_mode = ?, cwd = ?, native_context_compaction = ?, max_turns = CASE WHEN execution_mode = 'dynamic' THEN 0 ELSE ? END, files_json = ?, finished_at = NULL, updated_at = ?
 		WHERE id = ?
@@ -2755,14 +2773,6 @@ func (s *Store) UpdateOrchestrationRunSessionStateWithClaude(ctx context.Context
 }
 
 func (s *Store) AddOrchestrationEvent(ctx context.Context, event OrchestrationEvent) (OrchestrationEvent, error) {
-	return s.addOrchestrationEvent(ctx, event, nil)
-}
-
-func (s *Store) AddProjectTaskPrompt(ctx context.Context, event OrchestrationEvent, scope *ProjectTaskExecution) (OrchestrationEvent, error) {
-	return s.addOrchestrationEvent(ctx, event, scope)
-}
-
-func (s *Store) addOrchestrationEvent(ctx context.Context, event OrchestrationEvent, scope *ProjectTaskExecution) (OrchestrationEvent, error) {
 	if event.RunID == "" || event.Kind == "" {
 		return OrchestrationEvent{}, errors.New("run id and kind are required")
 	}
@@ -2775,11 +2785,6 @@ func (s *Store) addOrchestrationEvent(ctx context.Context, event OrchestrationEv
 	event, err = insertOrchestrationEventTx(ctx, tx, event, now)
 	if err != nil {
 		return OrchestrationEvent{}, err
-	}
-	if scope != nil {
-		if err := bindProjectTaskPrompt(ctx, tx, event, *scope); err != nil {
-			return OrchestrationEvent{}, err
-		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE orchestration_runs SET updated_at=? WHERE id=?", now, event.RunID); err != nil {
 		return OrchestrationEvent{}, err

@@ -40,6 +40,7 @@ type orchestrationCreateRequest struct {
 	WorkerProfilePresetIDs       map[string]string            `json:"workerProfilePresetIds"`
 	WorkerProfileEfforts         map[string]string            `json:"workerProfileEfforts"`
 	WorkerProfileModels          map[string]string            `json:"workerProfileModels"`
+	RestartNativeTasks           []string                     `json:"restartNativeTasks,omitempty"`
 	ProjectTask                  *store.ProjectTaskExecution  `json:"-"`
 }
 
@@ -66,6 +67,8 @@ type orchestrationStartRequest struct {
 	WorkerProfiles               map[string]protocol.WorkerProfileBinding
 	WorkerProfileEfforts         map[string]string
 	ProjectTask                  *store.ProjectTaskExecution
+	DurableContinuation          *store.DurableOrchestrationContinuation
+	RestartNativeTasks           []string
 }
 
 const orchestrationCancelAckTimeout = 5 * time.Second
@@ -1413,9 +1416,9 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
-func (s *Server) startOrchestration(ctx context.Context, run store.OrchestrationRun, req orchestrationStartRequest, contextParts []string, resume bool) error {
-	message := store.OrchestrationEvent{
-		RunID:   run.ID,
+func orchestrationUserPromptEvent(runID string, req orchestrationStartRequest) store.OrchestrationEvent {
+	return store.OrchestrationEvent{
+		RunID:   runID,
 		Kind:    "user.message",
 		Source:  "user",
 		Role:    "user",
@@ -1423,20 +1426,9 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		Status:  store.OrchestrationQueued,
 		Data:    orchestrationUserMessageData(req.Files),
 	}
-	var event store.OrchestrationEvent
-	var err error
-	if scope := req.ProjectTask; scope != nil {
-		event, err = s.store.AddProjectTaskPrompt(ctx, message, scope)
-	} else {
-		event, err = s.store.AddOrchestrationEvent(ctx, message)
-	}
-	if err != nil {
-		return err
-	}
-	s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
-	if err := s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationRunning, ""); err != nil {
-		slog.Error("[hub] update orchestration status failed", "run_id", run.ID, "error", err)
-	}
+}
+
+func (s *Server) orchestrationStartPayload(ctx context.Context, run store.OrchestrationRun, req orchestrationStartRequest, contextParts []string, resume bool) protocol.OrchestrationStartPayload {
 	payload := protocol.OrchestrationStartPayload{
 		ExecutionMode: req.ExecutionMode, Template: run.Template, RunID: run.ID,
 		Mode:                    req.Mode,
@@ -1446,7 +1438,6 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		TaskPrompt:              req.Prompt,
 		Context:                 strings.Join(cleanContextParts(contextParts), "\n\n"),
 		Resume:                  resume,
-		PromptSeq:               event.Seq,
 		MaxTurns:                req.MaxTurns,
 		MaxTurnsRequested:       req.MaxTurnsRequested,
 		CWD:                     req.CWD,
@@ -1462,6 +1453,7 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		NativeContextCompaction: req.NativeContextCompaction,
 		PlanWorkspace:           req.PlanWorkspace,
 		WorkerProfiles:          req.WorkerProfiles,
+		RestartNativeTasks:      req.RestartNativeTasks,
 	}
 	if scope := req.ProjectTask; scope != nil {
 		payload.ProjectTask = &protocol.ProjectTaskRef{TaskID: scope.TaskID, RequirementVersion: scope.RequirementVersion}
@@ -1472,13 +1464,37 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 			payload.NativeUserInputProtocolVersion = 3
 		}
 	}
-	if run.Template != "" || req.ProjectTask != nil || s.durableTaskGraphEnabled(run.AgentID) {
-		if err := s.createAndDispatchTaskGraph(ctx, run, payload); err != nil {
-			_ = s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationFailed, err.Error())
+	return payload
+}
+
+func (s *Server) startOrchestration(ctx context.Context, run store.OrchestrationRun, req orchestrationStartRequest, contextParts []string, resume, durable bool) error {
+	message := orchestrationUserPromptEvent(run.ID, req)
+	payload := s.orchestrationStartPayload(ctx, run, req, contextParts, resume)
+	if durable {
+		version, err := s.orchestrationInputVersion(ctx, run.ID)
+		if err != nil {
 			return err
 		}
+		payload.InputVersion = version
+		event, graph, err := s.store.AcceptDurableOrchestrationPrompt(ctx, message, req.ProjectTask, req.DurableContinuation, func(promptSeq int64) (store.OrchestrationTaskGraphDefinition, error) {
+			payload.PromptSeq = promptSeq
+			return defineOrchestrationTaskGraph(payload)
+		})
+		if err != nil {
+			return err
+		}
+		s.publishDurableOrchestrationStart(ctx, run, event, graph)
 		return nil
 	}
+	event, err := s.store.AddOrchestrationEvent(ctx, message)
+	if err != nil {
+		return err
+	}
+	s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
+	if err := s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationRunning, ""); err != nil {
+		slog.Error("[hub] update orchestration status failed", "run_id", run.ID, "error", err)
+	}
+	payload.PromptSeq = event.Seq
 	if err := s.pool.SendToAgent(run.AgentID, protocol.MustEnvelope(protocol.TypeOrchestrationStart, "", payload)); err != nil {
 		_ = s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationFailed, err.Error())
 		_, _ = s.store.AddOrchestrationEvent(ctx, store.OrchestrationEvent{
@@ -1497,6 +1513,15 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		return err
 	}
 	return nil
+}
+
+func (s *Server) publishDurableOrchestrationStart(ctx context.Context, run store.OrchestrationRun, event store.OrchestrationEvent, graph store.OrchestrationTaskGraph) {
+	s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
+	s.dispatchAcceptedTaskGraph(ctx, run, graph)
+}
+
+func (s *Server) usesDurableOrchestrationGraph(run store.OrchestrationRun, req orchestrationStartRequest) bool {
+	return run.Template != "" || req.ProjectTask != nil || s.durableTaskGraphEnabled(run.AgentID)
 }
 
 func (s *Server) validateOrchestrationCapabilities(agentID, workerPair string) error {

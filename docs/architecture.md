@@ -22,6 +22,9 @@ The versioned [collaboration template](adr/036-collaboration-template-bindings.m
 uses the durable graph for Codex and Claude implementation and Antigravity
 review. Each graph lane restores its last confirmed native binding. Review
 evidence keeps the structured exit code and actual ACP prompt usage.
+Explicit recovery can recreate a selected task's native context in the same
+public run. On project reviews, stateless verifiers receive the complete frozen
+requirements and approved sources. See [ADR 042](adr/042-native-lane-recovery-and-audit-input.md).
 [Project work](features/project-work.md) binds an owned machine directory,
 immutable requirement revisions, task prompts and delivery evidence to the
 same account. The Hub stores the user's explicit acceptance separately from
@@ -31,6 +34,8 @@ approved sources, the requirement revision and the exact snapshot used by each
 new task instruction. Resumable native lanes receive changes from their own
 previous successful instruction. [Default Assistant](features/default-assistant.md)
 reuses an owned chat session and records user-adopted task proposals.
+The durable graph, accepted prompt, and any project snapshot or Assistant
+receipt commit together before dispatch. See [ADR 041](adr/041-atomic-durable-prompt-dispatch.md).
 [Action Inbox](features/action-inbox.md) projects live native interactions and
 project deliveries into one account-scoped view.
 [Runtime asset sync](features/runtime-asset-sync.md) sends OpenCode-compatible

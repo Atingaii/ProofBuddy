@@ -93,10 +93,43 @@ func TestAssistantRouteProposalAdoptsOnlyMatchingTaskVersionOnce(t *testing.T) {
 	if duplicate["id"] != id {
 		t.Fatalf("proposal retry created another route: %#v", duplicate)
 	}
+	// Reserve the real run, then reject an invalid graph after its transaction
+	// has tentatively written the task prompt, snapshot and route receipt.
+	scope, err := st.ProjectTaskExecution(ctx, uid, project.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := st.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
+		ExecutionMode: "bounded", UserID: uid, AgentID: agent.ID, Mode: "collaboration", Prompt: "An older unaccepted instruction",
+		CWD: project.CWD, MaxTurns: 1, ProjectTask: &scope,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope.AssistantRouteID = id
+	if _, _, err := st.AcceptDurableOrchestrationPrompt(ctx, store.OrchestrationEvent{RunID: reserved.ID, Kind: "user.message", Content: input.Prompt}, &scope, nil,
+		func(int64) (store.OrchestrationTaskGraphDefinition, error) {
+			return store.OrchestrationTaskGraphDefinition{PayloadJSON: "{}", PayloadDigest: "invalid-topology"}, nil
+		}); err == nil {
+		t.Fatal("an invalid graph accepted the route")
+	}
+	stillPending, err := st.AssistantRoute(ctx, uid, id)
+	if err != nil || stillPending.State != "pending" || stillPending.RunID != "" {
+		t.Fatalf("failed graph left a receipt: %+v, %v", stillPending, err)
+	}
+	if events, err := st.ListOrchestrationEvents(ctx, reserved.ID, 10); err != nil || len(events) != 0 {
+		t.Fatalf("failed graph left an accepted instruction: %+v, %v", events, err)
+	}
+	if _, err := st.ProjectContextSnapshot(ctx, reserved.ID, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("failed graph left a snapshot: %v", err)
+	}
 	accepted := authedJSON(t, s, uid, http.MethodPost, path+id+"/accept", nil, http.StatusOK)["route"].(map[string]any)
 	replayed := authedJSON(t, s, uid, http.MethodPost, path+id+"/accept", nil, http.StatusOK)["route"].(map[string]any)
-	if accepted["state"] != "applied" || accepted["runId"] != replayed["runId"] || accepted["promptSeq"] != replayed["promptSeq"] || len(conn.send) != 1 {
+	if accepted["state"] != "applied" || accepted["runId"] != reserved.ID || accepted["runId"] != replayed["runId"] || accepted["promptSeq"] != replayed["promptSeq"] || len(conn.send) != 1 {
 		t.Fatalf("acceptance did not retain a single prompt: %#v replay=%#v frames=%d", accepted, replayed, len(conn.send))
+	}
+	if recovered, err := st.OrchestrationRunByID(ctx, reserved.ID, uid); err != nil || recovered.Prompt != input.Prompt {
+		t.Fatalf("recovered run kept the old unaccepted instruction: %+v, %v", recovered, err)
 	}
 	delivered := decodeTaskDispatchPayload(t, <-conn.send)
 	if delivered.ProjectTask == nil || delivered.ProjectTask.TaskID != task.ID || delivered.PromptSeq != int64(accepted["promptSeq"].(float64)) || delivered.RunID != accepted["runId"] || delivered.TaskPrompt != input.Prompt {

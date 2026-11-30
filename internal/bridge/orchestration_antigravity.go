@@ -43,6 +43,9 @@ func (state *orchestrationSessionState) restoreTaskBinding(binding *protocol.Tas
 		}
 		slot := normalizeClaudeWorkerSlot(binding.Slot)
 		state.ClaudeSessionIDs[slot] = binding.SessionID
+		if slot == orchestrationClaudeDefaultSlot {
+			state.ClaudeSessionID = binding.SessionID
+		}
 		state.setClaudeStarted(slot, true)
 	case protocol.ChatRuntimeAntigravity:
 		state.ACPSessionID = binding.SessionID

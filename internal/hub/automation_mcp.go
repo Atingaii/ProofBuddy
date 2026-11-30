@@ -36,7 +36,7 @@ var automationTools = []automationToolDefinition{
 	{"update_preferences", "Save defaults only when the user asks to remember them. Does not edit native CLI settings.", "scope data expectedVersion", "data expectedVersion", true},
 	{"preview_run", "Resolve endpoint, collaboration template, model configuration and monitoring before starting. Does not execute project commands.", "endpointId agentId cwd executionPresetId prompt template mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode", "prompt", false},
 	{"start_run", "Start work on your connected Bridge. Use one stable clientRequestId for retries; returns immediately.", "clientRequestId endpointId agentId cwd executionPresetId prompt title template mode workerPair firstCli profile verificationMode executionMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels nativeContextCompaction monitoringMode", "clientRequestId prompt", true},
-	{"continue_run", "Continue the SAME run: explicit follow_up after it ended, or live_instruction while active. Never answer native questions with this tool.", "runId operation clientRequestId messageId deliveryMode prompt endpointId agentId cwd executionPresetId template mode workerPair firstCli profile verificationMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels monitoringMode", "runId operation prompt", true},
+	{"continue_run", "Continue the SAME run: explicit follow_up after it ended, or live_instruction while active. Use restartNativeTasks only after explicit authorization to recreate named native task contexts.", "runId operation clientRequestId messageId deliveryMode prompt endpointId agentId cwd executionPresetId template mode workerPair firstCli profile verificationMode maxTurns workerProfilePresetIds workerProfileEfforts workerProfileModels monitoringMode restartNativeTasks", "runId operation prompt", true},
 	{"list_runs", "Read your task history using bounded filters and a continuation cursor.", "endpointId status query cursor limit", "", false},
 	{"get_run", "Read current state or the immutable result of a particular submission; completed is not verification pass.", "runId submissionId", "runId", false},
 	{"get_run_events", "Read a bounded page of task events. Follow nextSeq and hasMore; do not infer pending native questions from logs.", "runId afterSeq limit", "runId", false},
@@ -59,7 +59,7 @@ func automationInputSchema(d automationToolDefinition) map[string]any {
 			typ = "boolean"
 		case "config", "data", "workerProfilePresetIds", "workerProfileEfforts", "workerProfileModels", "answers":
 			typ = "object"
-		case "pendingDecisions", "pendingSubmissions":
+		case "pendingDecisions", "pendingSubmissions", "restartNativeTasks":
 			typ = "array"
 		}
 		p := map[string]any{"type": typ}
@@ -74,6 +74,10 @@ func automationInputSchema(d automationToolDefinition) map[string]any {
 		case "workerProfilePresetIds", "workerProfileEfforts", "workerProfileModels":
 			p["additionalProperties"] = map[string]any{"type": "string"}
 			p["description"] = "Map by worker slot: claude/codex for claude-codex, codex-a/codex-b for codex-codex, claude-a/claude-b for claude-claude. Use only options returned by list_model_options; preset ID __official__ selects native login."
+		case "restartNativeTasks":
+			p["items"] = map[string]any{"type": "string"}
+			p["maxItems"] = 8
+			p["description"] = "Explicit follow-up only. Task names in its first round, including planning when enabled. Other tasks keep their sessions."
 		case "answers":
 			p["description"] = "Map from the authoritative question ID to the user's selected option IDs or custom text; never guess answers."
 			p["additionalProperties"] = map[string]any{"type": "object", "properties": map[string]any{"optionIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "customText": map[string]any{"type": "string"}}, "additionalProperties": false}

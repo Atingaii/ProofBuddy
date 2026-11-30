@@ -24,13 +24,17 @@
 | 办理修订 | `POST /api/projects/{projectID}/requirements/{requirementID}/revisions` | `baseVersion`, `specification`, `reason`, `affectedTaskIds` |
 | 新建任务 | `POST /api/projects/{projectID}/tasks` | `title`, `goal`, `requirementId`（可选） |
 | 读取项目任务和绑定运行 | `GET /api/projects/{projectID}/tasks/{taskID}` | 无请求参数 |
-| 启动或续接项目任务 | `POST /api/projects/{projectID}/tasks/{taskID}/runs` | `requirementVersion`, `prompt`, `template`, `maxTurns` |
+| 启动或续接项目任务 | `POST /api/projects/{projectID}/tasks/{taskID}/runs` | `requirementVersion`, `prompt`, `template`, `maxTurns`, 可选 `restartNativeTasks` |
 | 读取交付历史 | `GET /api/projects/{projectID}/tasks/{taskID}/deliveries` | `beforeId` 可选游标 |
 | 提交已核查的交付 | `POST /api/projects/{projectID}/tasks/{taskID}/deliveries` | `head`, `requirementVersion` |
 | 所有者验收指定交付 | `POST /api/projects/{projectID}/tasks/{taskID}/deliveries/{deliveryID}/accept` | 无请求参数 |
 
 接受新指令需要 Bridge 上报 `projectTasks >= 2`。各条指令都保存对应版本的
 [输入快照](project-knowledge.md)。已经接受并冻结的低版本任务仍可读取并按原载荷派发。
+需要重建丢失的原生会话时，显式传入要恢复的任务节点，见 [ADR 042](../adr/042-native-lane-recovery-and-audit-input.md)。
+
+桌面交付后续切片会在任务详情展示当前可提交的核验版本及任务状态，补齐交付拒收，
+并为只有一种原生 CLI 的机器提供可选工作器组合。现有运行延续各自的已保存配置。
 
 ## 从任务启动或继续
 

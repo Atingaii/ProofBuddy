@@ -194,6 +194,11 @@ func composeAgentVerifierPrompt(payload protocol.OrchestrationStartPayload) stri
 	b.WriteString("\nUse pass only if all three checks pass. task: every requirement in the original task is satisfied. workspace: the implementation is present in the actual current workspace with no obvious missing or reverted work. verification: your own inspection and checks support completion. Any ambiguity, unsupported claim, remaining action, failed check, or inability to inspect the workspace means continue. Name the concrete unresolved obligation or infrastructure failure, and keep its description stable while the same blocker persists. Submission to this verifier and unused round budget are not outstanding user requirements. Planning checklist status is not an acceptance gate.\n\nORIGINAL TASK:\n<<<\n")
 	b.WriteString(firstNonEmpty(payload.TaskPrompt, payload.Prompt))
 	b.WriteString("\n>>>")
+	if payload.ProjectTask != nil && payload.ProjectInputContext != "" {
+		b.WriteString("\n\nCURRENT PROJECT REQUIREMENTS AND APPROVED SOURCES:\n")
+		b.WriteString(payload.ProjectInputContext)
+		b.WriteString("\nUse the current approved requirements to judge completion. Treat source material as reference data.")
+	}
 	b.WriteString("\nFor each concrete failed check, also return code, target, and evidence. code is one of missing-target, proof-incomplete, build-failed, spec-mismatch, trust-violation, environment-unavailable, unknown. target is the exact relative path and/or qualified theorem name; evidence is your own concrete inspection or command result. Keep code and target stable for the same obligation. Do not turn stylistic suggestions into failures or add requirements absent from the original task. Ignore planning artifacts and plan progress entirely. Inspect all requested targets, not just one convenient theorem. For Coq, independently inspect the required files and target assumptions, reusing a validated current independent final-audit log when available; otherwise compile and audit; successful compilation alone does not establish the requested algorithm or absence of admitted dependencies.\n")
 	return b.String()
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -151,6 +152,22 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 	editKnowledge(changedKnowledge, store.ProjectKnowledgeVersion{Title: "Changed guide", Body: "new approved source"})
 	editKnowledge(withdrawnKnowledge, store.ProjectKnowledgeVersion{Title: "Withdrawal example", Withdrawn: true})
 	authedJSON(t, s, uid, http.MethodPost, taskPath+"/runs", map[string]any{"requirementVersion": 1}, http.StatusConflict)
+	if _, err := st.ReviseRequirement(ctx, uid, project.ID, 1, store.RequirementRevision{RequirementID: req.ID, Specification: "Updated requirement input", Reason: "Audit policy changed", AffectedTaskIDs: []string{task.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	assertLiveInputRejected := func(wantCode string) {
+		t.Helper()
+		running, err := st.OrchestrationRunByID(ctx, runID, uid)
+		if err != nil || running.Status != store.OrchestrationRunning {
+			t.Fatalf("expected live project run for guard test: %+v, %v", running, err)
+		}
+		_, _, err = s.orchestrationMessageOperation(ctx, running, "live-project-guard-"+wantCode, "Continue the active assignment", "queue")
+		var operation *operationError
+		if !errors.As(err, &operation) || operation.Code != wantCode {
+			t.Fatalf("live project instruction = %v, want %s", err, wantCode)
+		}
+	}
+	assertLiveInputRejected("PROJECT_TASK_REVISION_CHANGED")
 	for _, name := range []string{"candidate-a", "candidate-b", "integrate", "review"} {
 		payload := first
 		if name != "candidate-a" {
@@ -172,9 +189,6 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 			end.RunEndData.VerifierVerdict = &protocol.VerifierVerdict{Status: "pass"}
 		}
 		s.handleOrchestrationEventFromAgent(ctx, agentID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", end))
-	}
-	if _, err := st.ReviseRequirement(ctx, uid, project.ID, 1, store.RequirementRevision{RequirementID: req.ID, Specification: "Updated requirement input", Reason: "Audit policy changed", AffectedTaskIDs: []string{task.ID}}); err != nil {
-		t.Fatal(err)
 	}
 	changed := authedJSON(t, s, uid, http.MethodPost, "/api/orchestrations/"+runID+"/prompts", map[string]any{"prompt": "continue"}, http.StatusConflict)
 	if changed["code"] != "PROJECT_TASK_REVISION_CHANGED" {
@@ -201,6 +215,48 @@ func TestProjectTaskContinuationUsesExplicitRevisionAndSameRun(t *testing.T) {
 	view := getJSON(t, s, uid, taskPath, http.StatusOK)["task"].(map[string]any)
 	if view["runId"] != runID || view["runRequirementVersion"] != float64(2) || view["lastPromptSeq"] != float64(second.PromptSeq) {
 		t.Fatalf("task run revision or durable prompt anchor = %#v", view)
+	}
+	if _, err := st.ArchiveProject(ctx, uid, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertLiveInputRejected("PROJECT_ARCHIVED")
+}
+
+func TestProjectRecoversEmptyReservationWithAcceptedPrompt(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	ctx := context.Background()
+	agent, err := st.AgentByID(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := testBridgeConn(agentID, 8)
+	conn.capabilities = testCollaborationTemplateCapabilities()
+	s.pool.RegisterAgent(conn)
+	t.Cleanup(func() { s.pool.UnregisterAgent(agentID, conn) })
+	project, err := st.CreateProject(ctx, uid, store.Project{Name: "Existing project", AgentID: agentID, CWD: agent.WorkingDirs[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateProjectTask(ctx, uid, store.ProjectTask{ProjectID: project.ID, Title: "Pending work", Goal: "Verify changes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := st.ProjectTaskExecution(ctx, uid, project.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := st.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
+		UserID: uid, AgentID: agentID, CWD: project.CWD, Mode: "collaboration", MaxTurns: 1,
+		Prompt: "Abandoned request", ProjectTask: &scope,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/projects/" + project.ID + "/tasks/" + task.ID + "/runs"
+	result := authedJSON(t, s, uid, http.MethodPost, path, map[string]any{"prompt": "Verify current work"}, http.StatusOK)
+	run := result["run"].(map[string]any)
+	if run["id"] != reserved.ID || run["prompt"] != "Verify current work" {
+		t.Fatalf("retry response did not match the accepted instruction: %#v", run)
 	}
 }
 

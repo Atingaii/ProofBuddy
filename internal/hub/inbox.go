@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/rollout"
 	"github.com/tencent/codex-bridge/internal/serverutil"
 	"github.com/tencent/codex-bridge/internal/store"
 )
@@ -43,7 +44,8 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string)
 	for _, item := range s.inboxSnapshots(ctx, uid, runs) {
 		if !item.Available {
 			unavailable = append(unavailable, item.ID)
-		} else if len(item.Approvals) > 0 || len(item.Questions) > 0 {
+		}
+		if len(item.Approvals) > 0 || len(item.Questions) > 0 {
 			interactions = append(interactions, item)
 		}
 	}
@@ -56,6 +58,8 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string)
 func (s *Server) inboxSnapshots(parent context.Context, uid string, runs []store.InboxRun) []inboxRunSnapshot {
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
+	user, userErr := s.store.UserByID(ctx, uid)
+	questionsEnabled := userErr == nil && s.featureEnabled(rollout.FeatureNativeUserInput, user)
 	results := make([]inboxRunSnapshot, len(runs))
 	concurrency := make(chan struct{}, 6)
 	var pending sync.WaitGroup
@@ -73,14 +77,20 @@ func (s *Server) inboxSnapshots(parent context.Context, uid string, runs []store
 			if err != nil || !ok {
 				return
 			}
-			current, err := s.store.OrchestrationRunByID(ctx, run.ID, uid)
+			// Recheck status even after the Bridge polling budget expires.
+			statusCtx, cancel := context.WithTimeout(parent, time.Second)
+			defer cancel()
+			current, err := s.store.OrchestrationRunByID(statusCtx, run.ID, uid)
 			if err != nil {
 				return
 			}
-			results[i].Available = true
 			if current.Status != store.OrchestrationRunning && current.Status != store.OrchestrationQueued {
+				results[i].Available = true
 				return
 			}
+			questionsExpected := questionsEnabled && snapshot.questionsExpected
+			results[i].Available = (!snapshot.approvalsExpected || snapshot.ApprovalsAvailable) &&
+				(!questionsExpected || snapshot.QuestionsAvailable)
 			if snapshot.Approvals != nil && len(snapshot.Approvals.Requests) > 0 {
 				results[i].Approvals = snapshot.Approvals.Requests
 			}

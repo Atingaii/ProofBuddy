@@ -158,6 +158,8 @@ type automationInteractionResult struct {
 	Approvals          *protocol.ApprovalSnapshotPayload  `json:"approvals,omitempty"`
 	Questions          *protocol.UserInputSnapshotPayload `json:"questions,omitempty"`
 	NeedsAttention     bool                               `json:"needsAttention"`
+	approvalsExpected  bool
+	questionsExpected  bool
 }
 
 func (s *Server) automationGetInteractions(ctx context.Context, uid, runID string) (any, error) {
@@ -169,46 +171,68 @@ func (s *Server) automationGetInteractions(ctx context.Context, uid, runID strin
 	if !online || caps == nil {
 		return nil, errors.New("INTERACTION_UNAVAILABLE: endpoint is offline; outstanding requests cannot be reconstructed from history")
 	}
-	result := automationInteractionResult{RunID: runID}
-	if caps.AutomationInteractions >= 1 {
-		result.ApprovalsAvailable = true
-		id := store.NewID("aps")
-		env, err := s.automationInteractionExchange(ctx, run.AgentID, runID, "approval_sync:"+id, protocol.MustEnvelope(protocol.TypeApprovalSync, "", protocol.ApprovalSyncPayload{RunID: runID, SyncID: id}))
-		if err != nil {
-			return nil, err
-		}
-		snapshot, err := protocol.Decode[protocol.ApprovalSnapshotPayload](env)
-		if err != nil {
-			return nil, err
-		}
-		if snapshot.Error != "" {
-			return nil, fmt.Errorf("DELIVERY_UNKNOWN: %s", snapshot.Error)
-		}
-		result.Approvals = &snapshot
-		result.NeedsAttention = len(snapshot.Requests) > 0
+	result := automationInteractionResult{
+		RunID: runID, approvalsExpected: caps.AutomationInteractions >= 1,
+		questionsExpected: supportsNativeUserInputV3(caps, ""),
 	}
-	if s.nativeUserInputV3(run.AgentID, "") {
-		id := store.NewID("uis")
-		query := protocol.UserInputSyncPayload{RunID: runID, SyncID: id, ClientVersion: 3}
-		resultEnvelope, err := s.automationNativeExchange(ctx, uid, run, "question_sync:"+id, protocol.MustEnvelope(protocol.TypeUserInputSync, "", query))
-		if err != nil {
-			if !result.ApprovalsAvailable {
-				return nil, err
-			}
-		} else {
-			snapshot, err := protocol.Decode[protocol.UserInputSnapshotPayload](resultEnvelope)
-			if err != nil {
-				return nil, err
-			}
-			result.QuestionsAvailable = true
-			result.Questions = &snapshot
-			result.NeedsAttention = result.NeedsAttention || len(snapshot.Requests) > 0
-		}
+	var queries sync.WaitGroup
+	var approvalErr, questionErr error
+	if result.approvalsExpected {
+		queries.Go(func() {
+			result.Approvals, approvalErr = s.automationApprovalSnapshot(ctx, run)
+		})
 	}
+	if result.questionsExpected {
+		queries.Go(func() {
+			result.Questions, questionErr = s.automationQuestionSnapshot(ctx, uid, run)
+		})
+	}
+	queries.Wait()
+	result.ApprovalsAvailable = result.Approvals != nil
+	result.QuestionsAvailable = result.Questions != nil
 	if !result.ApprovalsAvailable && !result.QuestionsAvailable {
+		if err := errors.Join(approvalErr, questionErr); err != nil {
+			return nil, err
+		}
 		return nil, errors.New("INTERACTION_UNAVAILABLE: endpoint needs the automation approval or native input v3 capability")
 	}
+	result.NeedsAttention = (result.ApprovalsAvailable && len(result.Approvals.Requests) > 0) ||
+		(result.QuestionsAvailable && len(result.Questions.Requests) > 0)
 	return result, nil
+}
+
+func (s *Server) automationApprovalSnapshot(ctx context.Context, run store.OrchestrationRun) (*protocol.ApprovalSnapshotPayload, error) {
+	id := store.NewID("aps")
+	query := protocol.ApprovalSyncPayload{RunID: run.ID, SyncID: id}
+	env, err := s.automationInteractionExchange(ctx, run.AgentID, run.ID, "approval_sync:"+id, protocol.MustEnvelope(protocol.TypeApprovalSync, "", query))
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := protocol.Decode[protocol.ApprovalSnapshotPayload](env)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.Error != "" {
+		return nil, fmt.Errorf("DELIVERY_UNKNOWN: %s", snapshot.Error)
+	}
+	return &snapshot, nil
+}
+
+func (s *Server) automationQuestionSnapshot(ctx context.Context, uid string, run store.OrchestrationRun) (*protocol.UserInputSnapshotPayload, error) {
+	id := store.NewID("uis")
+	query := protocol.UserInputSyncPayload{RunID: run.ID, SyncID: id, ClientVersion: 3}
+	env, err := s.automationNativeExchange(ctx, uid, run, "question_sync:"+id, protocol.MustEnvelope(protocol.TypeUserInputSync, "", query))
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := protocol.Decode[protocol.UserInputSnapshotPayload](env)
+	if err != nil {
+		return nil, err
+	}
+	if snapshot.ReconcileError != "" {
+		return nil, errors.New(snapshot.ReconcileError)
+	}
+	return &snapshot, nil
 }
 
 type automationInteractionArguments struct {

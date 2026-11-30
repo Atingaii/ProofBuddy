@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,10 @@ func TestCollaborationPrivateNativeBindingStaysInStore(t *testing.T) {
 
 func TestCollaborationTemplateDispatchAndContinue(t *testing.T) {
 	s, st, userID, agentID := newOrchestrationTestServer(t)
-	s.rollouts = rollout.New(map[string]string{rollout.FeatureOrchestrationPlanWorkspace: "off"})
+	s.rollouts = rollout.New(map[string]string{
+		rollout.FeatureOrchestrationPlanWorkspace: "off",
+		rollout.FeatureNativeUserInput:            "on",
+	})
 	ctx := context.Background()
 	cwd := t.TempDir()
 	template := protocol.CollaborationTemplateThreeRuntimes
@@ -89,10 +93,11 @@ func TestCollaborationTemplateDispatchAndContinue(t *testing.T) {
 				t.Fatalf("generation %d payload for %s = %#v (task %#v)", generation, want.name, payload, task)
 			}
 			binding := protocol.TaskNativeBinding{Runtime: task.Runtime, Slot: task.WorkerSlot, SessionID: want.session, CWD: cwd}
-			if generation == 1 && payload.NativeBinding != nil {
+			reset := generation == 3 && task.Name == "candidate-a"
+			if (generation == 1 || reset) && (payload.NativeBinding != nil || payload.Resume) {
 				t.Fatalf("fresh lane reused an unrelated session: %#v", payload.NativeBinding)
 			}
-			if generation == 2 && (payload.NativeBinding == nil || *payload.NativeBinding != binding || !payload.Resume || payload.RunCWD != cwd) {
+			if generation > 1 && !reset && (payload.NativeBinding == nil || *payload.NativeBinding != binding || !payload.Resume || payload.RunCWD != cwd) {
 				t.Fatalf("follow-up did not resume its original lane: %#v", payload)
 			}
 			ref := &protocol.TaskAttemptRef{GraphID: payload.TaskGraph.ID, TaskID: task.ID, AttemptID: task.AttemptID, Name: task.Name, Role: task.Role, WorkerSlot: task.WorkerSlot, Runtime: task.Runtime, Round: payload.TaskGraph.Round, MaxRounds: payload.TaskGraph.MaxRounds, PayloadDigest: task.PayloadDigest}
@@ -124,6 +129,62 @@ func TestCollaborationTemplateDispatchAndContinue(t *testing.T) {
 	encoded, _ := json.Marshal(stats)
 	if !strings.Contains(string(encoded), `"cli":"antigravity"`) || !strings.Contains(string(encoded), `"reasoningTokens":4`) {
 		t.Fatalf("Antigravity usage was lost: %s", encoded)
+	}
+	authedJSON(t, s, userID, http.MethodPost, followUp, map[string]any{"prompt": "continue", "restartNativeTasks": []string{"another-run-task"}}, http.StatusBadRequest)
+	s.cfg.Automation.PublicURL = "https://lab.example.test"
+	access := getJSON(t, s, userID, "/api/automation/access", http.StatusOK)
+	server := httptest.NewServer(s.httpSrv.Handler)
+	defer server.Close()
+	session := automationSDKClient(t, server.URL+"/mcp", access["token"].(string))
+	continued := callAutomationSDK(t, session, "continue_run", map[string]any{
+		"runId": runID, "operation": "follow_up", "clientRequestId": "restart-candidate-a",
+		"prompt": "restart the candidate-a context", "restartNativeTasks": []string{"candidate-a"},
+	}, false)
+	if continued["runId"] != runID || continued["state"] != "accepted" || continued["promptSeq"].(float64) <= 0 {
+		t.Fatalf("MCP follow-up returned %#v", continued)
+	}
+	completeRound(3)
+}
+
+func TestNativeRecoveryAcceptsPlanningTasksAfterLaterRound(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	ctx := context.Background()
+	run, err := st.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
+		UserID: uid, AgentID: agentID, Mode: "collaboration", MaxTurns: 2,
+		Prompt: "Complete a planned task", Template: protocol.CollaborationTemplateThreeRuntimes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: run.ID, Mode: run.Mode, Round: 1, PlanWorkspace: true}
+	first, err := defineOrchestrationTaskGraph(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := st.CreateOrchestrationTaskGraph(ctx, run.ID, first.PayloadJSON, first.PayloadDigest, first.Tasks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload.Round = 2
+	second, err := defineOrchestrationTaskGraph(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := st.CreateNextOrchestrationTaskGraph(ctx, run.ID, graph.ID, second.PayloadJSON, second.PayloadDigest, second.Tasks); err != nil || !created {
+		t.Fatalf("second round created=%v, err=%v", created, err)
+	}
+	if err := st.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	run, err = st.OrchestrationRunByID(ctx, run.ID, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.validateNativeTaskRestarts(ctx, run, false, []string{"plan", "plan-review"}); err != nil {
+		t.Fatalf("planning tasks should return on continuation: %v", err)
+	}
+	if err := s.validateNativeTaskRestarts(ctx, run, false, []string{"plan", "plan"}); err == nil {
+		t.Fatal("duplicate native task names were accepted")
 	}
 }
 

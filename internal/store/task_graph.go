@@ -94,6 +94,118 @@ type CreateTaskSpec struct {
 	Dependencies  []int
 }
 
+type OrchestrationTaskGraphDefinition struct {
+	PayloadJSON   string
+	PayloadDigest string
+	Tasks         []CreateTaskSpec
+}
+
+type DurableOrchestrationContinuation struct {
+	Settings              OrchestrationRun
+	SubmissionID          string
+	ReplaceWorkerProfiles bool
+	WorkerProfiles        map[string]protocol.WorkerProfileBinding
+}
+
+var ErrOrchestrationRunActive = errors.New("orchestration run is still active")
+
+func (s *Store) CreateDurableOrchestrationRun(ctx context.Context, params CreateOrchestrationRunParams, message OrchestrationEvent,
+	define func(runID string, promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationRun, OrchestrationEvent, OrchestrationTaskGraph, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	run, err := createOrchestrationRunTx(ctx, tx, now, params)
+	if err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	message.RunID = run.ID
+	event, graph, err := acceptDurableOrchestrationPromptTx(ctx, tx, now, message, params.ProjectTask, nil, func(promptSeq int64) (OrchestrationTaskGraphDefinition, error) {
+		return define(run.ID, promptSeq)
+	})
+	if err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	run.Status = OrchestrationRunning
+	return run, event, graph, nil
+}
+
+// AcceptDurableOrchestrationPrompt commits the user's instruction together
+// with its graph. The definition callback only builds data from the assigned
+// event sequence and must not call the Store while the transaction is open.
+func (s *Store) AcceptDurableOrchestrationPrompt(ctx context.Context, event OrchestrationEvent, project *ProjectTaskExecution, continuation *DurableOrchestrationContinuation,
+	define func(promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationEvent, OrchestrationTaskGraph, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	defer tx.Rollback()
+	event, graph, err := acceptDurableOrchestrationPromptTx(ctx, tx, time.Now().Unix(), event, project, continuation, define)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	return event, graph, nil
+}
+
+func acceptDurableOrchestrationPromptTx(ctx context.Context, tx *sql.Tx, now int64, event OrchestrationEvent, project *ProjectTaskExecution, continuation *DurableOrchestrationContinuation,
+	define func(promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationEvent, OrchestrationTaskGraph, error) {
+	if event.Kind != "user.message" || event.RunID == "" {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, errors.New("durable task instruction requires a user message and run id")
+	}
+	if continuation != nil {
+		settings := continuation.Settings
+		if settings.ID != event.RunID {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, errors.New("durable continuation must use the original run")
+		}
+		claimed, err := claimAutomationRunForContinueTx(ctx, tx, now, event.RunID, settings.UserID, continuation.SubmissionID)
+		if err != nil {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+		}
+		if !claimed {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, ErrOrchestrationRunActive
+		}
+		if err := updateOrchestrationRunSettings(ctx, tx, now, settings.ID, settings.AgentID, settings.Mode, settings.WorkerPair, settings.FirstCLI,
+			settings.Profile, settings.VerificationMode, settings.CWD, settings.NativeContextCompaction, settings.MaxTurns, settings.Files); err != nil {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+		}
+		if continuation.ReplaceWorkerProfiles {
+			if err := setOrchestrationWorkerProfiles(ctx, tx, now, settings.ID, continuation.WorkerProfiles); err != nil {
+				return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+			}
+		}
+	}
+	event, err := insertOrchestrationEventTx(ctx, tx, event, now)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if project != nil {
+		if err := bindProjectTaskPrompt(ctx, tx, event, *project); err != nil {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+		}
+	}
+	definition, err := define(event.Seq)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	graph, _, err := createOrchestrationTaskGraphTx(ctx, tx, now, event.RunID, "", definition.PayloadJSON, definition.PayloadDigest, definition.Tasks)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_runs SET status = ?, error = NULL, updated_at = ?,
+		prompt = CASE WHEN ? = 1 THEN ? ELSE prompt END WHERE id = ?`, OrchestrationRunning, now, event.Seq, event.Content, event.RunID); err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	return event, graph, nil
+}
+
 // CreateOrchestrationTaskGraph persists the fixed topology and its initial
 // attempts atomically. Ready worker attempts are dispatching because the graph
 // is returned only for inclusion in the immediately following Bridge frame.
@@ -112,15 +224,25 @@ func (s *Store) CreateNextOrchestrationTaskGraph(ctx context.Context, runID, pre
 }
 
 func (s *Store) createOrchestrationTaskGraph(ctx context.Context, runID, previousGraphID, payloadJSON, payloadDigest string, specs []CreateTaskSpec) (OrchestrationTaskGraph, bool, error) {
-	if strings.TrimSpace(runID) == "" || strings.TrimSpace(payloadJSON) == "" || strings.TrimSpace(payloadDigest) == "" || len(specs) == 0 {
-		return OrchestrationTaskGraph{}, false, errors.New("run id, payload, and task specs are required")
-	}
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OrchestrationTaskGraph{}, false, err
 	}
 	defer tx.Rollback()
+	graph, created, err := createOrchestrationTaskGraphTx(ctx, tx, time.Now().Unix(), runID, previousGraphID, payloadJSON, payloadDigest, specs)
+	if err != nil || !created {
+		return graph, created, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationTaskGraph{}, false, err
+	}
+	return graph, true, nil
+}
+
+func createOrchestrationTaskGraphTx(ctx context.Context, tx *sql.Tx, now int64, runID, previousGraphID, payloadJSON, payloadDigest string, specs []CreateTaskSpec) (OrchestrationTaskGraph, bool, error) {
+	if strings.TrimSpace(runID) == "" || strings.TrimSpace(payloadJSON) == "" || strings.TrimSpace(payloadDigest) == "" || len(specs) == 0 {
+		return OrchestrationTaskGraph{}, false, errors.New("run id, payload, and task specs are required")
+	}
 	var runStatus string
 	var deleteRequested int
 	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(delete_requested,0) FROM orchestration_runs WHERE id = ?`, runID).Scan(&runStatus, &deleteRequested); err != nil {
@@ -137,7 +259,7 @@ func (s *Store) createOrchestrationTaskGraph(ctx context.Context, runID, previou
 	}
 	var latestID string
 	var latestGeneration int
-	err = tx.QueryRowContext(ctx, `SELECT id, generation FROM orchestration_task_graphs WHERE run_id = ? ORDER BY generation DESC LIMIT 1`, runID).Scan(&latestID, &latestGeneration)
+	err := tx.QueryRowContext(ctx, `SELECT id, generation FROM orchestration_task_graphs WHERE run_id = ? ORDER BY generation DESC LIMIT 1`, runID).Scan(&latestID, &latestGeneration)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return OrchestrationTaskGraph{}, false, err
 	}
@@ -177,9 +299,6 @@ func (s *Store) createOrchestrationTaskGraph(ctx context.Context, runID, previou
 				return OrchestrationTaskGraph{}, false, err
 			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return OrchestrationTaskGraph{}, false, err
 	}
 	return graph, true, nil
 }

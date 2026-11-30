@@ -839,11 +839,30 @@ func (m *OrchestrationManager) cancelApprovals(runID string) {
 func (m *OrchestrationManager) run(ctx context.Context, payload protocol.OrchestrationStartPayload) {
 	runCWD := m.cwd(payload)
 	var taskRuntime string
+	var sessionState orchestrationSessionState
+	var confirmedBinding *protocol.TaskNativeBinding
+	emit := func(event protocol.OrchestrationEventPayload) {
+		if event.Kind == "run.error" || event.Kind == "run.cancelled" {
+			if event.RunEndData == nil || event.RunEndData.NativeBinding == nil {
+				binding := sessionState.taskBinding(payload, taskRuntime, runCWD)
+				if binding == nil {
+					binding = confirmedBinding
+				}
+				if binding != nil {
+					if event.RunEndData == nil {
+						event.RunEndData = &protocol.RunEndData{}
+					}
+					event.RunEndData.NativeBinding = binding
+				}
+			}
+		}
+		m.emit(payload.RunID, event)
+	}
 	if payload.TaskGraph != nil && len(payload.TaskGraph.Tasks) == 1 {
 		task := payload.TaskGraph.Tasks[0]
 		taskRuntime = protocol.OrchestrationSlotCLI(payload.Template, task.WorkerSlot)
 		if task.Runtime != "" && task.Runtime != taskRuntime {
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+			emit(protocol.OrchestrationEventPayload{
 				Kind: "run.error", Status: store.OrchestrationFailed,
 				Error: "task runtime does not match a supported worker slot",
 			})
@@ -851,9 +870,10 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		}
 	}
 	if err := validateCollaborationTask(payload, taskRuntime, runCWD); err != nil {
-		m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
+		emit(protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
 		return
 	}
+	confirmedBinding = payload.NativeBinding
 	if payload.Template != "" || (payload.ProjectTask != nil && payload.TaskGraph != nil) {
 		defer m.closeNativeSession(payload.RunID)
 	}
@@ -861,14 +881,14 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	profile := normalizeOrchestrationProfile(payload.Profile)
 	verificationMode := protocol.NormalizeVerificationMode(payload.VerificationMode)
 	if verificationMode != protocol.VerificationModeAgent {
-		m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: "unsupported verification mode; choose agent verification"})
+		emit(protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: "unsupported verification mode; choose agent verification"})
 		return
 	}
 	var bootstrapNote string
 	if profile == bridgeprofiles.Formal() {
 		harness, err := prepareFormalProofHarness(m.cfg, payload, runCWD)
 		if err != nil {
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+			emit(protocol.OrchestrationEventPayload{
 				Kind:   "run.error",
 				Status: store.OrchestrationFailed,
 				Error:  err.Error(),
@@ -881,7 +901,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	} else {
 		preparedPrompt, _, err := PrepareOrchestrationPromptFiles(m.cfg, runCWD, payload.RunID, payload.Prompt, payload.Files)
 		if err != nil {
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+			emit(protocol.OrchestrationEventPayload{
 				Kind:   "run.error",
 				Status: store.OrchestrationFailed,
 				Error:  err.Error(),
@@ -922,7 +942,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	nativeSession.mu.Lock()
 	nativeSession.nativeContextCompaction = nativeContextCompaction
 	nativeSession.mu.Unlock()
-	sessionState := orchestrationSessionState{
+	sessionState = orchestrationSessionState{
 		WorkerPair:          workerPair,
 		CodexThreadIDs:      cleanCodexThreadIDs(payload.CodexThreadIDs),
 		CodexResumeModes:    map[string]string{},
@@ -935,7 +955,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	if taskRuntime == protocol.ChatRuntimeAntigravity {
 		command, err := antigravityOrchestrationCommand(m.cfg)
 		if err != nil {
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
+			emit(protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
 			return
 		}
 		sessionState.ACPRunner = NewACPRunner(m.cfg)
@@ -981,7 +1001,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	if binding := payload.NativeBinding; binding != nil {
 		sessionState.restoreTaskBinding(binding)
 	}
-	m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+	emit(protocol.OrchestrationEventPayload{
 		Kind:    "run.start",
 		Status:  store.OrchestrationRunning,
 		Content: fmt.Sprintf("Starting relay orchestration with %d CLI turns.", maxTurns),
@@ -1016,7 +1036,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		},
 	})
 	if bootstrapNote != "" {
-		m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+		emit(protocol.OrchestrationEventPayload{
 			Kind:     "turn.delta",
 			Source:   "bridge",
 			Severity: "info",
@@ -1041,7 +1061,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 	var projectEvidence *protocol.ProjectVerificationSnapshot
 	for turn := 1; turn <= maxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+			emit(protocol.OrchestrationEventPayload{
 				Kind:   "run.cancelled",
 				Status: store.OrchestrationCanceled,
 				Error:  "canceled",
@@ -1075,7 +1095,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		prompt += leanAudit.turnGuidance(ctx, role, workerSlot)
 		resumeMode := plannedRelayResumeMode(cli, workerSlot, sessionState)
 		turnStartedAt := time.Now()
-		m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+		emit(protocol.OrchestrationEventPayload{
 			Kind:    "turn.start",
 			TurnID:  turnID,
 			Role:    role,
@@ -1150,7 +1170,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			record.Err = visibleCLIError(err)
 			history = append(history, record)
 			m.emitTurnUsage(payload.RunID, record)
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+			emit(protocol.OrchestrationEventPayload{
 				Kind:        "turn.end",
 				TurnID:      turnID,
 				Role:        role,
@@ -1163,7 +1183,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				Data:        relayTurnEndData(cli, workerSlot, sessionState),
 			})
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-				m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+				emit(protocol.OrchestrationEventPayload{
 					Kind:          "run.cancelled",
 					Status:        store.OrchestrationCanceled,
 					Error:         "canceled",
@@ -1172,7 +1192,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				})
 				return
 			}
-			m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+			emit(protocol.OrchestrationEventPayload{
 				Kind:          "run.error",
 				Status:        store.OrchestrationFailed,
 				CLI:           cli,
@@ -1193,7 +1213,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		if strings.TrimSpace(content) == "" {
 			content = relayTerminalContent([]orchestrationTurn{record})
 		}
-		m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+		emit(protocol.OrchestrationEventPayload{
 			Kind:        "turn.end",
 			TurnID:      turnID,
 			Role:        role,
@@ -1211,7 +1231,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 			sample := completionSample(payload, record, sourceBefore)
 			sample.Plateau = reviewerBoundary && completionPlateau(payload.CompletionHistory, sample)
 			if sample.Plateau {
-				m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "bridge.note", Source: "bridge", Role: "verifier", Content: "评审输出 token 连续下降并趋稳：正在独立验收；低消耗本身不会判定完成。", BridgeNoteData: &protocol.BridgeNoteData{Category: "completion-diagnostic"}})
+				emit(protocol.OrchestrationEventPayload{Kind: "bridge.note", Source: "bridge", Role: "verifier", Content: "评审输出 token 连续下降并趋稳：正在独立验收；低消耗本身不会判定完成。", BridgeNoteData: &protocol.BridgeNoteData{Category: "completion-diagnostic"}})
 			}
 			var verdict protocol.VerifierVerdict
 			var verifierAgents []agentVerifierResult
@@ -1246,7 +1266,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				})
 			}
 			if ctx.Err() != nil {
-				m.emit(payload.RunID, protocol.OrchestrationEventPayload{Kind: "run.cancelled", Status: store.OrchestrationCanceled, Error: "canceled"})
+				emit(protocol.OrchestrationEventPayload{Kind: "run.cancelled", Status: store.OrchestrationCanceled, Error: "canceled"})
 				return
 			}
 			if terminal, detail := incompleteAuditReason(verifierAgents); terminal != "" && verdict.Status != verifierVerdictPass {
@@ -1254,7 +1274,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 				verdict.Reason = reason
 				conclusion := verifiedRunConclusion(content, history, &verdict)
 				conclusion.VerificationStatus = "unknown"
-				m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+				emit(protocol.OrchestrationEventPayload{
 					Kind: "run.error", Status: store.OrchestrationFailed,
 					Error: reason, Content: reason,
 					RunEndData:    &protocol.RunEndData{TerminalReason: terminal, VerifierVerdict: &verdict, NativeBinding: sessionState.taskBinding(payload, taskRuntime, runCWD)},
@@ -1315,7 +1335,7 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		}
 		m.closeNativeSession(payload.RunID)
 	}
-	m.emit(payload.RunID, protocol.OrchestrationEventPayload{
+	emit(protocol.OrchestrationEventPayload{
 		Kind:          "run.end",
 		Status:        store.OrchestrationCompleted,
 		Content:       finalContent,

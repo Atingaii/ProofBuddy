@@ -800,25 +800,35 @@ func claudeSessionFileExists(cwd, sessionID string) bool {
 }
 
 // claudeProjectDir maps an absolute cwd to ~/.claude/projects/<encoded-cwd>.
-// Claude encodes the path by replacing path separators with dashes.
+// Claude replaces each non-ASCII-alphanumeric UTF-16 unit with a dash.
 func claudeProjectDir(cwd string) string {
 	return claudeProjectDirForConfig(cwd, "")
 }
 
 func claudeProjectDirForConfig(cwd, configDir string) string {
-	if strings.TrimSpace(configDir) != "" {
-		if cwd == "" {
-			return ""
-		}
-		encoded := strings.ReplaceAll(cwd, string(filepath.Separator), "-")
-		return filepath.Join(configDir, "projects", encoded)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || cwd == "" {
+	if cwd == "" {
 		return ""
 	}
-	encoded := strings.ReplaceAll(cwd, string(filepath.Separator), "-")
-	return filepath.Join(home, ".claude", "projects", encoded)
+	if strings.TrimSpace(configDir) == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		configDir = filepath.Join(home, ".claude")
+	}
+	var encoded strings.Builder
+	encoded.Grow(len(cwd))
+	for _, r := range cwd {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			encoded.WriteByte(byte(r))
+		case r > '\uFFFF':
+			encoded.WriteString("--")
+		default:
+			encoded.WriteByte('-')
+		}
+	}
+	return filepath.Join(configDir, "projects", encoded.String())
 }
 
 // scanCodexSessionID returns the most recent codex rollout id under

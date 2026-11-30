@@ -61,7 +61,7 @@ func saveProjectContextSnapshot(ctx context.Context, tx *sql.Tx, event Orchestra
 		}
 		if len(entry.Body) > maxContextKnowledgeBytes {
 			end := maxContextKnowledgeBytes
-			for !utf8.RuneStart(entry.Body[end]) {
+			for end > 0 && !utf8.RuneStart(entry.Body[end]) {
 				end--
 			}
 			entry.Body, entry.Truncated = entry.Body[:end], true

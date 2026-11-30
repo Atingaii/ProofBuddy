@@ -46,7 +46,7 @@ func callAutomationSDK(t *testing.T, session *mcp.ClientSession, name string, ar
 		t.Fatal(err)
 	}
 	if got.IsError != wantError {
-		t.Fatalf("%s isError=%v, wanted %v: %v", name, got.IsError, wantError, got.Content)
+		t.Fatalf("%s isError=%v, wanted %v: %#v", name, got.IsError, wantError, got.StructuredContent)
 	}
 	raw, err := json.Marshal(got.StructuredContent)
 	if err != nil {

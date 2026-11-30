@@ -312,6 +312,15 @@ func TestClaudeProjectDirEncoding(t *testing.T) {
 	if dir != want {
 		t.Fatalf("project dir = %q, want %q", dir, want)
 	}
+	if dir := claudeProjectDirForConfig("/home/me/work", " \t"); dir != want {
+		t.Fatalf("blank config override resolved project dir to %q, want %q", dir, want)
+	}
+	configDir := filepath.Join(tmp, "worker-config")
+	dir = claudeProjectDirForConfig("/tmp/.t3/work_space .v1+(中文😀)", configDir)
+	want = filepath.Join(configDir, "projects", "-tmp--t3-work-space--v1-------")
+	if dir != want {
+		t.Fatalf("project dir = %q, want native CLI encoding %q", dir, want)
+	}
 }
 
 func TestACPAdapterCommandSelection(t *testing.T) {

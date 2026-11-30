@@ -34,6 +34,13 @@ not prerequisites for a website update. The maintainer's hosted-site policy rema
 
 When endpoint updates are requested, the signed publication target updates enrolled managed Bridge installations as they become idle. See the [operator procedure and bootstrap migration](features/managed-bridge-updates.md#publishing-and-bootstrapping).
 
+For rollback to a Hub that predates explicit runtime binding or durable project
+contexts, restore the matching pre-upgrade SQLite backup after saving the current
+database. If keeping the upgraded database, drain template and project graphs and
+restrict the older service to legacy sessions and enrollment. The legacy code
+can open the new schema but has no reader for the newer native bindings and graph
+inputs. See the [tested rollback boundary](reviews/proofbuddy-expansion-baseline.md#证据边界).
+
 ## Prerequisites
 
 | Component | Requirement |

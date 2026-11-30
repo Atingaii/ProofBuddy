@@ -87,6 +87,16 @@ func (s *Server) orchestrationMessageOperation(ctx context.Context, run store.Or
 	if run.Status == store.OrchestrationCanceling {
 		return fail(409, "RUN_STOPPING", "run is stopping")
 	}
+	if scope, err := s.store.ProjectTaskExecutionByRun(ctx, run.UserID, run.ID); err == nil {
+		if scope.Archived {
+			return fail(409, "PROJECT_ARCHIVED", store.ErrProjectArchived.Error())
+		}
+		if scope.RequirementVersion != scope.RunRequirementVersion {
+			return fail(409, "PROJECT_TASK_REVISION_CHANGED", "continue from the project task to adopt the current requirement version")
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.OrchestrationMessage{}, false, err
+	}
 	caps, online := s.pool.AgentCapabilities(run.AgentID)
 	if !online || caps == nil || caps.OrchestrationLiveInput < 1 {
 		return fail(409, "LIVE_INPUT_UNAVAILABLE", "connected Bridge does not support runtime instructions")

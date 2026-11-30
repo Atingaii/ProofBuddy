@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
@@ -566,6 +567,30 @@ func (s *Server) createAndDispatchTaskGraph(ctx context.Context, run store.Orche
 }
 
 func (s *Server) createAndDispatchTaskGraphAfter(ctx context.Context, run store.OrchestrationRun, payload protocol.OrchestrationStartPayload, previousGraphID string) (bool, error) {
+	version, err := s.orchestrationInputVersion(ctx, run.ID)
+	if err != nil {
+		return false, err
+	}
+	payload.InputVersion = version
+	definition, err := defineOrchestrationTaskGraph(payload)
+	if err != nil {
+		return false, err
+	}
+	var graph store.OrchestrationTaskGraph
+	created := true
+	if previousGraphID == "" {
+		graph, err = s.store.CreateOrchestrationTaskGraph(ctx, run.ID, definition.PayloadJSON, definition.PayloadDigest, definition.Tasks)
+	} else {
+		graph, created, err = s.store.CreateNextOrchestrationTaskGraph(ctx, run.ID, previousGraphID, definition.PayloadJSON, definition.PayloadDigest, definition.Tasks)
+	}
+	if err != nil || !created {
+		return false, err
+	}
+	s.dispatchAcceptedTaskGraph(ctx, run, graph)
+	return true, nil
+}
+
+func defineOrchestrationTaskGraph(payload protocol.OrchestrationStartPayload) (store.OrchestrationTaskGraphDefinition, error) {
 	if payload.Round <= 0 {
 		payload.Round = 1
 	}
@@ -574,14 +599,9 @@ func (s *Server) createAndDispatchTaskGraphAfter(ctx context.Context, run store.
 	} else if payload.MaxRounds <= 0 {
 		payload.MaxRounds = payload.MaxTurns
 	}
-	version, err := s.orchestrationInputVersion(ctx, run.ID)
-	if err != nil {
-		return false, err
-	}
-	payload.InputVersion = version
 	baseJSON, err := json.Marshal(payload)
 	if err != nil {
-		return false, err
+		return store.OrchestrationTaskGraphDefinition{}, err
 	}
 	baseDigest := taskPayloadDigest(string(baseJSON))
 	specs := orchestrationTaskSpecs(baseDigest, payload.WorkerPair, payload.Mode, payload.PlanWorkspace, payload.Round > 1)
@@ -596,26 +616,16 @@ func (s *Server) createAndDispatchTaskGraphAfter(ctx context.Context, run store.
 			}
 		}
 	}
-	var graph store.OrchestrationTaskGraph
-	created := true
-	if previousGraphID == "" {
-		graph, err = s.store.CreateOrchestrationTaskGraph(ctx, run.ID, string(baseJSON), baseDigest, specs)
-	} else {
-		graph, created, err = s.store.CreateNextOrchestrationTaskGraph(ctx, run.ID, previousGraphID, string(baseJSON), baseDigest, specs)
-	}
-	if err != nil {
-		return false, err
-	}
-	if !created {
-		return false, nil
-	}
+	return store.OrchestrationTaskGraphDefinition{PayloadJSON: string(baseJSON), PayloadDigest: baseDigest, Tasks: specs}, nil
+}
+
+func (s *Server) dispatchAcceptedTaskGraph(ctx context.Context, run store.OrchestrationRun, graph store.OrchestrationTaskGraph) {
 	if err := s.dispatchReadyTaskGraph(ctx, run, graph); err != nil {
 		// A failed queue write is explicitly rolled back to ready. Keep the run
 		// durable and let reconnect dispatch it instead of turning transient
 		// transport pressure into a user-visible failed orchestration.
 		slog.Warn("[hub] initial durable task dispatch deferred", "run_id", run.ID, "error", err)
 	}
-	return true, nil
 }
 
 func (s *Server) dispatchReadyTaskGraph(ctx context.Context, run store.OrchestrationRun, graph store.OrchestrationTaskGraph) error {
@@ -651,6 +661,38 @@ func (s *Server) dispatchReadyTaskGraph(ctx context.Context, run store.Orchestra
 }
 
 var errTaskNativeBindingUnavailable = errors.New("saved native session is unavailable or does not match this collaboration lane")
+
+func (s *Server) validateNativeTaskRestarts(ctx context.Context, run store.OrchestrationRun, projectTask bool, names []string) error {
+	if len(names) > 8 || (run.Template == "" && !projectTask) {
+		return &operationError{http.StatusBadRequest, "BAD_NATIVE_RECOVERY", "native recovery requires named tasks in a project or template run"}
+	}
+	if !orchestrationTerminalStatus(run.Status) {
+		return &operationError{http.StatusConflict, "RUN_ACTIVE", "wait for this run to stop before restarting a native task"}
+	}
+	graph, err := s.store.TaskGraphByRun(ctx, run.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return &operationError{http.StatusConflict, "NATIVE_RECOVERY_UNAVAILABLE", "this run has no saved native task graph"}
+	}
+	if err != nil {
+		return err
+	}
+	var previous protocol.OrchestrationStartPayload
+	if err := json.Unmarshal([]byte(graph.PayloadJSON), &previous); err != nil {
+		return err
+	}
+	firstRound := orchestrationTaskSpecs("", run.WorkerPair, run.Mode, previous.PlanWorkspace)
+	available := make(map[string]bool, len(firstRound))
+	for _, task := range firstRound {
+		available[task.Name] = true
+	}
+	for _, name := range names {
+		if !available[name] {
+			return &operationError{http.StatusBadRequest, "BAD_NATIVE_RECOVERY", "select distinct task names from the follow-up's first round"}
+		}
+		delete(available, name)
+	}
+	return nil
+}
 
 func (s *Server) failUnresumableTask(ctx context.Context, run store.OrchestrationRun, task store.OrchestrationTask, attempt store.OrchestrationTaskAttempt, reason error) error {
 	if err := s.store.MarkTaskDispatchFailed(ctx, task.ID, attempt.ID, task.PayloadDigest, reason.Error()); err != nil {
@@ -732,24 +774,31 @@ func (s *Server) dispatchTaskAttempt(ctx context.Context, run store.Orchestratio
 	runtime := protocol.OrchestrationSlotCLI(payload.Template, task.WorkerSlot)
 	var precedingPromptSeq int64
 	if payload.Template != "" || payload.ProjectTask != nil {
-		binding, previousAttempt, promptSeq, err := s.store.PreviousTaskNativeBinding(ctx, run.ID, graph.Generation, task)
-		if err != nil {
-			return err
-		}
 		payload.RunCWD = run.RunCWD
-		if previousAttempt {
-			if binding == nil || binding.Runtime != runtime || binding.Slot != task.WorkerSlot || strings.TrimSpace(binding.SessionID) == "" || binding.CWD == "" || (payload.RunCWD != "" && binding.CWD != payload.RunCWD) {
-				return fmt.Errorf("%w: %s (%s)", errTaskNativeBindingUnavailable, task.Name, task.WorkerSlot)
+		if !slices.Contains(payload.RestartNativeTasks, task.Name) {
+			binding, previousAttempt, promptSeq, err := s.store.PreviousTaskNativeBinding(ctx, run.ID, graph.Generation, task)
+			if err != nil {
+				return err
 			}
-			payload.NativeBinding = binding
-			payload.RunCWD = binding.CWD
-			payload.Resume = true
-			precedingPromptSeq = promptSeq
+			if previousAttempt {
+				if binding == nil || binding.Runtime != runtime || binding.Slot != task.WorkerSlot || strings.TrimSpace(binding.SessionID) == "" || binding.CWD == "" || (payload.RunCWD != "" && binding.CWD != payload.RunCWD) {
+					return fmt.Errorf("%w: %s (%s)", errTaskNativeBindingUnavailable, task.Name, task.WorkerSlot)
+				}
+				payload.NativeBinding = binding
+				payload.RunCWD = binding.CWD
+				payload.Resume = true
+				precedingPromptSeq = promptSeq
+			}
 		}
 	}
 	projectTaskVersion := 0
 	if payload.ProjectTask != nil {
 		projectTaskVersion = 1
+		if task.Role == store.TaskRoleReviewer {
+			// The reviewer launches stateless independent verifiers, which
+			// have no previous native context to reconstruct omitted sources.
+			precedingPromptSeq = 0
+		}
 		material, err := s.projectTaskRunContext(ctx, run.ID, payload.PromptSeq, precedingPromptSeq)
 		if err != nil {
 			return err
@@ -829,6 +878,7 @@ func nextTaskGraphPayload(graph store.OrchestrationTaskGraph, run store.Orchestr
 	}
 	payload.Round++
 	payload.Resume = true
+	payload.RestartNativeTasks = nil
 	payload.Files = nil
 	payload.CodexThreadID = run.CodexThreadID
 	payload.CodexThreadIDs = run.CodexThreadIDs

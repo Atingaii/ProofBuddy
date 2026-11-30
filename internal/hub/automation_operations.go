@@ -62,6 +62,9 @@ func writeOperationError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, req orchestrationCreateRequest, submissionID string) (store.OrchestrationRun, error) {
+	if len(req.RestartNativeTasks) != 0 {
+		return store.OrchestrationRun{}, &operationError{http.StatusBadRequest, "BAD_NATIVE_RECOVERY", "select a native task to restart during a follow-up to an existing run"}
+	}
 	response := &operationValidation{}
 	var w http.ResponseWriter = response
 	startReq := orchestrationStartRequest{
@@ -132,7 +135,7 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 	}
 	normalized.WorkerProfiles = profiles
 	files := orchestrationFileMeta(normalized.Files)
-	run, err := s.store.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
+	params := store.CreateOrchestrationRunParams{
 		ExecutionMode: normalized.ExecutionMode, Template: normalized.Template, UserID: uid, AutomationSubmissionID: submissionID,
 		AgentID:                 agentID,
 		Title:                   normalized.Title,
@@ -148,7 +151,21 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		Files:                   files,
 		WorkerProfiles:          normalized.WorkerProfiles,
 		ProjectTask:             normalized.ProjectTask,
-	})
+	}
+	endpoint := store.OrchestrationRun{Template: normalized.Template, AgentID: agentID, UserID: uid}
+	durable := s.usesDurableOrchestrationGraph(endpoint, normalized)
+	var run store.OrchestrationRun
+	var event store.OrchestrationEvent
+	var graph store.OrchestrationTaskGraph
+	if durable {
+		payload := s.orchestrationStartPayload(ctx, endpoint, normalized, nil, false)
+		run, event, graph, err = s.store.CreateDurableOrchestrationRun(ctx, params, orchestrationUserPromptEvent("", normalized), func(runID string, promptSeq int64) (store.OrchestrationTaskGraphDefinition, error) {
+			payload.RunID, payload.PromptSeq = runID, promptSeq
+			return defineOrchestrationTaskGraph(payload)
+		})
+	} else {
+		run, err = s.store.CreateOrchestrationRun(ctx, params)
+	}
 	if err != nil {
 		if req.ProjectTask != nil && (errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrProjectArchived)) {
 			serverutil.WriteError(w, http.StatusConflict, "PROJECT_TASK_CHANGED", "the project task changed before execution was accepted")
@@ -157,7 +174,11 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create orchestration run")
 		return store.OrchestrationRun{}, response.failure()
 	}
-	if err := s.startOrchestration(ctx, run, normalized, nil, false); err != nil {
+	if durable {
+		s.publishDurableOrchestrationStart(ctx, run, event, graph)
+		return run, nil
+	}
+	if err := s.startOrchestration(ctx, run, normalized, nil, false, false); err != nil {
 		serverutil.WriteError(w, http.StatusConflict, "AGENT_OFFLINE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
@@ -195,6 +216,12 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 		startReq.ProjectTask = projectScope
 		startReq.CWD = projectScope.CWD
 		req.WorkerProfilePresetIDs = nil
+	}
+	if len(req.RestartNativeTasks) != 0 {
+		if err := s.validateNativeTaskRestarts(ctx, run, projectScope != nil, req.RestartNativeTasks); err != nil {
+			return store.OrchestrationRun{}, err
+		}
+		startReq.RestartNativeTasks = req.RestartNativeTasks
 	}
 	if req.Template != "" && req.Template != run.Template {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_COLLABORATION_TEMPLATE", "follow-up must retain the original collaboration template")
@@ -324,31 +351,29 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 		return store.OrchestrationRun{}, response.failure()
 	}
 	contextSummary := compactOrchestrationContext(run, events)
-	var claimed bool
-	if submissionID != "" {
-		claimed, err = s.store.ClaimAutomationRunForContinue(ctx, run.ID, uid, submissionID)
-	} else {
-		claimed, err = s.store.ClaimOrchestrationRunForContinue(ctx, run.ID)
-	}
-	if err != nil {
-		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to claim orchestration run")
-		return store.OrchestrationRun{}, response.failure()
-	}
-	if !claimed {
-		serverutil.WriteError(w, http.StatusConflict, "RUN_ACTIVE", "orchestration run is still active")
-		return store.OrchestrationRun{}, response.failure()
-	}
-	if err := s.store.UpdateOrchestrationRunSettings(ctx, run.ID, agentID, normalized.Mode, normalized.WorkerPair, normalized.FirstCLI, normalized.Profile, normalized.VerificationMode, normalized.CWD, normalized.NativeContextCompaction, normalized.MaxTurns, files); err != nil {
-		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration run")
-		return store.OrchestrationRun{}, response.failure()
-	}
-	if req.WorkerProfilePresetIDs != nil {
-		if err := s.store.SetOrchestrationWorkerProfiles(ctx, run.ID, normalized.WorkerProfiles); err != nil {
-			serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration worker profiles")
+	run.AgentID = agentID
+	durable := s.usesDurableOrchestrationGraph(run, normalized)
+	if !durable {
+		claimed, err := s.store.ClaimAutomationRunForContinue(ctx, run.ID, uid, submissionID)
+		if err != nil {
+			serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to claim orchestration run")
 			return store.OrchestrationRun{}, response.failure()
 		}
+		if !claimed {
+			serverutil.WriteError(w, http.StatusConflict, "RUN_ACTIVE", "orchestration run is still active")
+			return store.OrchestrationRun{}, response.failure()
+		}
+		if err := s.store.UpdateOrchestrationRunSettings(ctx, run.ID, agentID, normalized.Mode, normalized.WorkerPair, normalized.FirstCLI, normalized.Profile, normalized.VerificationMode, normalized.CWD, normalized.NativeContextCompaction, normalized.MaxTurns, files); err != nil {
+			serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration run")
+			return store.OrchestrationRun{}, response.failure()
+		}
+		if req.WorkerProfilePresetIDs != nil {
+			if err := s.store.SetOrchestrationWorkerProfiles(ctx, run.ID, normalized.WorkerProfiles); err != nil {
+				serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration worker profiles")
+				return store.OrchestrationRun{}, response.failure()
+			}
+		}
 	}
-	run.AgentID = agentID
 	run.Mode = normalized.Mode
 	run.WorkerPair = normalized.WorkerPair
 	run.FirstCLI = normalized.FirstCLI
@@ -358,7 +383,28 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	run.CWD = normalized.CWD
 	run.MaxTurns = normalized.MaxTurns
 	run.Files = files
-	if err := s.startOrchestration(ctx, run, normalized, []string{contextSummary}, true); err != nil {
+	if durable {
+		normalized.DurableContinuation = &store.DurableOrchestrationContinuation{
+			Settings: run, SubmissionID: submissionID, ReplaceWorkerProfiles: req.WorkerProfilePresetIDs != nil,
+			WorkerProfiles: normalized.WorkerProfiles,
+		}
+	}
+	if err := s.startOrchestration(ctx, run, normalized, []string{contextSummary}, true, durable); err != nil {
+		if errors.Is(err, store.ErrOrchestrationRunActive) {
+			serverutil.WriteError(w, http.StatusConflict, "RUN_ACTIVE", err.Error())
+			return store.OrchestrationRun{}, response.failure()
+		}
+		if durable {
+			switch {
+			case projectScope != nil && (errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrProjectArchived)):
+				writeProjectWorkError(w, err)
+			case errors.Is(err, store.ErrConflict):
+				serverutil.WriteError(w, http.StatusConflict, "REQUEST_CONFLICT", "the saved request changed before this follow-up was accepted")
+			default:
+				serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to accept the durable follow-up")
+			}
+			return store.OrchestrationRun{}, response.failure()
+		}
 		serverutil.WriteError(w, http.StatusConflict, "AGENT_OFFLINE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
