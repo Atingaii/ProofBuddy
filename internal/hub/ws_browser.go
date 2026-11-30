@@ -193,7 +193,7 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 		env = protocol.MustEnvelope(protocol.TypeCancel, session.ID, payload)
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "canceling", "runId": active.ID, "promptId": active.PromptID}))
 		if err := s.pool.SendToAgent(session.AgentID, env); err != nil {
-			if s.store.FailActiveChatRun(r.Context(), session.ID, active.ID, store.RunCanceled, err.Error(), "") == nil {
+			if failed, _ := s.store.FailActiveChatRun(r.Context(), session.ID, active.ID, store.RunCanceled, err.Error(), ""); failed {
 				s.clearAssistantBuffer(session.ID, active.ID)
 			}
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))

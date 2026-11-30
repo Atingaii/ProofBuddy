@@ -364,10 +364,9 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypeSessionUpdate:
 		payload, err := protocol.Decode[protocol.SessionUpdatePayload](env)
-		if err == nil {
-			s.appendAssistantDelta(ctx, agentID, env.Sid, payload)
+		if err == nil && s.acceptAssistantUpdate(ctx, agentID, env.Sid, payload) {
+			s.pool.BroadcastToBrowsers(env.Sid, env)
 		}
-		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypePromptComplete:
 		s.handlePromptComplete(ctx, env)
 	case protocol.TypeApprovalRequest:
@@ -398,8 +397,9 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 	case protocol.TypeCLIConfigResult:
 		s.handleCLIConfigResult(agentID, env)
 	case protocol.TypeError:
-		s.handleBridgeError(ctx, env)
-		s.pool.BroadcastToBrowsers(env.Sid, env)
+		if s.handleBridgeError(ctx, env) {
+			s.pool.BroadcastToBrowsers(env.Sid, env)
+		}
 	case protocol.TypeStatus:
 		if env.Sid != "" {
 			s.pool.BroadcastToBrowsers(env.Sid, env)
@@ -484,8 +484,12 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 	}
 	if strings.TrimSpace(content) == "" {
 		const message = "runner completed without an assistant response"
-		if err := s.store.FailActiveChatRun(ctx, env.Sid, active.ID, store.RunFailed, message, string(payload.Usage)); err != nil {
+		failed, err := s.store.FailActiveChatRun(ctx, env.Sid, active.ID, store.RunFailed, message, string(payload.Usage))
+		if err != nil {
 			slog.Error("[hub] update empty run failed", "run_id", active.ID, "error", err)
+		}
+		if !failed {
+			return
 		}
 		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{
 			Code:     "EMPTY_RESPONSE",
@@ -508,7 +512,7 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 	})
 	if err != nil {
 		slog.Error("[hub] persist assistant message failed", "sid", env.Sid, "error", err)
-		_ = s.store.FailActiveChatRun(ctx, env.Sid, active.ID, store.RunFailed, "failed to persist assistant message", string(payload.Usage))
+		_, _ = s.store.FailActiveChatRun(ctx, env.Sid, active.ID, store.RunFailed, "failed to persist assistant message", string(payload.Usage))
 		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{
 			Code:     "STORE_ERROR",
 			Message:  "failed to persist assistant message",
@@ -522,20 +526,26 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 	}
 }
 
-func (s *Server) handleBridgeError(ctx context.Context, env protocol.Envelope) {
+func (s *Server) handleBridgeError(ctx context.Context, env protocol.Envelope) bool {
 	payload, err := protocol.Decode[protocol.ErrorPayload](env)
-	if err != nil || payload.RunID == "" {
-		return
+	if err != nil {
+		return false
+	}
+	if payload.RunID == "" {
+		return true
 	}
 	status := store.RunFailed
 	if payload.Code == "CANCELED" {
 		status = store.RunCanceled
 	}
-	if err := s.store.FailActiveChatRun(ctx, env.Sid, payload.RunID, status, payload.Message, string(payload.Usage)); err != nil {
+	failed, err := s.store.FailActiveChatRun(ctx, env.Sid, payload.RunID, status, payload.Message, string(payload.Usage))
+	if err != nil {
 		slog.Error("[hub] update run error failed", "run_id", payload.RunID, "error", err)
-		return
 	}
-	s.clearAssistantBuffer(env.Sid, payload.RunID)
+	if failed {
+		s.clearAssistantBuffer(env.Sid, payload.RunID)
+	}
+	return failed
 }
 
 func (s *Server) updateSessionRemoteThreadBySID(ctx context.Context, sid, remoteThreadID string) error {

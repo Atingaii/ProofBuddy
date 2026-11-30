@@ -18,7 +18,7 @@ func TestAssistantBufferDeltaAndContentSemantics(t *testing.T) {
 	s, st := newAuthTestServer(t)
 	session, run := newAssistantBufferRun(t, st, "buffer-semantics")
 	appendOutput := func(delta, content string) {
-		s.appendAssistantDelta(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: delta, Content: content})
+		s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: delta, Content: content})
 	}
 
 	appendOutput("hel", "")
@@ -45,13 +45,13 @@ func TestAssistantBufferClipsOutputAndFreesSettledBridgeCapacity(t *testing.T) {
 	s.cfg.Hub.MaxAssistantMessageBytes = 5
 	first, firstRun := newAssistantBufferRun(t, st, "buffer-first")
 	second, secondRun := newAssistantBufferRun(t, st, "buffer-second")
-	s.appendAssistantDelta(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{Delta: "hello"})
-	s.appendAssistantDelta(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{Delta: " world"})
+	s.acceptAssistantUpdate(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{PromptID: firstRun.PromptID, Delta: "hello"})
+	s.acceptAssistantUpdate(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{PromptID: firstRun.PromptID, Delta: " world"})
 	if got, clipped := s.consumeAssistantBuffer(first.ID, firstRun.ID); got != "hello" || !clipped {
 		t.Fatalf("bounded assistant buffer = %q, truncated = %t", got, clipped)
 	}
-	s.appendAssistantDelta(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{Content: "abc"})
-	s.appendAssistantDelta(t.Context(), second.AgentID, second.ID, protocol.SessionUpdatePayload{Content: "xy"})
+	s.acceptAssistantUpdate(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{RunID: firstRun.ID, Content: "abc"})
+	s.acceptAssistantUpdate(t.Context(), second.AgentID, second.ID, protocol.SessionUpdatePayload{RunID: secondRun.ID, Content: "xy"})
 	s.clearAssistantBuffersForAgent(first.AgentID)
 	if s.currentAssistantBuffer(first.ID, firstRun.ID) != "" || s.currentAssistantBuffer(second.ID, secondRun.ID) != "xy" || s.bufferBytes != 2 {
 		t.Fatal("settling the Bridge did not release only its buffer capacity")

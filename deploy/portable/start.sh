@@ -210,7 +210,7 @@ fi
 
 if [[ ! -s "$BRIDGE_TOKEN_FILE" ]]; then
   TOKEN="$(random_token)"
-  "$BIN" enroll --token "$TOKEN" --ttl "$ENROLL_TTL" >/dev/null
+  "$BIN" enroll --username "$ADMIN_USERNAME" --token "$TOKEN" --ttl "$ENROLL_TTL" >/dev/null
   write_secret_file "$BRIDGE_TOKEN_FILE" "$TOKEN"
 fi
 

@@ -48,13 +48,17 @@ func (s *Store) CompleteActiveChatRun(ctx context.Context, sessionID, runID stri
 
 // FailActiveChatRun records native usage only for the chat that owned the
 // attempt. Duplicate errors cannot replace a terminal result.
-func (s *Store) FailActiveChatRun(ctx context.Context, sessionID, runID, status, reason, usageJSON string) error {
+func (s *Store) FailActiveChatRun(ctx context.Context, sessionID, runID, status, reason, usageJSON string) (bool, error) {
 	now := time.Now().Unix()
-	_, err := s.db.ExecContext(ctx, `
+	result, err := s.db.ExecContext(ctx, `
 		UPDATE runs SET status = ?, error = ?, usage_json = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND session_id = ? AND status IN ('queued','running')
 	`, status, nullString(reason), nullString(usageJSON), now, now, runID, sessionID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	updated, err := result.RowsAffected()
+	return updated > 0, err
 }
 
 // ListChatUsageRuns reads only the terminal run snapshots. Assistant message

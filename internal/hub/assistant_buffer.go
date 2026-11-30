@@ -17,6 +17,7 @@ const (
 type assistantBuffer struct {
 	agentID   string
 	runID     string
+	promptID  string
 	content   strings.Builder
 	truncated bool
 }
@@ -28,30 +29,32 @@ func (s *Server) assistantMessageLimit() int64 {
 	return defaultAssistantMessageBytes
 }
 
-func (s *Server) appendAssistantDelta(ctx context.Context, agentID, sid string, payload protocol.SessionUpdatePayload) {
+func (s *Server) acceptAssistantUpdate(ctx context.Context, agentID, sid string, payload protocol.SessionUpdatePayload) bool {
+	if payload.RunID == "" && payload.PromptID == "" {
+		return false
+	}
 	part := payload.Delta
 	if part == "" {
 		part = payload.Content
 	}
-	if part == "" {
-		return
-	}
 	s.buffersMu.Lock()
 	defer s.buffersMu.Unlock()
 	buffer := s.buffers[sid]
-	if buffer == nil || (payload.RunID != "" && buffer.runID != payload.RunID) {
+	if buffer == nil || !matchesChatTurn(payload, buffer.runID, buffer.promptID) {
 		active, err := s.store.ActiveRunBySession(ctx, sid)
-		if err != nil || (payload.RunID != "" && active.ID != payload.RunID) || (payload.PromptID != "" && active.PromptID != payload.PromptID) {
-			return
+		if err != nil || !matchesChatTurn(payload, active.ID, active.PromptID) {
+			return false
 		}
 		if buffer != nil {
 			s.dropAssistantBuffer(sid, buffer)
 		}
-		if len(s.buffers) >= maxAssistantBufferedSessions || s.bufferBytes >= maxAssistantBufferBytes {
-			return
+		if part == "" || len(s.buffers) >= maxAssistantBufferedSessions || s.bufferBytes >= maxAssistantBufferBytes {
+			return true
 		}
-		buffer = &assistantBuffer{agentID: agentID, runID: active.ID}
+		buffer = &assistantBuffer{agentID: agentID, runID: active.ID, promptID: active.PromptID}
 		s.buffers[sid] = buffer
+	} else if part == "" {
+		return true
 	} else if payload.Delta == "" {
 		s.bufferBytes -= int64(buffer.content.Len())
 		buffer.content.Reset()
@@ -66,6 +69,11 @@ func (s *Server) appendAssistantDelta(ctx context.Context, agentID, sid string, 
 		buffer.content.WriteString(part[:accepted])
 		s.bufferBytes += accepted
 	}
+	return true
+}
+
+func matchesChatTurn(payload protocol.SessionUpdatePayload, runID, promptID string) bool {
+	return (payload.RunID == "" || payload.RunID == runID) && (payload.PromptID == "" || payload.PromptID == promptID)
 }
 
 func (s *Server) consumeAssistantBuffer(sid, runID string) (string, bool) {

@@ -126,11 +126,11 @@ func TestBridgeCannotWriteForeignOrDeletedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.handleBridgeEnvelope(ctx, foreign.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{Delta: "foreign"}))
+	s.handleBridgeEnvelope(ctx, foreign.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "foreign"}))
 	if buffered := s.currentAssistantBuffer(session.ID, run.ID); buffered != "" {
 		t.Fatalf("foreign bridge populated assistant buffer: %q", buffered)
 	}
-	s.handleBridgeEnvelope(ctx, owner.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{Delta: "owned"}))
+	s.handleBridgeEnvelope(ctx, owner.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "owned"}))
 	if buffered, _ := s.consumeAssistantBuffer(session.ID, run.ID); buffered != "owned" {
 		t.Fatalf("owner output was not buffered: %q", buffered)
 	}
@@ -138,7 +138,7 @@ func TestBridgeCannotWriteForeignOrDeletedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.forgetSessionOwner(session.ID)
-	s.handleBridgeEnvelope(ctx, owner.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{Delta: "late"}))
+	s.handleBridgeEnvelope(ctx, owner.ID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "late"}))
 	if buffered := s.currentAssistantBuffer(session.ID, run.ID); buffered != "" {
 		t.Fatalf("deleted session accepted late output: %q", buffered)
 	}
@@ -162,13 +162,25 @@ func TestChatSettlesOnlyTheMatchingOutputBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	conn := NewBrowserConn(session.ID, nil, 16)
+	s.pool.AddBrowser(session.ID, conn)
+	defer s.pool.RemoveBrowser(session.ID, conn)
 	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: first.ID, Delta: "late draft"})
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{Delta: "output with no turn"})
 	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: second.ID, Delta: "second draft"})
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{PromptID: first.PromptID, Delta: "late prompt output"})
+	emit(protocol.TypeSessionUpdate, protocol.SessionUpdatePayload{RunID: second.ID, PromptID: first.PromptID, Delta: "inconsistent turn"})
 	emit(protocol.TypeError, protocol.ErrorPayload{RunID: first.ID, Code: "CANCELED"})
 	if got := s.currentAssistantBuffer(session.ID, second.ID); got != "second draft" {
 		t.Fatalf("late events changed the active output: %q", got)
 	}
-	conn := NewBrowserConn(session.ID, nil, 4)
+	if len(conn.send) != 1 {
+		t.Fatalf("browser received %d frames for one current update", len(conn.send))
+	}
+	update, err := protocol.Decode[protocol.SessionUpdatePayload](<-conn.send)
+	if err != nil || update.RunID != second.ID || update.Delta != "second draft" {
+		t.Fatalf("browser received the wrong update: %+v, %v", update, err)
+	}
 	s.handleBrowserEnvelope(httptest.NewRequest(http.MethodGet, "/ws/chat", nil), session.UserID, session, conn,
 		protocol.MustEnvelope(protocol.TypeCancel, session.ID, nil))
 	if row, err := st.RunByID(ctx, second.ID); err != nil || row.Status != store.RunCanceled || s.bufferBytes != 0 {
