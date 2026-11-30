@@ -539,6 +539,79 @@ export function prependOrReplaceById<T extends { id: string }>(existing: T[], it
   return [item, ...existing];
 }
 
+export type PaginatedFirstPageMergeResult<T> = {
+  items: T[];
+  nextBeforeId: string;
+};
+
+/**
+ * Merges a refreshed first page into an existing newest-first paginated list while
+ * preserving visited items and cursor state—including when exactly one full page was
+ * loaded and newer items shifted its tail beyond page 1.
+ */
+export function mergeFirstPageRefresh<T extends { id: string }>(
+  prevItems: readonly T[],
+  prevNextBeforeId: string,
+  freshItems: readonly T[],
+  freshNextBeforeId: string,
+): PaginatedFirstPageMergeResult<T> {
+  if (prevItems.length === 0) {
+    return {
+      items: freshItems.slice(),
+      nextBeforeId: freshNextBeforeId,
+    };
+  }
+  if (freshItems.length === 0) {
+    if (!freshNextBeforeId) {
+      return {
+        items: [],
+        nextBeforeId: '',
+      };
+    }
+    return {
+      items: prevItems.slice(),
+      nextBeforeId: prevNextBeforeId || freshNextBeforeId,
+    };
+  }
+
+  const prevIds = new Set<string>();
+  for (const item of prevItems) {
+    prevIds.add(item.id);
+  }
+
+  const mergedItems: T[] = [];
+  const seenIds = new Set<string>();
+  for (const item of freshItems) {
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    mergedItems.push(item);
+  }
+
+  let preservedOlderCount = 0;
+  for (const item of prevItems) {
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    mergedItems.push(item);
+    preservedOlderCount += 1;
+  }
+
+  if (preservedOlderCount === 0) {
+    return {
+      items: mergedItems,
+      nextBeforeId: freshNextBeforeId,
+    };
+  }
+
+  const freshTailId = freshItems[freshItems.length - 1].id;
+  const freshOverlapsPrev =
+    prevIds.has(freshTailId) || (Boolean(freshNextBeforeId) && prevIds.has(freshNextBeforeId));
+
+  return {
+    items: mergedItems,
+    nextBeforeId: freshOverlapsPrev ? prevNextBeforeId : freshNextBeforeId,
+  };
+}
+
 export function mergeRevisionsByVersion(
   existing: RequirementRevision[],
   incoming: RequirementRevision[],

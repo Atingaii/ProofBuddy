@@ -37,6 +37,7 @@ import {
   listProjectMachines,
   listProjects,
   mergeById,
+  mergeFirstPageRefresh,
   mergeRevisionsByVersion,
   parseProjectWorkPath,
   prependOrReplaceById,
@@ -51,8 +52,14 @@ import {
   type RequirementRevision,
 } from '../lib/projectWork';
 import {
-  PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES,
+  buildScheduleDeepLinkScopeKey,
+  canRequestNextDeepLinkPage,
+  consumeDeepLinkScanPage,
+  createDeepLinkScanBudget,
   hasScheduleDeepLinkTarget,
+  settleDeepLinkScanBudget,
+  syncDeepLinkScanBudget,
+  type DeepLinkScanBudgetState,
   type DeepLinkTaskResolutionState,
 } from '../lib/projectScheduleDeepLink';
 import { projectWorkExecutionText } from '../lib/projectWorkExecutionI18n';
@@ -181,20 +188,67 @@ export function ProjectWorkWorkspace({
   currentUserIdRef.current = user.id;
   const currentProjectIdRef = useRef(routeProjectId);
   currentProjectIdRef.current = routeProjectId;
+  const currentRequirementIdRef = useRef(routeRequirementId);
+  currentRequirementIdRef.current = routeRequirementId;
+  const projectScopeKey = `${user.id}::${routeProjectId}`;
+  const [projectDetailScopeKey, setProjectDetailScopeKey] = useState(projectScopeKey);
+  const projectDetailScopeKeyRef = useRef(projectDetailScopeKey);
+  projectDetailScopeKeyRef.current = projectDetailScopeKey;
   const projectDetailRef = useRef<ProjectWorkDetail | null>(projectDetail);
   projectDetailRef.current = projectDetail;
   const projectReqGenRef = useRef(0);
+  const projectAbortRef = useRef<AbortController | null>(null);
+  const reconcileReqGenRef = useRef(0);
+  const reconcileAbortRef = useRef<AbortController | null>(null);
+  const loadMoreReqsGenRef = useRef(0);
+  const loadMoreReqsAbortRef = useRef<AbortController | null>(null);
+  const loadingMoreReqsRef = useRef(false);
+  const loadMoreTasksGenRef = useRef(0);
+  const loadMoreTasksAbortRef = useRef<AbortController | null>(null);
+  const loadingMoreTasksRef = useRef(false);
   const deepLinkTaskReqGenRef = useRef(0);
   const deepLinkTaskAbortRef = useRef<AbortController | null>(null);
-  const completedTaskDeepLinkKeyRef = useRef('');
+  const resolvingDeepLinkTaskRef = useRef(false);
+  const isResolvingDeepLinkTaskRef = useRef(false);
+  const taskDeepLinkBudgetRef = useRef<DeepLinkScanBudgetState>(createDeepLinkScanBudget());
   const historyReqGenRef = useRef(0);
+  const loadOlderVersionsGenRef = useRef(0);
+  const loadOlderVersionsAbortRef = useRef<AbortController | null>(null);
+  const loadingOlderVersionsRef = useRef(false);
   const focusedTaskRef = useRef<HTMLElement | null>(null);
   const lastScrolledDeepLinkRef = useRef('');
   const scheduleDraftNonceRef = useRef(0);
 
-  const [projectLoadSeq, setProjectLoadSeq] = useState(0);
+  const [taskDeepLinkRetryGen, setTaskDeepLinkRetryGen] = useState(0);
   const [resolvingDeepLinkTask, setResolvingDeepLinkTask] = useState(false);
-  const [completedTaskDeepLinkKey, setCompletedTaskDeepLinkKey] = useState('');
+  const [settledTaskDeepLinkBudgetKey, setSettledTaskDeepLinkBudgetKey] = useState('');
+
+  const abortProjectWorkInFlight = useCallback(() => {
+    reconcileReqGenRef.current += 1;
+    reconcileAbortRef.current?.abort();
+    reconcileAbortRef.current = null;
+
+    loadMoreReqsGenRef.current += 1;
+    loadMoreReqsAbortRef.current?.abort();
+    loadMoreReqsAbortRef.current = null;
+    loadingMoreReqsRef.current = false;
+
+    loadMoreTasksGenRef.current += 1;
+    loadMoreTasksAbortRef.current?.abort();
+    loadMoreTasksAbortRef.current = null;
+    loadingMoreTasksRef.current = false;
+
+    deepLinkTaskReqGenRef.current += 1;
+    deepLinkTaskAbortRef.current?.abort();
+    deepLinkTaskAbortRef.current = null;
+    resolvingDeepLinkTaskRef.current = false;
+
+    if (mountedRef.current) {
+      setLoadingMoreReqs(false);
+      setLoadingMoreTasks(false);
+      setResolvingDeepLinkTask(false);
+    }
+  }, []);
 
   // Ensure a deep-linked task is never hidden behind a stale task or requirement filter.
   useEffect(() => {
@@ -208,11 +262,17 @@ export function ProjectWorkWorkspace({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      deepLinkTaskReqGenRef.current += 1;
-      deepLinkTaskAbortRef.current?.abort();
-      deepLinkTaskAbortRef.current = null;
+      projectReqGenRef.current += 1;
+      projectAbortRef.current?.abort();
+      projectAbortRef.current = null;
+      abortProjectWorkInFlight();
+      historyReqGenRef.current += 1;
+      loadOlderVersionsGenRef.current += 1;
+      loadOlderVersionsAbortRef.current?.abort();
+      loadOlderVersionsAbortRef.current = null;
+      loadingOlderVersionsRef.current = false;
     };
-  }, []);
+  }, [abortProjectWorkInFlight]);
 
   useEffect(() => {
     const phoneMql = window.matchMedia(phoneQuery);
@@ -294,30 +354,38 @@ export function ProjectWorkWorkspace({
 
   // Load selected project detail whenever routeProjectId changes.
   const loadProjectDetail = useCallback(
-    async (projectId: string, signal?: AbortSignal) => {
+    async (projectId: string, externalSignal?: AbortSignal) => {
       const submitUserId = currentUserIdRef.current;
+      const submitScopeKey = `${submitUserId}::${projectId}`;
+      projectAbortRef.current?.abort();
+      const controller = new AbortController();
+      projectAbortRef.current = controller;
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+          return;
+        }
+        externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+
       const gen = ++projectReqGenRef.current;
-      deepLinkTaskReqGenRef.current += 1;
-      deepLinkTaskAbortRef.current?.abort();
-      deepLinkTaskAbortRef.current = null;
-      completedTaskDeepLinkKeyRef.current = '';
-      setCompletedTaskDeepLinkKey('');
-      setResolvingDeepLinkTask(false);
+      abortProjectWorkInFlight();
       setLoadingProject(true);
       setProjectError('');
       setProjectNotFound(false);
       try {
-        const detail = await getProjectWork(projectId, undefined, signal);
+        const detail = await getProjectWork(projectId, undefined, controller.signal);
         if (
-          signal?.aborted ||
+          controller.signal.aborted ||
           !mountedRef.current ||
           gen !== projectReqGenRef.current ||
-          currentUserIdRef.current !== submitUserId
+          currentUserIdRef.current !== submitUserId ||
+          currentProjectIdRef.current !== projectId
         ) {
           return;
         }
+        setProjectDetailScopeKey(submitScopeKey);
         setProjectDetail(detail);
-        setProjectLoadSeq((prev) => prev + 1);
         setProjects((prev) => {
           const exists = prev.some((item) => item.id === detail.project.id);
           return exists ? prev.map((item) => (item.id === detail.project.id ? detail.project : item)) : prev;
@@ -325,10 +393,11 @@ export function ProjectWorkWorkspace({
       } catch (err) {
         if (
           isAbortError(err) ||
-          signal?.aborted ||
+          controller.signal.aborted ||
           !mountedRef.current ||
           gen !== projectReqGenRef.current ||
-          currentUserIdRef.current !== submitUserId
+          currentUserIdRef.current !== submitUserId ||
+          currentProjectIdRef.current !== projectId
         ) {
           return;
         }
@@ -337,6 +406,7 @@ export function ProjectWorkWorkspace({
           typeof err === 'object' &&
           (((err as { status?: number }).status === 404) || (err as { code?: string }).code === 'NOT_FOUND')
         ) {
+          setProjectDetailScopeKey(submitScopeKey);
           setProjectDetail(null);
           setProjectNotFound(true);
         } else {
@@ -344,25 +414,35 @@ export function ProjectWorkWorkspace({
         }
       } finally {
         if (
-          !signal?.aborted &&
+          !controller.signal.aborted &&
           mountedRef.current &&
           gen === projectReqGenRef.current &&
-          currentUserIdRef.current === submitUserId
+          currentUserIdRef.current === submitUserId &&
+          currentProjectIdRef.current === projectId
         ) {
           setLoadingProject(false);
+          if (projectAbortRef.current === controller) {
+            projectAbortRef.current = null;
+          }
         }
       }
     },
-    [],
+    [abortProjectWorkInFlight],
   );
 
   useEffect(() => {
-    deepLinkTaskReqGenRef.current += 1;
-    deepLinkTaskAbortRef.current?.abort();
-    deepLinkTaskAbortRef.current = null;
-    completedTaskDeepLinkKeyRef.current = '';
-    setCompletedTaskDeepLinkKey('');
-    setResolvingDeepLinkTask(false);
+    projectAbortRef.current?.abort();
+    projectAbortRef.current = null;
+    abortProjectWorkInFlight();
+
+    const nextScopeKey = `${user.id}::${routeProjectId}`;
+    const scopeChanged = projectDetailScopeKeyRef.current !== nextScopeKey;
+    setProjectDetailScopeKey(nextScopeKey);
+
+    if (scopeChanged || !routeProjectId) {
+      taskDeepLinkBudgetRef.current = createDeepLinkScanBudget();
+      setSettledTaskDeepLinkBudgetKey('');
+    }
 
     if (!routeProjectId) {
       projectReqGenRef.current += 1;
@@ -375,24 +455,43 @@ export function ProjectWorkWorkspace({
       setScheduleDraftRequest(null);
       return;
     }
-    setProjectDetail((prev) => (prev?.project.id === routeProjectId ? prev : null));
+    if (scopeChanged) {
+      setProjectDetail(null);
+    } else {
+      setProjectDetail((prev) => (prev?.project.id === routeProjectId ? prev : null));
+    }
     setTaskFilter('all');
     setOnlySelectedRequirementTasks(false);
     setScheduleDraftRequest(null);
     const controller = new AbortController();
     void loadProjectDetail(routeProjectId, controller.signal);
     return () => controller.abort();
-  }, [routeProjectId, user.id, loadProjectDetail]);
+  }, [abortProjectWorkInFlight, loadProjectDetail, routeProjectId, user.id]);
 
   // Load requirement history whenever routeProjectId + routeRequirementId changes.
   const loadRequirementHistoryData = useCallback(
     async (projectId: string, requirementId: string, signal?: AbortSignal): Promise<RequirementHistoryDetail | null> => {
+      const submitUserId = currentUserIdRef.current;
       const gen = ++historyReqGenRef.current;
+      loadOlderVersionsGenRef.current += 1;
+      loadOlderVersionsAbortRef.current?.abort();
+      loadOlderVersionsAbortRef.current = null;
+      loadingOlderVersionsRef.current = false;
+      setLoadingOlderVersions(false);
       setLoadingReqHistory(true);
       setReqHistoryError('');
       try {
         const detail = await getRequirementHistory(projectId, requirementId, undefined, signal);
-        if (signal?.aborted || gen !== historyReqGenRef.current) return null;
+        if (
+          signal?.aborted ||
+          !mountedRef.current ||
+          gen !== historyReqGenRef.current ||
+          currentUserIdRef.current !== submitUserId ||
+          currentProjectIdRef.current !== projectId ||
+          currentRequirementIdRef.current !== requirementId
+        ) {
+          return null;
+        }
         setReqHistory(detail);
         // Keep the project requirements list's currentVersion synchronized with the freshly fetched requirement.
         setProjectDetail((prev) => {
@@ -406,11 +505,28 @@ export function ProjectWorkWorkspace({
         });
         return detail;
       } catch (err) {
-        if (isAbortError(err) || signal?.aborted || gen !== historyReqGenRef.current) return null;
+        if (
+          isAbortError(err) ||
+          signal?.aborted ||
+          !mountedRef.current ||
+          gen !== historyReqGenRef.current ||
+          currentUserIdRef.current !== submitUserId ||
+          currentProjectIdRef.current !== projectId ||
+          currentRequirementIdRef.current !== requirementId
+        ) {
+          return null;
+        }
         setReqHistoryError(describeProjectWorkError(err, wtRef.current));
         return null;
       } finally {
-        if (!signal?.aborted && gen === historyReqGenRef.current) {
+        if (
+          !signal?.aborted &&
+          mountedRef.current &&
+          gen === historyReqGenRef.current &&
+          currentUserIdRef.current === submitUserId &&
+          currentProjectIdRef.current === projectId &&
+          currentRequirementIdRef.current === requirementId
+        ) {
           setLoadingReqHistory(false);
         }
       }
@@ -419,6 +535,12 @@ export function ProjectWorkWorkspace({
   );
 
   useEffect(() => {
+    loadOlderVersionsGenRef.current += 1;
+    loadOlderVersionsAbortRef.current?.abort();
+    loadOlderVersionsAbortRef.current = null;
+    loadingOlderVersionsRef.current = false;
+    setLoadingOlderVersions(false);
+
     if (!routeProjectId || !routeRequirementId) {
       historyReqGenRef.current += 1;
       setReqHistory(null);
@@ -431,27 +553,56 @@ export function ProjectWorkWorkspace({
     const controller = new AbortController();
     void loadRequirementHistoryData(routeProjectId, routeRequirementId, controller.signal);
     return () => controller.abort();
-  }, [routeProjectId, routeRequirementId, loadRequirementHistoryData]);
+  }, [routeProjectId, routeRequirementId, user.id, loadRequirementHistoryData]);
 
   // Pagination: load more requirements while preserving already-loaded tasks!
   const handleLoadMoreRequirements = async () => {
+    const current = projectDetailRef.current;
     if (
-      !projectDetail ||
-      projectDetail.project.id !== routeProjectId ||
-      !projectDetail.nextRequirementBeforeId ||
-      loadingMoreReqs
+      !current ||
+      projectDetailScopeKeyRef.current !== projectScopeKey ||
+      current.project.id !== routeProjectId ||
+      !current.nextRequirementBeforeId ||
+      loadingMoreReqsRef.current
     ) {
       return;
     }
-    const projectId = projectDetail.project.id;
+    const submitUserId = currentUserIdRef.current;
+    const submitProjectId = current.project.id;
+    const startProjectReqGen = projectReqGenRef.current;
+    const requestedCursor = current.nextRequirementBeforeId;
+    const reqGen = ++loadMoreReqsGenRef.current;
+
+    loadMoreReqsAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreReqsAbortRef.current = controller;
+    loadingMoreReqsRef.current = true;
     setLoadingMoreReqs(true);
     setProjectError('');
     try {
-      const next = await getProjectWork(projectId, {
-        requirementBeforeId: projectDetail.nextRequirementBeforeId,
-      });
+      const next = await getProjectWork(
+        submitProjectId,
+        { requirementBeforeId: requestedCursor },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        projectReqGenRef.current !== startProjectReqGen ||
+        loadMoreReqsGenRef.current !== reqGen
+      ) {
+        return;
+      }
       setProjectDetail((prev) => {
-        if (!prev || prev.project.id !== projectId) return prev;
+        if (
+          !prev ||
+          prev.project.id !== submitProjectId ||
+          prev.nextRequirementBeforeId !== requestedCursor
+        ) {
+          return prev;
+        }
         return {
           ...prev,
           project: next.project,
@@ -460,31 +611,81 @@ export function ProjectWorkWorkspace({
         };
       });
     } catch (err) {
-      setProjectError(describeProjectWorkError(err, wt));
+      if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        projectReqGenRef.current !== startProjectReqGen ||
+        loadMoreReqsGenRef.current !== reqGen
+      ) {
+        return;
+      }
+      setProjectError(describeProjectWorkError(err, wtRef.current));
     } finally {
-      setLoadingMoreReqs(false);
+      if (loadMoreReqsGenRef.current === reqGen) {
+        loadingMoreReqsRef.current = false;
+        if (loadMoreReqsAbortRef.current === controller) {
+          loadMoreReqsAbortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setLoadingMoreReqs(false);
+        }
+      }
     }
   };
 
   // Pagination: load more tasks while preserving already-loaded requirements!
   const handleLoadMoreTasks = async () => {
+    const current = projectDetailRef.current;
     if (
-      !projectDetail ||
-      projectDetail.project.id !== routeProjectId ||
-      !projectDetail.nextTaskBeforeId ||
-      loadingMoreTasks
+      !current ||
+      projectDetailScopeKeyRef.current !== projectScopeKey ||
+      current.project.id !== routeProjectId ||
+      !current.nextTaskBeforeId ||
+      loadingMoreTasksRef.current ||
+      resolvingDeepLinkTaskRef.current ||
+      isResolvingDeepLinkTaskRef.current
     ) {
       return;
     }
-    const projectId = projectDetail.project.id;
+    const submitUserId = currentUserIdRef.current;
+    const submitProjectId = current.project.id;
+    const startProjectReqGen = projectReqGenRef.current;
+    const requestedCursor = current.nextTaskBeforeId;
+    const reqGen = ++loadMoreTasksGenRef.current;
+
+    loadMoreTasksAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreTasksAbortRef.current = controller;
+    loadingMoreTasksRef.current = true;
     setLoadingMoreTasks(true);
     setProjectError('');
     try {
-      const next = await getProjectWork(projectId, {
-        taskBeforeId: projectDetail.nextTaskBeforeId,
-      });
+      const next = await getProjectWork(
+        submitProjectId,
+        { taskBeforeId: requestedCursor },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        projectReqGenRef.current !== startProjectReqGen ||
+        loadMoreTasksGenRef.current !== reqGen
+      ) {
+        return;
+      }
       setProjectDetail((prev) => {
-        if (!prev || prev.project.id !== projectId) return prev;
+        if (
+          !prev ||
+          prev.project.id !== submitProjectId ||
+          prev.nextTaskBeforeId !== requestedCursor
+        ) {
+          return prev;
+        }
         return {
           ...prev,
           project: next.project,
@@ -493,27 +694,81 @@ export function ProjectWorkWorkspace({
         };
       });
     } catch (err) {
-      setProjectError(describeProjectWorkError(err, wt));
+      if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        projectReqGenRef.current !== startProjectReqGen ||
+        loadMoreTasksGenRef.current !== reqGen
+      ) {
+        return;
+      }
+      setProjectError(describeProjectWorkError(err, wtRef.current));
     } finally {
-      setLoadingMoreTasks(false);
+      if (loadMoreTasksGenRef.current === reqGen) {
+        loadingMoreTasksRef.current = false;
+        if (loadMoreTasksAbortRef.current === controller) {
+          loadMoreTasksAbortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setLoadingMoreTasks(false);
+        }
+      }
     }
   };
 
   // Pagination: load older requirement versions via beforeVersion cursor.
   const handleLoadOlderVersions = async () => {
-    if (!routeProjectId || !routeRequirementId || !reqHistory || reqHistory.nextBeforeVersion <= 0 || loadingOlderVersions) {
+    if (
+      !routeProjectId ||
+      !routeRequirementId ||
+      !reqHistory ||
+      reqHistory.nextBeforeVersion <= 0 ||
+      loadingOlderVersionsRef.current
+    ) {
       return;
     }
+    const submitUserId = currentUserIdRef.current;
+    const submitProjectId = routeProjectId;
+    const submitRequirementId = routeRequirementId;
+    const startHistoryGen = historyReqGenRef.current;
+    const requestedBeforeVersion = reqHistory.nextBeforeVersion;
+    const reqGen = ++loadOlderVersionsGenRef.current;
+
+    loadOlderVersionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadOlderVersionsAbortRef.current = controller;
+    loadingOlderVersionsRef.current = true;
     setLoadingOlderVersions(true);
     setReqHistoryError('');
     try {
       const older = await getRequirementHistory(
-        routeProjectId,
-        routeRequirementId,
-        reqHistory.nextBeforeVersion,
+        submitProjectId,
+        submitRequirementId,
+        requestedBeforeVersion,
+        controller.signal,
       );
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        currentRequirementIdRef.current !== submitRequirementId ||
+        historyReqGenRef.current !== startHistoryGen ||
+        loadOlderVersionsGenRef.current !== reqGen
+      ) {
+        return;
+      }
       setReqHistory((prev) => {
-        if (!prev || prev.requirement.id !== older.requirement.id) return older;
+        if (
+          !prev ||
+          prev.requirement.id !== submitRequirementId ||
+          prev.nextBeforeVersion !== requestedBeforeVersion
+        ) {
+          return prev;
+        }
         return {
           requirement: older.requirement,
           revisions: mergeRevisionsByVersion(prev.revisions, older.revisions),
@@ -521,9 +776,29 @@ export function ProjectWorkWorkspace({
         };
       });
     } catch (err) {
-      setReqHistoryError(describeProjectWorkError(err, wt));
+      if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        currentRequirementIdRef.current !== submitRequirementId ||
+        historyReqGenRef.current !== startHistoryGen ||
+        loadOlderVersionsGenRef.current !== reqGen
+      ) {
+        return;
+      }
+      setReqHistoryError(describeProjectWorkError(err, wtRef.current));
     } finally {
-      setLoadingOlderVersions(false);
+      if (loadOlderVersionsGenRef.current === reqGen) {
+        loadingOlderVersionsRef.current = false;
+        if (loadOlderVersionsAbortRef.current === controller) {
+          loadOlderVersionsAbortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setLoadingOlderVersions(false);
+        }
+      }
     }
   };
 
@@ -625,28 +900,47 @@ export function ProjectWorkWorkspace({
   };
 
   const reconcileFreshProjectWork = useCallback(async (projectId: string) => {
+    const submitUserId = currentUserIdRef.current;
+    const startProjectReqGen = projectReqGenRef.current;
+    if (!projectId || currentProjectIdRef.current !== projectId) {
+      return;
+    }
+    reconcileAbortRef.current?.abort();
+    const controller = new AbortController();
+    reconcileAbortRef.current = controller;
+    const reqGen = ++reconcileReqGenRef.current;
     try {
-      const freshWork = await getProjectWork(projectId);
+      const freshWork = await getProjectWork(projectId, undefined, controller.signal);
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== projectId ||
+        projectReqGenRef.current !== startProjectReqGen ||
+        reconcileReqGenRef.current !== reqGen
+      ) {
+        return;
+      }
       setProjectDetail((prev) => {
-        if (!prev || prev.project.id !== projectId) return freshWork;
-        const freshReqsById = new Map(freshWork.requirements.map((r) => [r.id, r]));
-        const freshTasksById = new Map(freshWork.tasks.map((t) => [t.id, t]));
-        const hadExtraReqs = prev.requirements.length > freshWork.requirements.length;
-        const hadExtraTasks = prev.tasks.length > freshWork.tasks.length;
+        if (!prev || prev.project.id !== projectId) return prev;
+        const mergedReqs = mergeFirstPageRefresh(
+          prev.requirements,
+          prev.nextRequirementBeforeId,
+          freshWork.requirements,
+          freshWork.nextRequirementBeforeId,
+        );
+        const mergedTasks = mergeFirstPageRefresh(
+          prev.tasks,
+          prev.nextTaskBeforeId,
+          freshWork.tasks,
+          freshWork.nextTaskBeforeId,
+        );
         return {
           project: freshWork.project,
-          requirements: mergeById(freshWork.requirements, prev.requirements).map(
-            (req) => freshReqsById.get(req.id) ?? req,
-          ),
-          tasks: mergeById(freshWork.tasks, prev.tasks).map(
-            (task) => freshTasksById.get(task.id) ?? task,
-          ),
-          nextRequirementBeforeId: hadExtraReqs
-            ? prev.nextRequirementBeforeId
-            : freshWork.nextRequirementBeforeId,
-          nextTaskBeforeId: hadExtraTasks
-            ? prev.nextTaskBeforeId
-            : freshWork.nextTaskBeforeId,
+          requirements: mergedReqs.items,
+          tasks: mergedTasks.items,
+          nextRequirementBeforeId: mergedReqs.nextBeforeId,
+          nextTaskBeforeId: mergedTasks.nextBeforeId,
         };
       });
       setProjects((prev) =>
@@ -656,11 +950,19 @@ export function ProjectWorkWorkspace({
       );
     } catch {
       // Non-fatal reconciliation error; existing/history state remains intact.
+    } finally {
+      if (reconcileAbortRef.current === controller) {
+        reconcileAbortRef.current = null;
+      }
     }
   }, []);
 
   const handleRevisionSaved = async (savedRevision: RequirementRevision) => {
     if (!routeProjectId || !routeRequirementId) return;
+    const submitUserId = currentUserIdRef.current;
+    const submitProjectId = routeProjectId;
+    const submitRequirementId = routeRequirementId;
+    const startHistoryGen = historyReqGenRef.current;
     const affectedSet = new Set(savedRevision.affectedTaskIds);
     // Immediately update local history & affected tasks (even tasks loaded on later pages).
     setReqHistory((prev) => {
@@ -672,7 +974,7 @@ export function ProjectWorkWorkspace({
       };
     });
     setProjectDetail((prev) => {
-      if (!prev || prev.project.id !== routeProjectId) return prev;
+      if (!prev || prev.project.id !== submitProjectId) return prev;
       return {
         ...prev,
         requirements: prev.requirements.map((req) =>
@@ -696,22 +998,46 @@ export function ProjectWorkWorkspace({
     // Reconcile cleanly with server state while preserving any multi-page items already loaded.
     try {
       const [, freshHistory] = await Promise.all([
-        reconcileFreshProjectWork(routeProjectId),
-        getRequirementHistory(routeProjectId, routeRequirementId),
+        reconcileFreshProjectWork(submitProjectId),
+        getRequirementHistory(submitProjectId, submitRequirementId),
       ]);
+      if (
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== submitProjectId ||
+        currentRequirementIdRef.current !== submitRequirementId ||
+        historyReqGenRef.current !== startHistoryGen
+      ) {
+        return;
+      }
       setReqHistory((prev) => {
-        if (!prev || prev.requirement.id !== freshHistory.requirement.id) return freshHistory;
-        const hadExtraRevisions = prev.revisions.length > freshHistory.revisions.length;
+        if (!prev || prev.requirement.id !== freshHistory.requirement.id) return prev;
+        const freshVersions = new Set(freshHistory.revisions.map((rev) => rev.version));
+        const hasOlderLoadedRevisions = prev.revisions.some((rev) => !freshVersions.has(rev.version));
+        const prevVersions = new Set(prev.revisions.map((rev) => rev.version));
+        const freshTailVersion =
+          freshHistory.revisions.length > 0
+            ? freshHistory.revisions[freshHistory.revisions.length - 1].version
+            : 0;
+        const freshOverlapsPrev = freshTailVersion > 0 && prevVersions.has(freshTailVersion);
         return {
           requirement: freshHistory.requirement,
           revisions: mergeRevisionsByVersion(prev.revisions, freshHistory.revisions),
-          nextBeforeVersion: hadExtraRevisions
-            ? prev.nextBeforeVersion
-            : freshHistory.nextBeforeVersion,
+          nextBeforeVersion:
+            hasOlderLoadedRevisions && freshOverlapsPrev
+              ? prev.nextBeforeVersion
+              : freshHistory.nextBeforeVersion,
         };
       });
     } catch {
       // Optimistic reconciliation already reflects the persisted revision response.
+    }
+    if (
+      !mountedRef.current ||
+      currentUserIdRef.current !== submitUserId ||
+      currentProjectIdRef.current !== submitProjectId
+    ) {
+      return;
     }
     setScheduleRefreshKey((prev) => prev + 1);
     setKnowledgeCandidateRefreshKey((prev) => prev + 1);
@@ -728,10 +1054,44 @@ export function ProjectWorkWorkspace({
     }
   };
 
+  const handleRetryTaskDeepLink = useCallback(() => {
+    if (!routeProjectId) return;
+    setTaskDeepLinkRetryGen((prev) => prev + 1);
+    void loadProjectDetail(routeProjectId);
+  }, [loadProjectDetail, routeProjectId]);
+
+  const handleTaskMutated = useCallback(() => {
+    const submitUserId = currentUserIdRef.current;
+    if (routeProjectId) {
+      void reconcileFreshProjectWork(routeProjectId);
+      setScheduleRefreshKey((prev) => prev + 1);
+      setKnowledgeCandidateRefreshKey((prev) => prev + 1);
+    }
+    void listProjectMachines()
+      .then((machineList) => {
+        if (!mountedRef.current || currentUserIdRef.current !== submitUserId) return;
+        setMachines(machineList);
+      })
+      .catch(() => {
+        // Non-fatal machine refresh failure.
+      });
+  }, [reconcileFreshProjectWork, routeProjectId]);
+
+  const scopedProjectDetail =
+    projectDetail &&
+    projectDetailScopeKey === projectScopeKey &&
+    projectDetail.project.id === routeProjectId
+      ? projectDetail
+      : null;
+
   const handleRefreshWorkspace = () => {
     void loadSidebarData();
     if (routeProjectId) {
-      void loadProjectDetail(routeProjectId);
+      if (scopedProjectDetail && !projectError && !projectNotFound) {
+        void reconcileFreshProjectWork(routeProjectId);
+      } else {
+        void loadProjectDetail(routeProjectId);
+      }
       setScheduleRefreshKey((prev) => prev + 1);
       setKnowledgeCandidateRefreshKey((prev) => prev + 1);
       if (routeRequirementId) {
@@ -743,23 +1103,6 @@ export function ProjectWorkWorkspace({
     }
   };
 
-  const handleTaskMutated = useCallback(() => {
-    if (routeProjectId) {
-      void reconcileFreshProjectWork(routeProjectId);
-      setScheduleRefreshKey((prev) => prev + 1);
-      setKnowledgeCandidateRefreshKey((prev) => prev + 1);
-    }
-    void listProjectMachines()
-      .then((machineList) => {
-        setMachines(machineList);
-      })
-      .catch(() => {
-        // Non-fatal machine refresh failure.
-      });
-  }, [reconcileFreshProjectWork, routeProjectId]);
-
-  const scopedProjectDetail =
-    projectDetail && projectDetail.project.id === routeProjectId ? projectDetail : null;
   const activeProject = scopedProjectDetail?.project || null;
   const activeProjectArchived = isProjectArchived(activeProject);
   const activeMachine = activeProject ? machinesById[activeProject.agentId] || null : null;
@@ -820,35 +1163,83 @@ export function ProjectWorkWorkspace({
   const focusedTaskLoaded = Boolean(projectMatchesRoute && selectedTask);
   const focusedTaskVisible = projectMatchesRoute && filteredTasks.some(isRouteTask);
 
-  const taskDeepLinkResolveKey =
-    projectMatchesRoute && isScheduleDeepLink && routeTaskId
-      ? `${user.id}|${routeProjectId}|${routeTaskId}|${routeScheduleId}|${routeOccurrenceId}|${projectLoadSeq}`
+  const taskDeepLinkScopeKey =
+    isScheduleDeepLink && routeProjectId && routeTaskId
+      ? buildScheduleDeepLinkScopeKey(
+          user.id,
+          routeProjectId,
+          routeTaskId,
+          routeScheduleId,
+          routeOccurrenceId,
+        )
       : '';
+  const taskDeepLinkBudgetKey = taskDeepLinkScopeKey
+    ? `${taskDeepLinkScopeKey}|r:${taskDeepLinkRetryGen}`
+    : '';
+  const hasMoreTasksForScan = Boolean(nextTaskBeforeId);
   const needsTaskDeepLinkAutoResolve = Boolean(
-    taskDeepLinkResolveKey &&
+    projectMatchesRoute &&
+      taskDeepLinkBudgetKey &&
       !loadingProject &&
       !projectError &&
       !focusedTaskLoaded &&
-      Boolean(nextTaskBeforeId) &&
-      completedTaskDeepLinkKey !== taskDeepLinkResolveKey,
+      hasMoreTasksForScan &&
+      settledTaskDeepLinkBudgetKey !== taskDeepLinkBudgetKey,
   );
   const isResolvingDeepLinkTask = resolvingDeepLinkTask || needsTaskDeepLinkAutoResolve;
+  isResolvingDeepLinkTaskRef.current = isResolvingDeepLinkTask;
+
+  // Clear settled task scan budget whenever the route leaves a schedule deep link (e.g., Dismiss).
+  useEffect(() => {
+    if (!taskDeepLinkScopeKey) {
+      taskDeepLinkBudgetRef.current = createDeepLinkScanBudget();
+      setSettledTaskDeepLinkBudgetKey('');
+    }
+  }, [taskDeepLinkScopeKey]);
 
   // Bounded read-only auto-pagination for routeTaskId when a schedule deep link targets a task beyond page 1.
   useEffect(() => {
-    if (!taskDeepLinkResolveKey || loadingProject || projectError) {
+    if (
+      !projectMatchesRoute ||
+      !taskDeepLinkBudgetKey ||
+      loadingProject ||
+      projectError ||
+      loadingMoreTasks ||
+      loadingMoreTasksRef.current
+    ) {
       return;
     }
-    if (completedTaskDeepLinkKeyRef.current === taskDeepLinkResolveKey) return;
+
+    taskDeepLinkBudgetRef.current = syncDeepLinkScanBudget(
+      taskDeepLinkBudgetRef.current,
+      taskDeepLinkBudgetKey,
+    );
+    if (
+      taskDeepLinkBudgetRef.current.settled ||
+      !canRequestNextDeepLinkPage(taskDeepLinkBudgetRef.current)
+    ) {
+      taskDeepLinkBudgetRef.current = settleDeepLinkScanBudget(taskDeepLinkBudgetRef.current);
+      setSettledTaskDeepLinkBudgetKey(taskDeepLinkBudgetKey);
+      return;
+    }
 
     const currentDetail = projectDetailRef.current;
-    if (!currentDetail || currentDetail.project.id !== routeProjectId) return;
     if (
-      currentDetail.tasks.some((item) => item.id === routeTaskId && item.projectId === routeProjectId) ||
-      !currentDetail.nextTaskBeforeId
+      !currentDetail ||
+      projectDetailScopeKeyRef.current !== projectScopeKey ||
+      currentDetail.project.id !== routeProjectId
     ) {
-      completedTaskDeepLinkKeyRef.current = taskDeepLinkResolveKey;
-      setCompletedTaskDeepLinkKey(taskDeepLinkResolveKey);
+      return;
+    }
+    if (
+      currentDetail.tasks.some((item) => item.id === routeTaskId && item.projectId === routeProjectId)
+    ) {
+      return;
+    }
+    const initialCursor = currentDetail.nextTaskBeforeId;
+    if (!initialCursor) {
+      taskDeepLinkBudgetRef.current = settleDeepLinkScanBudget(taskDeepLinkBudgetRef.current);
+      setSettledTaskDeepLinkBudgetKey(taskDeepLinkBudgetKey);
       return;
     }
 
@@ -860,19 +1251,29 @@ export function ProjectWorkWorkspace({
     const submitUserId = user.id;
     const targetProjectId = routeProjectId;
     const targetTaskId = routeTaskId;
-    const initialCursor = currentDetail.nextTaskBeforeId;
+    const activeBudgetKey = taskDeepLinkBudgetKey;
 
+    resolvingDeepLinkTaskRef.current = true;
     setResolvingDeepLinkTask(true);
 
     void (async () => {
       let cursor = initialCursor;
-      let pagesWalked = 0;
+      let settledOutcome = false;
       try {
-        while (cursor && pagesWalked < PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES) {
-          pagesWalked += 1;
+        while (cursor && canRequestNextDeepLinkPage(taskDeepLinkBudgetRef.current)) {
+          const liveDetail = projectDetailRef.current;
+          if (
+            liveDetail &&
+            liveDetail.project.id === targetProjectId &&
+            liveDetail.tasks.some((item) => item.id === targetTaskId && item.projectId === targetProjectId)
+          ) {
+            break;
+          }
+          const requestedCursor = cursor;
+          taskDeepLinkBudgetRef.current = consumeDeepLinkScanPage(taskDeepLinkBudgetRef.current);
           const next = await getProjectWork(
             targetProjectId,
-            { taskBeforeId: cursor },
+            { taskBeforeId: requestedCursor },
             controller.signal,
           );
           if (
@@ -881,24 +1282,35 @@ export function ProjectWorkWorkspace({
             gen !== deepLinkTaskReqGenRef.current ||
             projectReqGenRef.current !== startProjectReqGen ||
             currentUserIdRef.current !== submitUserId ||
-            currentProjectIdRef.current !== targetProjectId
+            currentProjectIdRef.current !== targetProjectId ||
+            taskDeepLinkBudgetRef.current.budgetKey !== activeBudgetKey
           ) {
             return;
           }
           setProjectDetail((prev) => {
-            if (!prev || prev.project.id !== targetProjectId) return prev;
+            if (!prev || prev.project.id !== targetProjectId) {
+              return prev;
+            }
+            const cursorMatches = prev.nextTaskBeforeId === requestedCursor;
             return {
               ...prev,
-              project: next.project,
+              project: cursorMatches ? next.project : prev.project,
               tasks: mergeById(prev.tasks, next.tasks),
-              nextTaskBeforeId: next.nextTaskBeforeId,
+              nextTaskBeforeId: cursorMatches ? next.nextTaskBeforeId : prev.nextTaskBeforeId,
             };
           });
+          const found = next.tasks.some(
+            (item) => item.id === targetTaskId && item.projectId === targetProjectId,
+          );
+          if (found) {
+            break;
+          }
           if (
-            next.tasks.some((item) => item.id === targetTaskId && item.projectId === targetProjectId) ||
             !next.nextTaskBeforeId ||
-            next.nextTaskBeforeId === cursor
+            next.nextTaskBeforeId === requestedCursor ||
+            !canRequestNextDeepLinkPage(taskDeepLinkBudgetRef.current)
           ) {
+            settledOutcome = true;
             break;
           }
           cursor = next.nextTaskBeforeId;
@@ -911,23 +1323,33 @@ export function ProjectWorkWorkspace({
           gen !== deepLinkTaskReqGenRef.current ||
           projectReqGenRef.current !== startProjectReqGen ||
           currentUserIdRef.current !== submitUserId ||
-          currentProjectIdRef.current !== targetProjectId
+          currentProjectIdRef.current !== targetProjectId ||
+          taskDeepLinkBudgetRef.current.budgetKey !== activeBudgetKey
         ) {
           return;
         }
+        settledOutcome = true;
         setProjectError(describeProjectWorkError(err, wtRef.current));
       } finally {
-        if (
-          !controller.signal.aborted &&
-          mountedRef.current &&
-          gen === deepLinkTaskReqGenRef.current &&
-          projectReqGenRef.current === startProjectReqGen &&
-          currentUserIdRef.current === submitUserId &&
-          currentProjectIdRef.current === targetProjectId
-        ) {
-          completedTaskDeepLinkKeyRef.current = taskDeepLinkResolveKey;
-          setCompletedTaskDeepLinkKey(taskDeepLinkResolveKey);
-          setResolvingDeepLinkTask(false);
+        if (gen === deepLinkTaskReqGenRef.current) {
+          resolvingDeepLinkTaskRef.current = false;
+          if (deepLinkTaskAbortRef.current === controller) {
+            deepLinkTaskAbortRef.current = null;
+          }
+          if (mountedRef.current) {
+            setResolvingDeepLinkTask(false);
+            if (
+              taskDeepLinkBudgetRef.current.budgetKey === activeBudgetKey &&
+              (settledOutcome ||
+                taskDeepLinkBudgetRef.current.settled ||
+                !canRequestNextDeepLinkPage(taskDeepLinkBudgetRef.current))
+            ) {
+              taskDeepLinkBudgetRef.current = settleDeepLinkScanBudget(
+                taskDeepLinkBudgetRef.current,
+              );
+              setSettledTaskDeepLinkBudgetKey(activeBudgetKey);
+            }
+          }
         }
       }
     })();
@@ -935,11 +1357,26 @@ export function ProjectWorkWorkspace({
     return () => {
       deepLinkTaskReqGenRef.current += 1;
       controller.abort();
+      resolvingDeepLinkTaskRef.current = false;
+      if (deepLinkTaskAbortRef.current === controller) {
+        deepLinkTaskAbortRef.current = null;
+      }
       if (mountedRef.current) {
         setResolvingDeepLinkTask(false);
       }
     };
-  }, [loadingProject, projectError, routeProjectId, routeTaskId, taskDeepLinkResolveKey, user.id]);
+  }, [
+    hasMoreTasksForScan,
+    loadingMoreTasks,
+    loadingProject,
+    projectError,
+    projectMatchesRoute,
+    projectScopeKey,
+    routeProjectId,
+    routeTaskId,
+    taskDeepLinkBudgetKey,
+    user.id,
+  ]);
 
   const deepLinkTaskResolutionState: DeepLinkTaskResolutionState = useMemo(() => {
     if (!routeTaskId) return 'none';
@@ -1504,7 +1941,7 @@ export function ProjectWorkWorkspace({
                             onClick={() => {
                               void handleLoadMoreTasks();
                             }}
-                            disabled={loadingMoreTasks}
+                            disabled={loadingMoreTasks || isResolvingDeepLinkTask}
                             data-testid="work-deeplink-load-more-btn"
                           >
                             {loadingMoreTasks && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
@@ -1930,7 +2367,7 @@ export function ProjectWorkWorkspace({
                           onClick={() => {
                             void handleLoadMoreTasks();
                           }}
-                          disabled={loadingMoreTasks}
+                          disabled={loadingMoreTasks || isResolvingDeepLinkTask}
                           data-testid="work-load-more-tasks-btn"
                         >
                           {loadingMoreTasks && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
@@ -1952,12 +2389,10 @@ export function ProjectWorkWorkspace({
                     deepLinkScheduleId={routeScheduleId}
                     deepLinkOccurrenceId={routeOccurrenceId}
                     taskResolutionState={deepLinkTaskResolutionState}
-                    onRetryTaskResolution={() => {
-                      if (routeProjectId) void loadProjectDetail(routeProjectId);
-                    }}
+                    onRetryTaskResolution={handleRetryTaskDeepLink}
                     onDismissDeepLink={handleDismissTaskDeepLink}
                     hasMoreTasks={Boolean(nextTaskBeforeId)}
-                    loadingMoreTasks={loadingMoreTasks}
+                    loadingMoreTasks={loadingMoreTasks || isResolvingDeepLinkTask}
                     refreshKey={scheduleRefreshKey}
                     createForTaskRequest={scheduleDraftRequest}
                     onLoadMoreTasks={() => {
@@ -2026,7 +2461,7 @@ export function ProjectWorkWorkspace({
               error={reqHistoryError}
               allProjectTasks={tasks}
               hasMoreProjectTasks={Boolean(nextTaskBeforeId)}
-              loadingMoreTasks={loadingMoreTasks}
+              loadingMoreTasks={loadingMoreTasks || isResolvingDeepLinkTask}
               onLoadMoreTasks={() => {
                 void handleLoadMoreTasks();
               }}

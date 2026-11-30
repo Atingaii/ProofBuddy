@@ -3,6 +3,66 @@ import type { ProjectSchedule, ProjectScheduleOccurrence } from './projectSchedu
 /** Bounded pagination cap for read-only schedule/task/occurrence deep-link auto-resolution. */
 export const PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES = 10;
 
+export type DeepLinkScanBudgetState = {
+  budgetKey: string;
+  pagesRequested: number;
+  settled: boolean;
+};
+
+export function createDeepLinkScanBudget(budgetKey = ''): DeepLinkScanBudgetState {
+  return {
+    budgetKey,
+    pagesRequested: 0,
+    settled: false,
+  };
+}
+
+export function syncDeepLinkScanBudget(
+  current: DeepLinkScanBudgetState,
+  budgetKey: string,
+): DeepLinkScanBudgetState {
+  if (current.budgetKey === budgetKey) {
+    return current;
+  }
+  return createDeepLinkScanBudget(budgetKey);
+}
+
+export function remainingDeepLinkScanPages(
+  budget: DeepLinkScanBudgetState,
+  maxPages = PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES,
+): number {
+  return Math.max(0, maxPages - budget.pagesRequested);
+}
+
+export function canRequestNextDeepLinkPage(
+  budget: DeepLinkScanBudgetState,
+  maxPages = PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES,
+): boolean {
+  return Boolean(budget.budgetKey) && !budget.settled && budget.pagesRequested < maxPages;
+}
+
+export function consumeDeepLinkScanPage(
+  budget: DeepLinkScanBudgetState,
+  maxPages = PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES,
+): DeepLinkScanBudgetState {
+  const nextCount = budget.pagesRequested + 1;
+  return {
+    budgetKey: budget.budgetKey,
+    pagesRequested: nextCount,
+    settled: budget.settled || nextCount >= maxPages,
+  };
+}
+
+export function settleDeepLinkScanBudget(
+  budget: DeepLinkScanBudgetState,
+): DeepLinkScanBudgetState {
+  if (budget.settled) return budget;
+  return {
+    ...budget,
+    settled: true,
+  };
+}
+
 export type ScheduleDeepLinkTarget = {
   projectId: string;
   taskId: string;

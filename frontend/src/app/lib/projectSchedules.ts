@@ -1,10 +1,12 @@
 import {
   PROJECT_WORK_LIMITS,
   ProjectWorkApiError,
+  type PaginatedFirstPageMergeResult,
   type ProjectTask,
   type ProjectWorkFetchOptions,
   formatWorkTimestamp,
   mergeById,
+  mergeFirstPageRefresh,
   prependOrReplaceById,
   utf8ByteLength,
 } from './projectWork';
@@ -20,8 +22,10 @@ export {
   ProjectWorkApiError,
   formatWorkTimestamp,
   mergeById,
+  mergeFirstPageRefresh,
   orchestrationRunPath,
   prependOrReplaceById,
+  type PaginatedFirstPageMergeResult,
 };
 
 // Constants mirroring internal/hub/project_schedules.go & internal/store/project_schedules.go.

@@ -51,6 +51,7 @@ const projectSchedulesI18nCode = compile('./src/app/lib/projectSchedulesI18n.ts'
 
 const deepLink = await import(dataURL(deepLinkCompiled));
 const projectWork = await import(projectWorkUrl);
+const projectSchedules = await import(projectSchedulesUrl);
 const projectWorkI18n = await import(dataURL(projectWorkI18nCode));
 const actionInbox = await import(dataURL(actionInboxCompiled));
 const actionInboxI18n = await import(dataURL(actionInboxI18nCompiled));
@@ -61,6 +62,12 @@ const {
   hasScheduleDeepLinkTarget,
   buildScheduleDeepLinkScopeKey,
   resolveScheduleDeepLinkState,
+  createDeepLinkScanBudget,
+  syncDeepLinkScanBudget,
+  remainingDeepLinkScanPages,
+  canRequestNextDeepLinkPage,
+  consumeDeepLinkScanPage,
+  settleDeepLinkScanBudget,
 } = deepLink;
 
 // 1. Constants & pure helpers
@@ -751,4 +758,188 @@ assert.equal(
   '',
 );
 
-console.log('PB-10 Inbox schedule issues & deep-link logic checks passed: all 14 resolution statuses, strict no-hop/cross-project/cross-schedule invariants, scope isolation, end-to-end URL pipeline, and EN/ZH terminology hygiene.');
+// 6. Deep-link 10-page scan budget state machine (abort/restart persistence, silent refresh stability, explicit retry & route/account reset)
+{
+  const scopeKey1 = `${buildScheduleDeepLinkScopeKey('usr_1', 'prj_1', 'ptk_1', 'psc_1', 'occ_15')}|r:0`;
+  let budget = createDeepLinkScanBudget();
+  assert.equal(canRequestNextDeepLinkPage(budget), false, 'empty budget key cannot request pages');
+
+  budget = syncDeepLinkScanBudget(budget, scopeKey1);
+  assert.equal(budget.pagesRequested, 0);
+  assert.equal(remainingDeepLinkScanPages(budget), 10);
+  assert.equal(canRequestNextDeepLinkPage(budget), true);
+
+  // Consume 4 pages, then simulate abort & effect restart for the SAME deep-link address + account.
+  for (let i = 0; i < 4; i += 1) {
+    budget = consumeDeepLinkScanPage(budget);
+  }
+  assert.equal(budget.pagesRequested, 4);
+  assert.equal(remainingDeepLinkScanPages(budget), 6);
+  assert.equal(budget.settled, false);
+
+  // Syncing with the identical budget key preserves consumed count (no budget reset on abort/restart or silent refresh).
+  budget = syncDeepLinkScanBudget(budget, scopeKey1);
+  assert.equal(budget.pagesRequested, 4);
+  assert.equal(remainingDeepLinkScanPages(budget), 6);
+
+  // Consume remaining 6 pages -> total strictly capped at 10 and automatically settled.
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal(canRequestNextDeepLinkPage(budget), true);
+    budget = consumeDeepLinkScanPage(budget);
+  }
+  assert.equal(budget.pagesRequested, 10);
+  assert.equal(remainingDeepLinkScanPages(budget), 0);
+  assert.equal(budget.settled, true);
+  assert.equal(canRequestNextDeepLinkPage(budget), false);
+
+  // Unrelated reads / silent refreshes keeping the same key cannot re-open the budget.
+  budget = syncDeepLinkScanBudget(budget, scopeKey1);
+  assert.equal(canRequestNextDeepLinkPage(budget), false);
+
+  // Explicit retry bumps retry gen -> brand-new 10-page budget.
+  const retryKey = `${buildScheduleDeepLinkScopeKey('usr_1', 'prj_1', 'ptk_1', 'psc_1', 'occ_15')}|r:1`;
+  budget = syncDeepLinkScanBudget(budget, retryKey);
+  assert.equal(budget.pagesRequested, 0);
+  assert.equal(budget.settled, false);
+  assert.equal(canRequestNextDeepLinkPage(budget), true);
+
+  // Explicit settle stops further auto-scans until route/account/retry changes.
+  budget = consumeDeepLinkScanPage(budget);
+  budget = settleDeepLinkScanBudget(budget);
+  assert.equal(budget.pagesRequested, 1);
+  assert.equal(budget.settled, true);
+  assert.equal(canRequestNextDeepLinkPage(budget), false);
+
+  // Account change or route change starts a fresh budget.
+  const otherAccountKey = `${buildScheduleDeepLinkScopeKey('usr_2', 'prj_1', 'ptk_1', 'psc_1', 'occ_15')}|r:1`;
+  budget = syncDeepLinkScanBudget(budget, otherAccountKey);
+  assert.equal(budget.pagesRequested, 0);
+  assert.equal(canRequestNextDeepLinkPage(budget), true);
+}
+
+// 7. First-page refresh merge preserves visited pages & cursors (including exactly one full page loaded!)
+{
+  const merge = projectWork.mergeFirstPageRefresh;
+  assert.equal(projectSchedules.mergeFirstPageRefresh, merge, 'projectSchedules must re-export mergeFirstPageRefresh');
+
+  // 7a. Initial load from empty state
+  assert.deepEqual(
+    merge([], '', [{ id: 'a' }, { id: 'b' }], 'b'),
+    { items: [{ id: 'a' }, { id: 'b' }], nextBeforeId: 'b' },
+  );
+
+  // 7b. Exactly one full page loaded (length 2 === fresh length 2) + new item prepended -> preserves visited tail AND cursor!
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }, { id: 'i2', v: 1 }],
+      'i2',
+      [{ id: 'i0', v: 1 }, { id: 'i1', v: 2 }],
+      'i1',
+    ),
+    {
+      items: [{ id: 'i0', v: 1 }, { id: 'i1', v: 2 }, { id: 'i2', v: 1 }],
+      nextBeforeId: 'i2',
+    },
+    'exactly one full page loaded must preserve shifted tail item and original cursor',
+  );
+
+  // 7c. Exactly one full page loaded & exhausted (prevCursor === '') + 1 new item prepended -> stays exhausted!
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }, { id: 'i2', v: 1 }],
+      '',
+      [{ id: 'i0', v: 1 }, { id: 'i1', v: 2 }],
+      'i1',
+    ),
+    {
+      items: [{ id: 'i0', v: 1 }, { id: 'i1', v: 2 }, { id: 'i2', v: 1 }],
+      nextBeforeId: '',
+    },
+    'exhausted single full page must not resurrect load-more cursor after 1 item prepends',
+  );
+
+  // 7d. Multi-page loaded with remaining cursor -> preserves page 2+ items and deeper cursor
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }, { id: 'i2', v: 1 }, { id: 'i3', v: 1 }],
+      'i3',
+      [{ id: 'i1', v: 2 }],
+      'i1',
+    ),
+    {
+      items: [{ id: 'i1', v: 2 }, { id: 'i2', v: 1 }, { id: 'i3', v: 1 }],
+      nextBeforeId: 'i3',
+    },
+  );
+
+  // 7e. Multi-page loaded & exhausted (prevCursor === '') -> preserves exhausted cursor
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }, { id: 'i2', v: 1 }],
+      '',
+      [{ id: 'i1', v: 2 }],
+      'i1',
+    ),
+    {
+      items: [{ id: 'i1', v: 2 }, { id: 'i2', v: 1 }],
+      nextBeforeId: '',
+    },
+  );
+
+  // 7f. Single page unchanged (remaining cursor stays intact; server-exhausted adopts empty cursor)
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }],
+      'i1',
+      [{ id: 'i1', v: 2 }],
+      'i1',
+    ),
+    {
+      items: [{ id: 'i1', v: 2 }],
+      nextBeforeId: 'i1',
+    },
+    '1-item full page unchanged refresh must preserve remaining cursor',
+  );
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }],
+      'i1',
+      [{ id: 'i1', v: 2 }],
+      '',
+    ),
+    {
+      items: [{ id: 'i1', v: 2 }],
+      nextBeforeId: '',
+    },
+  );
+
+  // 7g. Completely disjoint fresh first page (both remaining cursor and previously exhausted) ->
+  //     keeps visited items while using freshNextBeforeId so gap items stay reachable
+  assert.deepEqual(
+    merge(
+      [{ id: 'i2', v: 1 }],
+      'i2',
+      [{ id: 'i0', v: 1 }],
+      'i0',
+    ),
+    {
+      items: [{ id: 'i0', v: 1 }, { id: 'i2', v: 1 }],
+      nextBeforeId: 'i0',
+    },
+  );
+  assert.deepEqual(
+    merge(
+      [{ id: 'i1', v: 1 }],
+      '',
+      [{ id: 'i0', v: 1 }],
+      'i0',
+    ),
+    {
+      items: [{ id: 'i0', v: 1 }, { id: 'i1', v: 1 }],
+      nextBeforeId: 'i0',
+    },
+    '1-item exhausted page + prepend must preserve visited item and expose fresh cursor for gap safety',
+  );
+}
+
+console.log('PB-10 Inbox schedule issues & deep-link logic checks passed: all 14 resolution statuses, strict no-hop/cross-project/cross-schedule invariants, 10-page scan budget, first-page refresh preservation, scope isolation, end-to-end URL pipeline, and EN/ZH terminology hygiene.');

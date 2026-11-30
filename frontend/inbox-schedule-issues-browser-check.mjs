@@ -286,7 +286,123 @@ function createFixtureBackend() {
       cwd: '/workspace/proof-slow',
       createdAt: now - 6000,
     },
+    {
+      id: 'prj_slow_work',
+      name: 'Delayed Project Detail & Load-More',
+      description: 'Project for deterministic delayed GET /projects/{id} and load-more isolation',
+      agentId: 'agt_gpu_1',
+      cwd: '/workspace/proof-slow',
+      createdAt: now - 5900,
+    },
+    {
+      id: 'prj_cap',
+      name: 'Deep Pagination Cap Project',
+      description: 'Project with 13+ paginated tasks, schedules, and occurrences to prove exact 10-page cap',
+      agentId: 'agt_gpu_1',
+      cwd: '/workspace/proof-paginated',
+      createdAt: now - 5800,
+    },
+    {
+      id: 'prj_fullpage',
+      name: 'Single Full Page Refresh Project',
+      description: 'Project with 2-item page size to prove first-page refresh preserves visited tail & cursor',
+      agentId: 'agt_gpu_1',
+      cwd: '/workspace/proof-main',
+      createdAt: now - 5700,
+    },
   ];
+
+  const capTasks = Array.from({ length: 13 }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      id: `ptk_cap_${n}`,
+      projectId: 'prj_cap',
+      title: `Cap Task ${n}`,
+      goal: `Task page ${n} for 10-page auto-scan cap proof`,
+      status: 'ready',
+      createdAt: now - 5000 - n * 10,
+      updatedAt: now - 5000 - n * 10,
+    };
+  });
+
+  const capSchedules = [
+    {
+      id: 'psc_cap_1',
+      projectId: 'prj_cap',
+      taskId: 'ptk_cap_1',
+      requirementVersion: 0,
+      prompt: 'Target cap schedule on page 1',
+      maxTurns: 2,
+      intervalSeconds: 3600,
+      revision: 1,
+      enabled: true,
+      nextAt: now + 3600,
+      createdAt: now - 4000,
+    },
+    {
+      id: 'psc_cap_unrelated',
+      projectId: 'prj_cap',
+      taskId: 'ptk_cap_1',
+      requirementVersion: 0,
+      prompt: 'Unrelated schedule on page 1 used to trigger unrelated occurrence reads',
+      maxTurns: 2,
+      intervalSeconds: 3600,
+      revision: 1,
+      enabled: true,
+      nextAt: now + 7200,
+      createdAt: now - 4005,
+    },
+    ...Array.from({ length: 12 }, (_, idx) => {
+      const n = idx + 2;
+      return {
+        id: `psc_cap_${n}`,
+        projectId: 'prj_cap',
+        taskId: 'ptk_cap_1',
+        requirementVersion: 0,
+        prompt: `Paginated cap schedule ${n}`,
+        maxTurns: 2,
+        intervalSeconds: 3600,
+        revision: 1,
+        enabled: true,
+        nextAt: now + 3600 + n * 60,
+        createdAt: now - 4000 - n * 10,
+      };
+    }),
+  ];
+
+  const capOccurrencesTarget = Array.from({ length: 13 }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      id: `occ_cap_${n}`,
+      scheduleId: 'psc_cap_1',
+      scheduleRevision: 1,
+      scheduledAt: now - n * 60,
+      requirementVersion: 0,
+      prompt: `Target occurrence page ${n}`,
+      maxTurns: 2,
+      state: n === 13 ? 'blocked' : 'accepted',
+      ...(n === 13 ? { reason: 'PROJECT_TASK_REVISION_CHANGED' } : { runId: `run_cap_${n}` }),
+      createdAt: now - n * 60,
+      attempts: 1,
+    };
+  });
+
+  const capOccurrencesUnrelated = Array.from({ length: 3 }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      id: `occ_unrel_${n}`,
+      scheduleId: 'psc_cap_unrelated',
+      scheduleRevision: 1,
+      scheduledAt: now - n * 60,
+      requirementVersion: 0,
+      prompt: `Unrelated occurrence page ${n}`,
+      maxTurns: 2,
+      state: 'accepted',
+      runId: `run_unrel_${n}`,
+      createdAt: now - n * 60,
+      attempts: 1,
+    };
+  });
 
   const requirementsByProject = new Map([
     [
@@ -309,6 +425,22 @@ function createFixtureBackend() {
     ],
     ['prj_legacy', []],
     ['prj_slow', []],
+    [
+      'prj_slow_work',
+      [
+        { id: 'req_slow_1', projectId: 'prj_slow_work', title: 'Slow Work Spec 1', currentVersion: 1, createdAt: now - 5500 },
+        { id: 'req_slow_2', projectId: 'prj_slow_work', title: 'Slow Work Spec 2', currentVersion: 1, createdAt: now - 5600 },
+      ],
+    ],
+    ['prj_cap', []],
+    [
+      'prj_fullpage',
+      [
+        { id: 'req_fp_1', projectId: 'prj_fullpage', title: 'Fullpage Spec 1', currentVersion: 1, createdAt: now - 5100 },
+        { id: 'req_fp_2', projectId: 'prj_fullpage', title: 'Fullpage Spec 2', currentVersion: 1, createdAt: now - 5200 },
+        { id: 'req_fp_3', projectId: 'prj_fullpage', title: 'Fullpage Spec 3', currentVersion: 1, createdAt: now - 5300 },
+      ],
+    ],
   ]);
 
   const tasksByProject = new Map([
@@ -409,6 +541,62 @@ function createFixtureBackend() {
           status: 'ready',
           createdAt: now - 5500,
           updatedAt: now - 5500,
+        },
+      ],
+    ],
+    [
+      'prj_slow_work',
+      [
+        {
+          id: 'ptk_slow_w1',
+          projectId: 'prj_slow_work',
+          title: 'Slow Work Task Page 1',
+          goal: 'Delayed project task page 1',
+          status: 'ready',
+          createdAt: now - 5400,
+          updatedAt: now - 5400,
+        },
+        {
+          id: 'ptk_slow_w2',
+          projectId: 'prj_slow_work',
+          title: 'Slow Work Task Page 2',
+          goal: 'Delayed project task page 2 that MUST NEVER leak',
+          status: 'ready',
+          createdAt: now - 5450,
+          updatedAt: now - 5450,
+        },
+      ],
+    ],
+    ['prj_cap', capTasks],
+    [
+      'prj_fullpage',
+      [
+        {
+          id: 'ptk_fp_1',
+          projectId: 'prj_fullpage',
+          title: 'Fullpage Task 1',
+          goal: 'First item on full page 1',
+          status: 'ready',
+          createdAt: now - 5100,
+          updatedAt: now - 5100,
+        },
+        {
+          id: 'ptk_fp_2',
+          projectId: 'prj_fullpage',
+          title: 'Fullpage Task 2',
+          goal: 'Tail item on full page 1 that must survive prepend refresh',
+          status: 'ready',
+          createdAt: now - 5200,
+          updatedAt: now - 5200,
+        },
+        {
+          id: 'ptk_fp_3',
+          projectId: 'prj_fullpage',
+          title: 'Fullpage Task 3',
+          goal: 'Page 2 item reachable via preserved cursor ptk_fp_2',
+          status: 'ready',
+          createdAt: now - 5300,
+          updatedAt: now - 5300,
         },
       ],
     ],
@@ -522,6 +710,82 @@ function createFixtureBackend() {
           enabled: true,
           nextAt: now + 3600,
           createdAt: now - 5000,
+        },
+      ],
+    ],
+    [
+      'prj_slow_work',
+      [
+        {
+          id: 'psc_slow_w1',
+          projectId: 'prj_slow_work',
+          taskId: 'ptk_slow_w1',
+          requirementVersion: 0,
+          prompt: 'Slow Work Schedule Page 1',
+          maxTurns: 2,
+          intervalSeconds: 3600,
+          revision: 1,
+          enabled: true,
+          nextAt: now + 3600,
+          createdAt: now - 4900,
+        },
+        {
+          id: 'psc_slow_w2',
+          projectId: 'prj_slow_work',
+          taskId: 'ptk_slow_w1',
+          requirementVersion: 0,
+          prompt: 'Slow Work Schedule Page 2 that MUST NEVER leak',
+          maxTurns: 2,
+          intervalSeconds: 3600,
+          revision: 1,
+          enabled: true,
+          nextAt: now + 7200,
+          createdAt: now - 4950,
+        },
+      ],
+    ],
+    ['prj_cap', capSchedules],
+    [
+      'prj_fullpage',
+      [
+        {
+          id: 'psc_fp_1',
+          projectId: 'prj_fullpage',
+          taskId: 'ptk_fp_1',
+          requirementVersion: 0,
+          prompt: 'Fullpage Schedule 1',
+          maxTurns: 2,
+          intervalSeconds: 3600,
+          revision: 1,
+          enabled: true,
+          nextAt: now + 3600,
+          createdAt: now - 4100,
+        },
+        {
+          id: 'psc_fp_2',
+          projectId: 'prj_fullpage',
+          taskId: 'ptk_fp_2',
+          requirementVersion: 0,
+          prompt: 'Fullpage Schedule 2 (tail of full page 1)',
+          maxTurns: 2,
+          intervalSeconds: 3600,
+          revision: 1,
+          enabled: true,
+          nextAt: now + 7200,
+          createdAt: now - 4200,
+        },
+        {
+          id: 'psc_fp_3',
+          projectId: 'prj_fullpage',
+          taskId: 'ptk_fp_3',
+          requirementVersion: 0,
+          prompt: 'Fullpage Schedule 3 (page 2 item)',
+          maxTurns: 2,
+          intervalSeconds: 3600,
+          revision: 1,
+          enabled: true,
+          nextAt: now + 10800,
+          createdAt: now - 4300,
         },
       ],
     ],
@@ -645,6 +909,83 @@ function createFixtureBackend() {
           state: 'blocked',
           reason: 'PROJECT_TASK_REVISION_CHANGED',
           createdAt: now - 45,
+          attempts: 1,
+        },
+      ],
+    ],
+    [
+      'psc_slow_w1',
+      [
+        {
+          id: 'occ_slow_w1',
+          scheduleId: 'psc_slow_w1',
+          scheduleRevision: 1,
+          scheduledAt: now - 50,
+          requirementVersion: 0,
+          prompt: 'Slow work occurrence page 1',
+          maxTurns: 2,
+          state: 'accepted',
+          runId: 'run_slow_w1',
+          createdAt: now - 45,
+          attempts: 1,
+        },
+        {
+          id: 'occ_slow_w2',
+          scheduleId: 'psc_slow_w1',
+          scheduleRevision: 1,
+          scheduledAt: now - 150,
+          requirementVersion: 0,
+          prompt: 'Slow work occurrence page 2',
+          maxTurns: 2,
+          state: 'accepted',
+          runId: 'run_slow_w2',
+          createdAt: now - 145,
+          attempts: 1,
+        },
+      ],
+    ],
+    ['psc_cap_1', capOccurrencesTarget],
+    ['psc_cap_unrelated', capOccurrencesUnrelated],
+    [
+      'psc_fp_1',
+      [
+        {
+          id: 'occ_fp_1',
+          scheduleId: 'psc_fp_1',
+          scheduleRevision: 1,
+          scheduledAt: now - 100,
+          requirementVersion: 0,
+          prompt: 'Fullpage Occurrence 1',
+          maxTurns: 2,
+          state: 'accepted',
+          runId: 'run_fp_1',
+          createdAt: now - 95,
+          attempts: 1,
+        },
+        {
+          id: 'occ_fp_2',
+          scheduleId: 'psc_fp_1',
+          scheduleRevision: 1,
+          scheduledAt: now - 200,
+          requirementVersion: 0,
+          prompt: 'Fullpage Occurrence 2 (tail of full page 1)',
+          maxTurns: 2,
+          state: 'accepted',
+          runId: 'run_fp_2',
+          createdAt: now - 195,
+          attempts: 1,
+        },
+        {
+          id: 'occ_fp_3',
+          scheduleId: 'psc_fp_1',
+          scheduleRevision: 1,
+          scheduledAt: now - 300,
+          requirementVersion: 0,
+          prompt: 'Fullpage Occurrence 3 (page 2 item)',
+          maxTurns: 2,
+          state: 'accepted',
+          runId: 'run_fp_3',
+          createdAt: now - 295,
           attempts: 1,
         },
       ],
@@ -835,6 +1176,36 @@ function createFixtureBackend() {
 
   let holdSlowProjectSchedules = false;
   const heldSlowScheduleResolvers = [];
+  let holdSlowWorkDetail = false;
+  const heldSlowWorkDetailResolvers = [];
+  let holdSlowWorkLoadMore = false;
+  const heldSlowWorkLoadMoreResolvers = {
+    req: [],
+    task: [],
+    schedule: [],
+    occurrence: [],
+  };
+  let holdPaginatedSchedulePage2 = false;
+  const heldPaginatedSchedulePage2Resolvers = [];
+  let failPaginatedSchedulePage2Once = false;
+  let holdCapOccAtPage = 0;
+  const heldCapOccResolvers = [];
+
+  const capStats = {
+    taskFirstPages: 0,
+    taskCursors: [],
+    scheduleFirstPages: 0,
+    scheduleCursors: [],
+    occTargetFirstPages: 0,
+    occTargetCursors: [],
+    occUnrelatedGets: 0,
+  };
+  const fullPageStats = {
+    reqCursors: [],
+    taskCursors: [],
+    scheduleCursors: [],
+    occCursors: [],
+  };
 
   function paginateList(list, beforeId, pageSize) {
     let start = 0;
@@ -899,15 +1270,75 @@ function createFixtureBackend() {
       if (!project) {
         return route.fulfill({ status: 404, json: { code: 'NOT_FOUND', message: 'project not found' } });
       }
+      const allReqs = requirementsByProject.get(projectId) || [];
       const allTasks = tasksByProject.get(projectId) || [];
+      const requirementBeforeId = url.searchParams.get('requirementBeforeId') || '';
       const taskBeforeId = url.searchParams.get('taskBeforeId') || '';
+
+      if (projectId === 'prj_slow_work') {
+        if (!requirementBeforeId && !taskBeforeId && holdSlowWorkDetail) {
+          await new Promise((resolve) => heldSlowWorkDetailResolvers.push(resolve));
+        }
+        if (requirementBeforeId && holdSlowWorkLoadMore) {
+          await new Promise((resolve) => heldSlowWorkLoadMoreResolvers.req.push(resolve));
+        }
+        if (taskBeforeId && holdSlowWorkLoadMore) {
+          await new Promise((resolve) => heldSlowWorkLoadMoreResolvers.task.push(resolve));
+        }
+        const reqPage = paginateList(allReqs, requirementBeforeId, 1);
+        const taskPage = paginateList(allTasks, taskBeforeId, 1);
+        return route.fulfill({
+          json: {
+            project: structuredClone(project),
+            requirements: reqPage.items,
+            tasks: taskPage.items,
+            nextRequirementBeforeId: reqPage.nextBeforeId,
+            nextTaskBeforeId: taskPage.nextBeforeId,
+          },
+        });
+      }
+
+      if (projectId === 'prj_cap') {
+        if (taskBeforeId) {
+          capStats.taskCursors.push(taskBeforeId);
+        } else if (!requirementBeforeId) {
+          capStats.taskFirstPages += 1;
+        }
+        const taskPage = paginateList(allTasks, taskBeforeId, 1);
+        return route.fulfill({
+          json: {
+            project: structuredClone(project),
+            requirements: structuredClone(allReqs),
+            tasks: taskPage.items,
+            nextRequirementBeforeId: '',
+            nextTaskBeforeId: taskPage.nextBeforeId,
+          },
+        });
+      }
+
+      if (projectId === 'prj_fullpage') {
+        if (requirementBeforeId) fullPageStats.reqCursors.push(requirementBeforeId);
+        if (taskBeforeId) fullPageStats.taskCursors.push(taskBeforeId);
+        const reqPage = paginateList(allReqs, requirementBeforeId, 2);
+        const taskPage = paginateList(allTasks, taskBeforeId, 2);
+        return route.fulfill({
+          json: {
+            project: structuredClone(project),
+            requirements: reqPage.items,
+            tasks: taskPage.items,
+            nextRequirementBeforeId: reqPage.nextBeforeId,
+            nextTaskBeforeId: taskPage.nextBeforeId,
+          },
+        });
+      }
+
       if (projectId === 'prj_paginated') {
         if (taskBeforeId) paginatedRequests.taskPage2 += 1;
         const page = paginateList(allTasks, taskBeforeId, 1);
         return route.fulfill({
           json: {
             project: structuredClone(project),
-            requirements: structuredClone(requirementsByProject.get(projectId) || []),
+            requirements: structuredClone(allReqs),
             tasks: page.items,
             nextRequirementBeforeId: '',
             nextTaskBeforeId: page.nextBeforeId,
@@ -917,7 +1348,7 @@ function createFixtureBackend() {
       return route.fulfill({
         json: {
           project: structuredClone(project),
-          requirements: structuredClone(requirementsByProject.get(projectId) || []),
+          requirements: structuredClone(allReqs),
           tasks: structuredClone(allTasks),
           nextRequirementBeforeId: '',
           nextTaskBeforeId: '',
@@ -946,8 +1377,52 @@ function createFixtureBackend() {
       }
       const allSchedules = schedulesByProject.get(projectId) || [];
       const beforeId = url.searchParams.get('beforeId') || '';
+
+      if (projectId === 'prj_slow_work') {
+        if (beforeId && holdSlowWorkLoadMore) {
+          await new Promise((resolve) => heldSlowWorkLoadMoreResolvers.schedule.push(resolve));
+        }
+        const page = paginateList(allSchedules, beforeId, 1);
+        return route.fulfill({
+          json: { schedules: page.items, nextBeforeId: page.nextBeforeId },
+        });
+      }
+
+      if (projectId === 'prj_cap') {
+        if (beforeId) {
+          capStats.scheduleCursors.push(beforeId);
+        } else {
+          capStats.scheduleFirstPages += 1;
+        }
+        const pageSize = beforeId ? 1 : 2;
+        const page = paginateList(allSchedules, beforeId, pageSize);
+        return route.fulfill({
+          json: { schedules: page.items, nextBeforeId: page.nextBeforeId },
+        });
+      }
+
+      if (projectId === 'prj_fullpage') {
+        if (beforeId) fullPageStats.scheduleCursors.push(beforeId);
+        const page = paginateList(allSchedules, beforeId, 2);
+        return route.fulfill({
+          json: { schedules: page.items, nextBeforeId: page.nextBeforeId },
+        });
+      }
+
       if (projectId === 'prj_paginated') {
-        if (beforeId) paginatedRequests.schedulePage2 += 1;
+        if (beforeId) {
+          paginatedRequests.schedulePage2 += 1;
+          if (failPaginatedSchedulePage2Once) {
+            failPaginatedSchedulePage2Once = false;
+            return route.fulfill({
+              status: 500,
+              json: { code: 'STORE_ERROR', message: 'transient schedule page failure' },
+            });
+          }
+          if (holdPaginatedSchedulePage2) {
+            await new Promise((resolve) => heldPaginatedSchedulePage2Resolvers.push(resolve));
+          }
+        }
         const page = paginateList(allSchedules, beforeId, 1);
         return route.fulfill({
           json: { schedules: page.items, nextBeforeId: page.nextBeforeId },
@@ -964,6 +1439,44 @@ function createFixtureBackend() {
       const scheduleId = decodeURIComponent(occurrencesMatch[2]);
       const allOcc = occurrencesBySchedule.get(scheduleId) || [];
       const beforeId = url.searchParams.get('beforeId') || '';
+
+      if (projectId === 'prj_slow_work' && scheduleId === 'psc_slow_w1') {
+        if (beforeId && holdSlowWorkLoadMore) {
+          await new Promise((resolve) => heldSlowWorkLoadMoreResolvers.occurrence.push(resolve));
+        }
+        const page = paginateList(allOcc, beforeId, 1);
+        return route.fulfill({
+          json: { occurrences: page.items, nextBeforeId: page.nextBeforeId },
+        });
+      }
+
+      if (projectId === 'prj_cap') {
+        if (scheduleId === 'psc_cap_1') {
+          if (beforeId) {
+            capStats.occTargetCursors.push(beforeId);
+            if (holdCapOccAtPage > 0 && capStats.occTargetCursors.length === holdCapOccAtPage) {
+              await new Promise((resolve) => heldCapOccResolvers.push(resolve));
+            }
+          } else {
+            capStats.occTargetFirstPages += 1;
+          }
+        } else if (scheduleId === 'psc_cap_unrelated') {
+          capStats.occUnrelatedGets += 1;
+        }
+        const page = paginateList(allOcc, beforeId, 1);
+        return route.fulfill({
+          json: { occurrences: page.items, nextBeforeId: page.nextBeforeId },
+        });
+      }
+
+      if (projectId === 'prj_fullpage' && scheduleId === 'psc_fp_1') {
+        if (beforeId) fullPageStats.occCursors.push(beforeId);
+        const page = paginateList(allOcc, beforeId, 2);
+        return route.fulfill({
+          json: { occurrences: page.items, nextBeforeId: page.nextBeforeId },
+        });
+      }
+
       if (projectId === 'prj_paginated' && scheduleId === 'psc_p2') {
         if (beforeId) paginatedRequests.occurrencePage2 += 1;
         const page = paginateList(allOcc, beforeId, 1);
@@ -996,6 +1509,122 @@ function createFixtureBackend() {
         resolve();
       }
     },
+    setHoldSlowWorkDetail(hold) {
+      holdSlowWorkDetail = hold;
+    },
+    getHeldSlowWorkDetailCount() {
+      return heldSlowWorkDetailResolvers.length;
+    },
+    releaseSlowWorkDetail() {
+      while (heldSlowWorkDetailResolvers.length > 0) {
+        heldSlowWorkDetailResolvers.shift()();
+      }
+    },
+    setHoldSlowWorkLoadMore(hold) {
+      holdSlowWorkLoadMore = hold;
+    },
+    getHeldSlowWorkLoadMoreCounts() {
+      return {
+        req: heldSlowWorkLoadMoreResolvers.req.length,
+        task: heldSlowWorkLoadMoreResolvers.task.length,
+        schedule: heldSlowWorkLoadMoreResolvers.schedule.length,
+        occurrence: heldSlowWorkLoadMoreResolvers.occurrence.length,
+      };
+    },
+    releaseSlowWorkLoadMore() {
+      for (const queue of Object.values(heldSlowWorkLoadMoreResolvers)) {
+        while (queue.length > 0) {
+          queue.shift()();
+        }
+      }
+    },
+    setFailPaginatedSchedulePage2Once(val) {
+      failPaginatedSchedulePage2Once = val;
+    },
+    setHoldPaginatedSchedulePage2(hold) {
+      holdPaginatedSchedulePage2 = hold;
+    },
+    getHeldPaginatedSchedulePage2Count() {
+      return heldPaginatedSchedulePage2Resolvers.length;
+    },
+    releasePaginatedSchedulePage2() {
+      while (heldPaginatedSchedulePage2Resolvers.length > 0) {
+        heldPaginatedSchedulePage2Resolvers.shift()();
+      }
+    },
+    setHoldCapOccAtPage(pageNum) {
+      holdCapOccAtPage = pageNum;
+    },
+    getHeldCapOccCount() {
+      return heldCapOccResolvers.length;
+    },
+    releaseCapOcc() {
+      while (heldCapOccResolvers.length > 0) {
+        heldCapOccResolvers.shift()();
+      }
+    },
+    releaseAllHeld() {
+      this.releaseSlowSchedules();
+      this.releaseSlowWorkDetail();
+      this.releaseSlowWorkLoadMore();
+      this.releasePaginatedSchedulePage2();
+      this.releaseCapOcc();
+    },
+    resetCapStats() {
+      capStats.taskFirstPages = 0;
+      capStats.taskCursors.length = 0;
+      capStats.scheduleFirstPages = 0;
+      capStats.scheduleCursors.length = 0;
+      capStats.occTargetFirstPages = 0;
+      capStats.occTargetCursors.length = 0;
+      capStats.occUnrelatedGets = 0;
+    },
+    prependFullPageItems() {
+      requirementsByProject.get('prj_fullpage').unshift({
+        id: 'req_fp_0',
+        projectId: 'prj_fullpage',
+        title: 'Fullpage Spec 0 (Prepended)',
+        currentVersion: 1,
+        createdAt: now - 5000,
+      });
+      tasksByProject.get('prj_fullpage').unshift({
+        id: 'ptk_fp_0',
+        projectId: 'prj_fullpage',
+        title: 'Fullpage Task 0 (Prepended)',
+        goal: 'Prepended item that shifts ptk_fp_2 past full page 1',
+        status: 'ready',
+        createdAt: now - 5000,
+        updatedAt: now - 5000,
+      });
+      schedulesByProject.get('prj_fullpage').unshift({
+        id: 'psc_fp_0',
+        projectId: 'prj_fullpage',
+        taskId: 'ptk_fp_0',
+        requirementVersion: 0,
+        prompt: 'Fullpage Schedule 0 (Prepended)',
+        maxTurns: 2,
+        intervalSeconds: 3600,
+        revision: 1,
+        enabled: true,
+        nextAt: now + 1800,
+        createdAt: now - 4000,
+      });
+      occurrencesBySchedule.get('psc_fp_1').unshift({
+        id: 'occ_fp_0',
+        scheduleId: 'psc_fp_1',
+        scheduleRevision: 1,
+        scheduledAt: now - 10,
+        requirementVersion: 0,
+        prompt: 'Fullpage Occurrence 0 (Prepended)',
+        maxTurns: 2,
+        state: 'accepted',
+        runId: 'run_fp_0',
+        createdAt: now - 5,
+        attempts: 1,
+      });
+    },
+    capStats,
+    fullPageStats,
     mutations,
     requestedApiUrls,
     disallowedApiUrls,
@@ -1010,6 +1639,7 @@ let page = null;
 
 const pageErrors = [];
 const consoleErrors = [];
+let allowExpected500 = false;
 const backend = createFixtureBackend();
 
 try {
@@ -1038,7 +1668,9 @@ try {
     const text = msg.text();
     const isExpectedFixtureStatus =
       msg.type() === 'error' &&
-      /^Failed to load resource: the server responded with a status of 404\b/.test(text);
+      (/^Failed to load resource: the server responded with a status of 404\b/.test(text) ||
+        (allowExpected500 &&
+          /^Failed to load resource: the server responded with a status of 500\b/.test(text)));
     if (msg.type() === 'error' && !isExpectedFixtureStatus) {
       consoleErrors.push(text);
     }
@@ -1549,6 +2181,605 @@ try {
     await page.getByTestId('work-focused-schedule-badge').getByText('Linked schedule', { exact: true }).waitFor();
   }
 
+  // =========================================================================
+  // SCENARIO F — PB-10 Pagination Cap, Concurrency & Delayed Old Project Proofs
+  // =========================================================================
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // F1a: Delayed old project GET /api/projects/{old} response (both initial loadProjectDetail AND
+  //      reconcileFreshProjectWork) must NEVER overwrite newly selected project
+  backend.setHoldSlowWorkDetail(true);
+  await page.goto(`${baseURL}/work/projects/prj_slow_work`, { waitUntil: 'domcontentloaded' });
+  await waitUntil(
+    () => backend.getHeldSlowWorkDetailCount() > 0,
+    'delayed GET /api/projects/prj_slow_work did not enter flight',
+  );
+  await page.getByTestId('work-project-item-prj_main').waitFor({ state: 'visible' });
+  await page.getByTestId('work-project-item-prj_main').click();
+  await waitUntil(
+    () => new URL(page.url()).pathname === '/work/projects/prj_main',
+    'did not switch from prj_slow_work to prj_main',
+  );
+  await page.getByTestId('work-task-item-ptk_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-item-psc_1').waitFor({ state: 'visible' });
+  backend.setHoldSlowWorkDetail(false);
+  backend.releaseSlowWorkDetail();
+  await page.waitForTimeout(250);
+  assert.equal(await page.getByTestId('work-task-item-ptk_slow_w1').count(), 0, 'delayed old project task leaked');
+  assert.equal(await page.getByTestId('work-requirement-item-req_slow_1').count(), 0, 'delayed old project requirement leaked');
+  assert.equal(await page.getByTestId('work-task-item-ptk_1').count(), 1);
+  assert.match(await page.getByTestId('work-project-header').innerText(), /ProofBuddy Core/);
+
+  // Delayed reconcileFreshProjectWork (triggered by work-refresh-btn on an already-loaded project)
+  await page.getByTestId('work-project-item-prj_slow_work').click();
+  await page.getByTestId('work-requirement-item-req_slow_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-task-item-ptk_slow_w1').waitFor({ state: 'visible' });
+  backend.setHoldSlowWorkDetail(true);
+  await page.getByTestId('work-refresh-btn').click();
+  await waitUntil(
+    () => backend.getHeldSlowWorkDetailCount() > 0,
+    'delayed reconcileFreshProjectWork GET /api/projects/prj_slow_work did not enter flight',
+  );
+  await page.getByTestId('work-project-item-prj_main').click();
+  await waitUntil(
+    () => new URL(page.url()).pathname === '/work/projects/prj_main',
+    'did not switch from prj_slow_work to prj_main while reconcileFreshProjectWork was pending',
+  );
+  await page.getByTestId('work-task-item-ptk_1').waitFor({ state: 'visible' });
+  backend.setHoldSlowWorkDetail(false);
+  backend.releaseSlowWorkDetail();
+  await page.waitForTimeout(250);
+  assert.equal(
+    await page.getByTestId('work-task-item-ptk_slow_w1').count(),
+    0,
+    'delayed reconcileFreshProjectWork task leaked into newly selected project',
+  );
+  assert.equal(
+    await page.getByTestId('work-requirement-item-req_slow_1').count(),
+    0,
+    'delayed reconcileFreshProjectWork requirement leaked into newly selected project',
+  );
+  assert.equal(await page.getByTestId('work-task-item-ptk_1').count(), 1);
+  assert.match(await page.getByTestId('work-project-header').innerText(), /ProofBuddy Core/);
+
+  // F1b: Delayed manual requirement/task/schedule/occurrence load-more resets loading state on scope change
+  //      and never leaks or clobbers the newly selected project when released later
+  await page.getByTestId('work-project-item-prj_slow_work').click();
+  await page.getByTestId('work-requirement-item-req_slow_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-task-item-ptk_slow_w1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-item-psc_slow_w1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-occurrences-toggle-psc_slow_w1').click();
+  await page.getByTestId('work-schedule-occurrences-load-more-psc_slow_w1').waitFor({ state: 'visible' });
+
+  backend.setHoldSlowWorkLoadMore(true);
+  await page.getByTestId('work-load-more-requirements-btn').click();
+  await page.getByTestId('work-load-more-tasks-btn').click();
+  await page.getByTestId('work-load-more-schedules-btn').click();
+  await page.getByTestId('work-schedule-occurrences-load-more-psc_slow_w1').click();
+  await waitUntil(() => {
+    const counts = backend.getHeldSlowWorkLoadMoreCounts();
+    return counts.req > 0 && counts.task > 0 && counts.schedule > 0 && counts.occurrence > 0;
+  }, 'expected all 4 manual load-more requests on prj_slow_work to enter flight');
+
+  assert.equal(await page.getByTestId('work-load-more-requirements-btn').isDisabled(), true);
+  assert.equal(await page.getByTestId('work-load-more-tasks-btn').isDisabled(), true);
+  assert.equal(await page.getByTestId('work-load-more-schedules-btn').isDisabled(), true);
+  assert.equal(await page.getByTestId('work-schedule-occurrences-load-more-psc_slow_w1').isDisabled(), true);
+
+  // Switch projects while all 4 old load-more requests are still pending
+  await page.getByTestId('work-project-item-prj_fullpage').click();
+  await page.getByTestId('work-requirement-item-req_fp_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-task-item-ptk_fp_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-item-psc_fp_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-occurrences-toggle-psc_fp_1').click();
+  await page.getByTestId('work-schedule-occurrences-load-more-psc_fp_1').waitFor({ state: 'visible' });
+
+  // Loading states MUST reset on scope change across ALL FOUR lists (including occurrences)!
+  assert.equal(await page.getByTestId('work-load-more-requirements-btn').isEnabled(), true);
+  assert.equal(await page.getByTestId('work-load-more-tasks-btn').isEnabled(), true);
+  assert.equal(await page.getByTestId('work-load-more-schedules-btn').isEnabled(), true);
+  assert.equal(await page.getByTestId('work-schedule-occurrences-load-more-psc_fp_1').isEnabled(), true);
+
+  // Release delayed old load-more responses and verify ZERO leakage
+  backend.setHoldSlowWorkLoadMore(false);
+  backend.releaseSlowWorkLoadMore();
+  await page.waitForTimeout(250);
+  assert.equal(await page.getByTestId('work-requirement-item-req_slow_2').count(), 0);
+  assert.equal(await page.getByTestId('work-task-item-ptk_slow_w2').count(), 0);
+  assert.equal(await page.getByTestId('work-schedule-item-psc_slow_w2').count(), 0);
+  assert.equal(await page.getByTestId('work-schedule-occurrence-occ_slow_w2').count(), 0);
+
+  // F3: Preserve visited tail & cursor when refreshing first page with EXACTLY ONE FULL PAGE loaded
+  //     (currently on /work/projects/prj_fullpage with 2-item full page 1 loaded: [1, 2], cursor = 2
+  //      across requirements, tasks, schedules, AND occurrences)
+  await page.getByTestId('work-requirement-item-req_fp_2').waitFor({ state: 'visible' });
+  await page.getByTestId('work-task-item-ptk_fp_2').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-item-psc_fp_2').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-occurrence-occ_fp_2').waitFor({ state: 'visible' });
+  backend.prependFullPageItems();
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_fullpage' &&
+        !new URL(res.url()).search,
+    ),
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_fullpage/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-refresh-btn').click(),
+  ]);
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_fullpage/schedules/psc_fp_1/occurrences' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedule-occurrences-refresh-psc_fp_1').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-refresh-btn').isEnabled());
+  await waitUntil(() => page.getByTestId('work-schedule-occurrences-refresh-psc_fp_1').isEnabled());
+  await page.getByTestId('work-requirement-item-req_fp_0').waitFor({ state: 'visible' });
+  await page.getByTestId('work-task-item-ptk_fp_0').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-item-psc_fp_0').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-occurrence-occ_fp_0').waitFor({ state: 'visible' });
+  // Tail item #2 from the single full page MUST stay visible (not dropped)
+  assert.equal(await page.getByTestId('work-requirement-item-req_fp_2').count(), 1, 'req_fp_2 dropped after single-full-page refresh');
+  assert.equal(await page.getByTestId('work-task-item-ptk_fp_2').count(), 1, 'ptk_fp_2 dropped after single-full-page refresh');
+  assert.equal(await page.getByTestId('work-schedule-item-psc_fp_2').count(), 1, 'psc_fp_2 dropped after single-full-page refresh');
+  assert.equal(await page.getByTestId('work-schedule-occurrence-occ_fp_2').count(), 1, 'occ_fp_2 dropped after single-full-page refresh');
+  // Load-more MUST continue from preserved cursor *_2 (NOT rewound to *_1) and load *_3!
+  await page.getByTestId('work-load-more-requirements-btn').click();
+  await page.getByTestId('work-requirement-item-req_fp_3').waitFor({ state: 'visible' });
+  await page.getByTestId('work-load-more-tasks-btn').click();
+  await page.getByTestId('work-task-item-ptk_fp_3').waitFor({ state: 'visible' });
+  await page.getByTestId('work-load-more-schedules-btn').click();
+  await page.getByTestId('work-schedule-item-psc_fp_3').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-occurrences-load-more-psc_fp_1').click();
+  await page.getByTestId('work-schedule-occurrence-occ_fp_3').waitFor({ state: 'visible' });
+  assert.deepEqual(backend.fullPageStats.reqCursors, ['req_fp_2']);
+  assert.deepEqual(backend.fullPageStats.taskCursors, ['ptk_fp_2']);
+  assert.deepEqual(backend.fullPageStats.scheduleCursors, ['psc_fp_2']);
+  assert.deepEqual(backend.fullPageStats.occCursors, ['occ_fp_2']);
+
+  // Exhausted lists (nextBeforeId === '') MUST stay exhausted after first-page refreshes (never resurrect Load more)
+  assert.equal(await page.getByTestId('work-load-more-requirements-btn').count(), 0);
+  assert.equal(await page.getByTestId('work-load-more-tasks-btn').count(), 0);
+  assert.equal(await page.getByTestId('work-load-more-schedules-btn').count(), 0);
+  assert.equal(await page.getByTestId('work-schedule-occurrences-load-more-psc_fp_1').count(), 0);
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_fullpage' &&
+        !new URL(res.url()).search,
+    ),
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_fullpage/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-refresh-btn').click(),
+  ]);
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_fullpage/schedules/psc_fp_1/occurrences' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedule-occurrences-refresh-psc_fp_1').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-refresh-btn').isEnabled());
+  await waitUntil(() => page.getByTestId('work-schedule-occurrences-refresh-psc_fp_1').isEnabled());
+  await page.waitForTimeout(150);
+  assert.equal(await page.getByTestId('work-load-more-requirements-btn').count(), 0, 'exhausted requirements resurrected cursor on refresh');
+  assert.equal(await page.getByTestId('work-load-more-tasks-btn').count(), 0, 'exhausted tasks resurrected cursor on refresh');
+  assert.equal(await page.getByTestId('work-load-more-schedules-btn').count(), 0, 'exhausted schedules resurrected cursor on refresh');
+  assert.equal(await page.getByTestId('work-schedule-occurrences-load-more-psc_fp_1').count(), 0, 'exhausted occurrences resurrected cursor on refresh');
+  assert.equal(await page.getByTestId('work-requirement-item-req_fp_3').count(), 1);
+  assert.equal(await page.getByTestId('work-task-item-ptk_fp_3').count(), 1);
+  assert.equal(await page.getByTestId('work-schedule-item-psc_fp_3').count(), 1);
+  assert.equal(await page.getByTestId('work-schedule-occurrence-occ_fp_3').count(), 1);
+
+  // F2a: Exact 10-page OCCURRENCE auto-scan cap through unrelated occurrence reads & first-page refreshes
+  backend.resetCapStats();
+  await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_1&schedule=psc_cap_1&occurrence=occ_cap_13`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-highlighted-occurrence-missing').getAttribute('data-deeplink-status')) ===
+      'occurrence_not_loaded',
+    'expected occurrence_not_loaded after hitting 10-page occurrence auto-scan cap',
+  );
+  assert.equal(
+    backend.capStats.occTargetCursors.length,
+    10,
+    `expected EXACTLY 10 occurrence auto-page requests, got ${backend.capStats.occTargetCursors.length}`,
+  );
+  await page.getByTestId('work-schedule-occurrence-occ_cap_11').waitFor({ state: 'visible' });
+
+  // Unrelated occurrence read + paginate + refresh on psc_cap_unrelated must NOT trigger extra psc_cap_1 auto-pages!
+  await page.getByTestId('work-schedule-occurrences-toggle-psc_cap_unrelated').click();
+  await page.getByTestId('work-schedule-occurrence-occ_unrel_1').waitFor({ state: 'visible' });
+  await page.getByTestId('work-schedule-occurrences-load-more-psc_cap_unrelated').click();
+  await page.getByTestId('work-schedule-occurrence-occ_unrel_2').waitFor({ state: 'visible' });
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules/psc_cap_unrelated/occurrences' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedule-occurrences-refresh-psc_cap_unrelated').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-schedule-occurrences-refresh-psc_cap_unrelated').isEnabled());
+  await page.waitForTimeout(200);
+  assert.equal(
+    await page.getByTestId('work-schedule-occurrence-occ_unrel_2').count(),
+    1,
+    'unrelated occurrence first-page refresh must preserve visited page 2',
+  );
+  assert.equal(
+    backend.capStats.occTargetCursors.length,
+    10,
+    'unrelated occurrence reads MUST NOT exceed 10-page occurrence auto-scan cap',
+  );
+
+  // First-page refresh of psc_cap_1 AND silent workspace refresh must preserve visited pages & NOT exceed 10 auto-pages!
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules/psc_cap_1/occurrences' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedule-occurrences-refresh-psc_cap_1').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-schedule-occurrences-refresh-psc_cap_1').isEnabled());
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap' &&
+        !new URL(res.url()).search,
+    ),
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-refresh-btn').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-refresh-btn').isEnabled());
+  await page.waitForTimeout(200);
+  assert.equal(
+    backend.capStats.occTargetCursors.length,
+    10,
+    'first-page & workspace refresh MUST NOT exceed 10-page occurrence auto-scan cap',
+  );
+  assert.equal(
+    await page.getByTestId('work-schedule-occurrence-occ_cap_11').count(),
+    1,
+    'visited page 11 occurrence must survive first-page refresh',
+  );
+
+  // Manual load-more continues from exact preserved cursor occ_cap_11 -> occ_cap_12 -> resolves occ_cap_13!
+  await page.getByTestId('work-highlighted-occurrence-load-more').click();
+  await page.getByTestId('work-schedule-occurrence-occ_cap_12').waitFor({ state: 'visible' });
+  await page.getByTestId('work-highlighted-occurrence-load-more').click();
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-occurrence-occ_cap_13').getAttribute('data-highlighted-occurrence')) ===
+      'true',
+    'manual load-more after 10-page cap did not resolve occ_cap_13',
+  );
+  assert.deepEqual(backend.capStats.occTargetCursors.slice(10), ['occ_cap_11', 'occ_cap_12']);
+
+  // F2b: Exact 10-page SCHEDULE auto-scan cap through silent first-page refresh & unrelated occurrence read
+  backend.resetCapStats();
+  await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_1&schedule=psc_cap_13&occurrence=occ_cap_13`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-deeplink-banner').getAttribute('data-deeplink-status')) ===
+      'schedule_not_loaded',
+    'expected schedule_not_loaded after hitting 10-page schedule auto-scan cap',
+  );
+  assert.equal(
+    backend.capStats.scheduleCursors.length,
+    10,
+    `expected EXACTLY 10 schedule auto-page requests, got ${backend.capStats.scheduleCursors.length}`,
+  );
+  await page.getByTestId('work-schedule-item-psc_cap_11').waitFor({ state: 'visible' });
+
+  // Silent workspace refresh + schedules refresh + unrelated occurrence read MUST NOT exceed 10 schedule auto-pages!
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap' &&
+        !new URL(res.url()).search,
+    ),
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-refresh-btn').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-refresh-btn').isEnabled());
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedules-refresh-btn').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-schedules-refresh-btn').isEnabled());
+  await page.getByTestId('work-schedule-occurrences-toggle-psc_cap_unrelated').click();
+  await page.getByTestId('work-schedule-occurrence-occ_unrel_1').waitFor({ state: 'visible' });
+  await page.waitForTimeout(200);
+  assert.equal(
+    backend.capStats.scheduleCursors.length,
+    10,
+    'refreshes and unrelated occurrence reads MUST NOT exceed 10-page schedule auto-scan cap',
+  );
+  assert.equal(
+    await page.getByTestId('work-schedule-item-psc_cap_11').count(),
+    1,
+    'visited page 11 schedule must survive first-page refreshes',
+  );
+  await page.getByTestId('work-schedule-deeplink-load-more-schedules').click();
+  await page.getByTestId('work-schedule-item-psc_cap_12').waitFor({ state: 'visible' });
+  assert.equal(backend.capStats.scheduleCursors[10], 'psc_cap_11');
+
+  // F2c: Exact 10-page TASK auto-scan cap through silent first-page refresh (reconcileFreshProjectWork)
+  backend.resetCapStats();
+  await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_13&schedule=psc_cap_1&occurrence=occ_cap_1`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-deeplink-banner').getAttribute('data-deeplink-status')) ===
+      'task_not_loaded',
+    'expected task_not_loaded after hitting 10-page task auto-scan cap',
+  );
+  assert.equal(
+    backend.capStats.taskCursors.length,
+    10,
+    `expected EXACTLY 10 task auto-page requests, got ${backend.capStats.taskCursors.length}`,
+  );
+  await page.getByTestId('work-task-item-ptk_cap_11').waitFor({ state: 'visible' });
+
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap' &&
+        !new URL(res.url()).search,
+    ),
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-refresh-btn').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-refresh-btn').isEnabled());
+  await page.waitForTimeout(200);
+  assert.equal(
+    backend.capStats.taskCursors.length,
+    10,
+    'silent first-page refresh MUST NOT exceed 10-page task auto-scan cap',
+  );
+  assert.equal(
+    await page.getByTestId('work-task-item-ptk_cap_11').count(),
+    1,
+    'visited page 11 task must survive silent first-page refresh',
+  );
+  await page.getByTestId('work-schedule-deeplink-load-more-tasks').click();
+  await page.getByTestId('work-task-item-ptk_cap_12').waitFor({ state: 'visible' });
+  assert.equal(backend.capStats.taskCursors[10], 'ptk_cap_11');
+
+  // F2d-1: Mid-scan abort + restart (hold page 4/10, click occurrence refresh to abort & restart)
+  //        MUST count aborted page toward the exact 10-page cap (total === 10, NOT 14)
+  backend.resetCapStats();
+  backend.setHoldCapOccAtPage(4);
+  await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_1&schedule=psc_cap_1&occurrence=occ_cap_13`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    () => backend.getHeldCapOccCount() > 0,
+    'expected occurrence auto-scan page 4 to enter flight and pause',
+  );
+  assert.equal(backend.capStats.occTargetCursors.length, 4);
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules/psc_cap_1/occurrences' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedule-occurrences-refresh-psc_cap_1').click(),
+  ]);
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-highlighted-occurrence-missing').getAttribute('data-deeplink-status')) ===
+      'occurrence_not_loaded',
+    'expected occurrence_not_loaded after mid-scan abort/restart exhausted remaining 6 pages',
+  );
+  backend.setHoldCapOccAtPage(0);
+  backend.releaseCapOcc();
+  await page.waitForTimeout(200);
+  assert.equal(
+    backend.capStats.occTargetCursors.length,
+    10,
+    `mid-scan abort+restart exceeded 10-page cap: got ${backend.capStats.occTargetCursors.length}`,
+  );
+  assert.equal(
+    backend.capStats.occTargetCursors.filter((cursor) => cursor === 'occ_cap_4').length,
+    2,
+    `expected occ_cap_4 to be requested once before abort and once on restart, saw ${JSON.stringify(backend.capStats.occTargetCursors)}`,
+  );
+  await page.getByTestId('work-schedule-occurrence-occ_cap_10').waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('work-schedule-occurrence-occ_cap_11').count(), 0);
+
+  // F2d-2: Abort on page 10/10 MUST NOT issue an 11th request AND MUST settle (never stick in resolving)
+  backend.resetCapStats();
+  backend.setHoldCapOccAtPage(10);
+  await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_1&schedule=psc_cap_1&occurrence=occ_cap_13`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    () => backend.getHeldCapOccCount() > 0,
+    'expected occurrence auto-scan page 10 to enter flight and pause',
+  );
+  assert.equal(backend.capStats.occTargetCursors.length, 10);
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_cap/schedules/psc_cap_1/occurrences' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedule-occurrences-refresh-psc_cap_1').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-schedule-occurrences-refresh-psc_cap_1').isEnabled());
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-highlighted-occurrence-missing').getAttribute('data-deeplink-status')) ===
+      'occurrence_not_loaded',
+    'aborting page 10 must settle banner to occurrence_not_loaded rather than sticking in resolving',
+  );
+  backend.setHoldCapOccAtPage(0);
+  backend.releaseCapOcc();
+  await page.waitForTimeout(200);
+  assert.equal(
+    backend.capStats.occTargetCursors.length,
+    10,
+    `aborting page 10 issued extra requests beyond 10-page cap: got ${backend.capStats.occTargetCursors.length}`,
+  );
+  await page.getByTestId('work-schedule-occurrence-occ_cap_10').waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('work-schedule-occurrence-occ_cap_11').count(), 0);
+
+  // F2e: Project-switch-and-return resets task scan budget, and Dismiss-and-return resets schedule/occurrence scan budgets
+  backend.resetCapStats();
+  await page.goto(`${baseURL}/work/projects/prj_cap?task=ptk_cap_11&schedule=psc_cap_1&occurrence=occ_cap_1`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-task-item-ptk_cap_11').getAttribute('data-focused-task')) === 'true' &&
+      (await page.getByTestId('work-schedule-deeplink-banner').getAttribute('data-deeplink-status')) ===
+        'task_mismatch',
+    'initial deep-link to page-11 task ptk_cap_11 did not resolve',
+  );
+  assert.equal(backend.capStats.taskCursors.length, 10);
+  // Switch away to prj_main via sidebar (ProjectWorkWorkspace stays mounted under same user.id!)
+  await page.getByTestId('work-project-item-prj_main').click();
+  await waitUntil(() => new URL(page.url()).pathname === '/work/projects/prj_main');
+  await page.getByTestId('work-task-item-ptk_1').waitFor({ state: 'visible' });
+  // Return to the exact same deep-link via SPA navigation — task scan budget MUST have reset on project switch!
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/work/projects/prj_cap?task=ptk_cap_11&schedule=psc_cap_1&occurrence=occ_cap_1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-task-item-ptk_cap_11').getAttribute('data-focused-task')) === 'true' &&
+      (await page.getByTestId('work-schedule-deeplink-banner').getAttribute('data-deeplink-status')) ===
+        'task_mismatch',
+    'returning to deep-linked page-11 task after switching projects did not re-scan and resolve ptk_cap_11',
+  );
+  assert.equal(backend.capStats.taskCursors.length, 20);
+
+  // F4: Explicit retry AND Dismiss-and-return start a fresh budget & resolve after transient 500 error
+  allowExpected500 = true;
+  backend.setFailPaginatedSchedulePage2Once(true);
+  await page.goto(`${baseURL}/work/projects/prj_paginated?task=ptk_p2&schedule=psc_p2&occurrence=occ_p2`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-deeplink-banner').getAttribute('data-deeplink-status')) ===
+      'schedule_error',
+    'expected schedule_error banner after transient 500 on schedule page 2',
+  );
+  allowExpected500 = false;
+  // First verify Dismiss -> refresh schedules -> re-open exact same deep link clears settled budget and resolves!
+  await page.getByTestId('work-schedule-deeplink-dismiss').click();
+  await waitUntil(
+    () => new URL(page.url()).pathname === '/work/projects/prj_paginated' && new URL(page.url()).search === '',
+    'dismiss did not clear deep-link query params',
+  );
+  await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/projects/prj_paginated/schedules' &&
+        !new URL(res.url()).search,
+    ),
+    page.getByTestId('work-schedules-refresh-btn').click(),
+  ]);
+  await waitUntil(() => page.getByTestId('work-schedules-refresh-btn').isEnabled());
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/work/projects/prj_paginated?task=ptk_p2&schedule=psc_p2&occurrence=occ_p2');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-item-psc_p2').getAttribute('data-focused-schedule')) === 'true' &&
+      (await page.getByTestId('work-schedule-occurrence-occ_p2').getAttribute('data-highlighted-occurrence')) === 'true',
+    'dismissing a failed deep link and re-opening it did not start a fresh scan budget and resolve psc_p2 / occ_p2',
+  );
+
+  // Now verify explicit Retry button starts a fresh budget & resolves after transient 500 error
+  allowExpected500 = true;
+  backend.setFailPaginatedSchedulePage2Once(true);
+  await page.goto(`${baseURL}/work/projects/prj_paginated?task=ptk_p2&schedule=psc_p2&occurrence=occ_p2`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-deeplink-banner').getAttribute('data-deeplink-status')) ===
+      'schedule_error',
+    'expected schedule_error banner after transient 500 on schedule page 2 before explicit retry',
+  );
+  allowExpected500 = false;
+  await page.getByTestId('work-schedule-deeplink-retry').click();
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-item-psc_p2').getAttribute('data-focused-schedule')) === 'true' &&
+      (await page.getByTestId('work-schedule-occurrence-occ_p2').getAttribute('data-highlighted-occurrence')) === 'true',
+    'explicit retry did not start a fresh budget and resolve psc_p2 / occ_p2',
+  );
+
+  // F5: Manual schedule load-more disabled during auto-scan & exact route change supersedes delayed scan
+  backend.setHoldPaginatedSchedulePage2(true);
+  await page.goto(`${baseURL}/work/projects/prj_paginated?task=ptk_p2&schedule=psc_p2&occurrence=occ_p2`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await waitUntil(
+    () => backend.getHeldPaginatedSchedulePage2Count() > 0,
+    'expected schedule auto-scan page 2 on prj_paginated to enter flight',
+  );
+  await page.getByTestId('work-load-more-schedules-btn').waitFor({ state: 'visible' });
+  assert.equal(
+    await page.getByTestId('work-load-more-schedules-btn').isDisabled(),
+    true,
+    'manual Load more schedules button must be disabled while schedule auto-scan is in flight',
+  );
+  // Change exact deep-link route within the same project while page-2 scan is still pending
+  await page.evaluate(() => {
+    window.history.pushState({}, '', '/work/projects/prj_paginated?task=ptk_p1&schedule=psc_p1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await waitUntil(
+    async () =>
+      (await page.getByTestId('work-schedule-item-psc_p1').getAttribute('data-focused-schedule')) === 'true',
+    'route change to psc_p1 did not immediately supersede pending psc_p2 scan',
+  );
+  backend.setHoldPaginatedSchedulePage2(false);
+  backend.releasePaginatedSchedulePage2();
+  await page.waitForTimeout(200);
+  assert.equal(await page.getByTestId('work-schedule-item-psc_p1').getAttribute('data-focused-schedule'), 'true');
+  assert.equal(await page.getByTestId('work-schedule-item-psc_p2').count(), 0, 'superseded page-2 scan response leaked into route');
+
   // Final global invariants
   assert.deepEqual(
     backend.mutations,
@@ -1565,7 +2796,7 @@ try {
   assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join('; ')}`);
 
   console.log(
-    `PB-10 Inbox schedule issues & Project Work deep-link desktop browser check passed (${backend.requestedApiUrls.length} read-only API GETs, 0 mutations, 0 unknown endpoints, Scenarios A-E verified at 1440x900 & 1024x768 in EN/ZH + Light/Dark).`,
+    `PB-10 Inbox schedule issues & Project Work deep-link desktop browser check passed (${backend.requestedApiUrls.length} read-only API GETs, 0 mutations, 0 unknown endpoints, Scenarios A-F verified at 1440x900 & 1024x768 in EN/ZH + Light/Dark).`,
   );
   await page.close();
 } catch (error) {
@@ -1581,7 +2812,7 @@ try {
   }
   throw error;
 } finally {
-  backend.releaseSlowSchedules();
+  backend.releaseAllHeld();
   if (browser) {
     await browser.close();
   }

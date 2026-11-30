@@ -55,6 +55,7 @@ import {
   loadPendingScheduleCreateForProject,
   loadPendingScheduleRunNowMapForProject,
   mergeById,
+  mergeFirstPageRefresh,
   orchestrationRunPath,
   prepareScheduleCreateReplay,
   prepareScheduleCreateSubmission,
@@ -89,10 +90,15 @@ import {
   type ProjectSchedulesText,
 } from '../../lib/projectSchedulesI18n';
 import {
-  PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES,
   buildScheduleDeepLinkScopeKey,
+  canRequestNextDeepLinkPage,
+  consumeDeepLinkScanPage,
+  createDeepLinkScanBudget,
   hasScheduleDeepLinkTarget,
   resolveScheduleDeepLinkState,
+  settleDeepLinkScanBudget,
+  syncDeepLinkScanBudget,
+  type DeepLinkScanBudgetState,
   type DeepLinkTaskResolutionState,
   type ScheduleDeepLinkOccurrencesSnapshot,
 } from '../../lib/projectScheduleDeepLink';
@@ -354,37 +360,49 @@ export function ProjectSchedulesPanel({
   const highlightedOccurrenceRef = useRef<HTMLElement | null>(null);
   const deepLinkBannerRef = useRef<HTMLDivElement | null>(null);
   const missingOccurrenceBannerRef = useRef<HTMLDivElement | null>(null);
-  const schedulesReqGenRef = useRef(0);
+  const schedulesScopeGenRef = useRef(0);
+  const schedulesFirstPageGenRef = useRef(0);
   const schedulesAbortRef = useRef<AbortController | null>(null);
+  const loadMoreSchedulesGenRef = useRef(0);
+  const loadMoreSchedulesAbortRef = useRef<AbortController | null>(null);
+  const loadingMoreSchedulesRef = useRef(false);
   const deepLinkReqGenRef = useRef(0);
   const deepLinkOccReqGenRef = useRef(0);
   const deepLinkScheduleAbortRef = useRef<AbortController | null>(null);
   const deepLinkOccurrenceAbortRef = useRef<AbortController | null>(null);
-  const activeScheduleScanKeyRef = useRef('');
-  const completedScheduleScanKeyRef = useRef('');
-  const activeOccurrenceScanKeyRef = useRef('');
+  const resolvingSchedulePagesRef = useRef(false);
+  const needsScheduleAutoScanRef = useRef(false);
+  const resolvingOccurrencePagesRef = useRef(false);
+  const needsOccurrenceAutoScanRef = useRef(false);
+  const matchedScheduleIdForScanRef = useRef('');
   const activeOccurrenceScanScheduleIdRef = useRef('');
-  const completedOccurrenceScanKeyRef = useRef('');
+  const scheduleScanBudgetRef = useRef<DeepLinkScanBudgetState>(createDeepLinkScanBudget());
+  const occurrenceScanBudgetRef = useRef<DeepLinkScanBudgetState>(createDeepLinkScanBudget());
   const autoExpandedScopeKeyRef = useRef('');
   const autoScrolledScopeKeyRef = useRef('');
   const policyReqGenRef = useRef(0);
   const policyAbortRef = useRef<AbortController | null>(null);
   const prevPolicyUserIdRef = useRef<string | null>(null);
-  const occurrencesReqGenMapRef = useRef<Map<string, number>>(new Map());
+  const nextOccurrenceTokenRef = useRef(0);
+  const occurrencesScopeGenMapRef = useRef<Map<string, number>>(new Map());
+  const occurrencesFirstPageGenMapRef = useRef<Map<string, number>>(new Map());
   const occurrencesAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const occurrencesLoadingRef = useRef<Set<string>>(new Set());
+  const loadMoreOccurrencesGenMapRef = useRef<Map<string, number>>(new Map());
+  const loadMoreOccurrencesAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const loadingMoreOccurrencesRef = useRef<Set<string>>(new Set());
   const prevTargetKeyRef = useRef('');
   const lastHandledCreateNonceRef = useRef(0);
 
   // Scope key tracks which userId::projectId currently owns the loaded schedules/occurrences state.
   const [dataScopeKey, setDataScopeKey] = useState(targetKey);
   const scopeMismatch = dataScopeKey !== targetKey;
-  const [schedulesLoadSeq, setSchedulesLoadSeq] = useState(0);
-  const [occurrenceLoadSeq, setOccurrenceLoadSeq] = useState(0);
+  const [scheduleDeepLinkRetryGen, setScheduleDeepLinkRetryGen] = useState(0);
+  const [occurrenceDeepLinkRetryGen, setOccurrenceDeepLinkRetryGen] = useState(0);
   const [resolvingSchedulePages, setResolvingSchedulePages] = useState(false);
-  const [completedScheduleScanKey, setCompletedScheduleScanKey] = useState('');
+  const [settledScheduleBudgetKey, setSettledScheduleBudgetKey] = useState('');
   const [resolvingOccurrencePages, setResolvingOccurrencePages] = useState(false);
-  const [completedOccurrenceScanKey, setCompletedOccurrenceScanKey] = useState('');
+  const [settledOccurrenceBudgetKey, setSettledOccurrenceBudgetKey] = useState('');
 
   // Lightweight read-only workspace project-dispatch policy notice state
   const [workspaceDispatchPolicy, setWorkspaceDispatchPolicy] =
@@ -392,9 +410,13 @@ export function ProjectSchedulesPanel({
   const workspaceDispatchPolicyRef = useRef<AssistantDispatchPolicy | null>(null);
   workspaceDispatchPolicyRef.current = workspaceDispatchPolicy;
 
-  // Schedules list state
-  const [schedules, setSchedules] = useState<ProjectSchedule[]>([]);
-  const [nextSchedulesBeforeId, setNextSchedulesBeforeId] = useState('');
+  // Schedules list state (kept atomic so pagination items & cursor never diverge)
+  const [schedulesListState, setSchedulesListState] = useState<{
+    items: ProjectSchedule[];
+    nextBeforeId: string;
+  }>({ items: [], nextBeforeId: '' });
+  const schedules = schedulesListState.items;
+  const nextSchedulesBeforeId = schedulesListState.nextBeforeId;
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [loadingMoreSchedules, setLoadingMoreSchedules] = useState(false);
   const [schedulesError, setSchedulesError] = useState<ScheduleErrorState | null>(null);
@@ -446,10 +468,8 @@ export function ProjectSchedulesPanel({
     Record<string, ScheduleErrorState>
   >({});
 
-  const schedulesRef = useRef(schedules);
-  schedulesRef.current = schedules;
-  const nextSchedulesBeforeIdRef = useRef(nextSchedulesBeforeId);
-  nextSchedulesBeforeIdRef.current = nextSchedulesBeforeId;
+  const schedulesListStateRef = useRef(schedulesListState);
+  schedulesListStateRef.current = schedulesListState;
   const occurrencesByScheduleIdRef = useRef(occurrencesByScheduleId);
   occurrencesByScheduleIdRef.current = occurrencesByScheduleId;
 
@@ -465,9 +485,16 @@ export function ProjectSchedulesPanel({
     for (const controller of occurrencesAbortMapRef.current.values()) {
       controller.abort();
     }
+    for (const controller of loadMoreOccurrencesAbortMapRef.current.values()) {
+      controller.abort();
+    }
     occurrencesAbortMapRef.current.clear();
-    occurrencesReqGenMapRef.current.clear();
+    occurrencesScopeGenMapRef.current.clear();
+    occurrencesFirstPageGenMapRef.current.clear();
     occurrencesLoadingRef.current.clear();
+    loadMoreOccurrencesAbortMapRef.current.clear();
+    loadMoreOccurrencesGenMapRef.current.clear();
+    loadingMoreOccurrencesRef.current.clear();
   }, []);
 
   const abortAllDeepLinkRequests = useCallback(() => {
@@ -477,8 +504,8 @@ export function ProjectSchedulesPanel({
     deepLinkScheduleAbortRef.current = null;
     deepLinkOccurrenceAbortRef.current?.abort();
     deepLinkOccurrenceAbortRef.current = null;
-    activeScheduleScanKeyRef.current = '';
-    activeOccurrenceScanKeyRef.current = '';
+    resolvingSchedulePagesRef.current = false;
+    resolvingOccurrencePagesRef.current = false;
     activeOccurrenceScanScheduleIdRef.current = '';
   }, []);
 
@@ -486,7 +513,14 @@ export function ProjectSchedulesPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      schedulesScopeGenRef.current += 1;
+      schedulesFirstPageGenRef.current += 1;
       schedulesAbortRef.current?.abort();
+      schedulesAbortRef.current = null;
+      loadMoreSchedulesGenRef.current += 1;
+      loadMoreSchedulesAbortRef.current?.abort();
+      loadMoreSchedulesAbortRef.current = null;
+      loadingMoreSchedulesRef.current = false;
       policyReqGenRef.current += 1;
       policyAbortRef.current?.abort();
       policyAbortRef.current = null;
@@ -666,12 +700,9 @@ export function ProjectSchedulesPanel({
       options: { externalSignal?: AbortSignal; preservePagination?: boolean; silent?: boolean } = {},
     ): Promise<ProjectSchedule[] | null> => {
       const submitUserId = currentUserIdRef.current;
+      const preservePagination = Boolean(options.preservePagination);
+
       schedulesAbortRef.current?.abort();
-      deepLinkReqGenRef.current += 1;
-      deepLinkScheduleAbortRef.current?.abort();
-      deepLinkScheduleAbortRef.current = null;
-      activeScheduleScanKeyRef.current = '';
-      setResolvingSchedulePages(false);
       const controller = new AbortController();
       schedulesAbortRef.current = controller;
       if (options.externalSignal) {
@@ -682,7 +713,23 @@ export function ProjectSchedulesPanel({
         options.externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
       }
 
-      const gen = ++schedulesReqGenRef.current;
+      const firstPageGen = ++schedulesFirstPageGenRef.current;
+      let scopeGen = schedulesScopeGenRef.current;
+      if (!preservePagination) {
+        scopeGen = ++schedulesScopeGenRef.current;
+        loadMoreSchedulesGenRef.current += 1;
+        loadMoreSchedulesAbortRef.current?.abort();
+        loadMoreSchedulesAbortRef.current = null;
+        loadingMoreSchedulesRef.current = false;
+        setLoadingMoreSchedules(false);
+
+        deepLinkReqGenRef.current += 1;
+        deepLinkScheduleAbortRef.current?.abort();
+        deepLinkScheduleAbortRef.current = null;
+        resolvingSchedulePagesRef.current = false;
+        setResolvingSchedulePages(false);
+      }
+
       if (!options.silent) {
         setLoadingSchedules(true);
       }
@@ -693,7 +740,8 @@ export function ProjectSchedulesPanel({
         if (
           controller.signal.aborted ||
           !mountedRef.current ||
-          gen !== schedulesReqGenRef.current ||
+          firstPageGen !== schedulesFirstPageGenRef.current ||
+          scopeGen !== schedulesScopeGenRef.current ||
           currentUserIdRef.current !== submitUserId ||
           currentProjectIdRef.current !== targetProjectId
         ) {
@@ -702,25 +750,20 @@ export function ProjectSchedulesPanel({
 
         setSchedulesUnsupported(false);
         setSchedulesError(null);
-        let mergedList: ProjectSchedule[] = page.schedules;
-        setSchedules((prev) => {
-          if (options.preservePagination && prev.length > page.schedules.length) {
-            const freshMap = new Map(page.schedules.map((item) => [item.id, item]));
-            mergedList = mergeById(page.schedules, prev).map(
-              (item) => freshMap.get(item.id) ?? item,
+        setSchedulesListState((prev) => {
+          if (preservePagination) {
+            return mergeFirstPageRefresh(
+              prev.items,
+              prev.nextBeforeId,
+              page.schedules,
+              page.nextBeforeId,
             );
-            return mergedList;
           }
-          mergedList = page.schedules;
-          return page.schedules;
+          return {
+            items: page.schedules,
+            nextBeforeId: page.nextBeforeId,
+          };
         });
-        setNextSchedulesBeforeId((prevCursor) => {
-          if (options.preservePagination && prevCursor && page.schedules.length > 0) {
-            return prevCursor;
-          }
-          return page.nextBeforeId;
-        });
-        setSchedulesLoadSeq((prev) => prev + 1);
         reconcileEditorsWithSchedules(page.schedules);
         return page.schedules;
       } catch (err) {
@@ -728,7 +771,8 @@ export function ProjectSchedulesPanel({
           isAbortError(err) ||
           controller.signal.aborted ||
           !mountedRef.current ||
-          gen !== schedulesReqGenRef.current ||
+          firstPageGen !== schedulesFirstPageGenRef.current ||
+          scopeGen !== schedulesScopeGenRef.current ||
           currentUserIdRef.current !== submitUserId ||
           currentProjectIdRef.current !== targetProjectId
         ) {
@@ -736,8 +780,7 @@ export function ProjectSchedulesPanel({
         }
         if (isProjectSchedulesUnsupportedError(err)) {
           setSchedulesUnsupported(true);
-          setSchedules([]);
-          setNextSchedulesBeforeId('');
+          setSchedulesListState({ items: [], nextBeforeId: '' });
           setSchedulesError(null);
           setCreateOpen(false);
         } else {
@@ -752,11 +795,15 @@ export function ProjectSchedulesPanel({
         if (
           !controller.signal.aborted &&
           mountedRef.current &&
-          gen === schedulesReqGenRef.current &&
+          firstPageGen === schedulesFirstPageGenRef.current &&
+          scopeGen === schedulesScopeGenRef.current &&
           currentUserIdRef.current === submitUserId &&
           currentProjectIdRef.current === targetProjectId
         ) {
           setLoadingSchedules(false);
+          if (schedulesAbortRef.current === controller) {
+            schedulesAbortRef.current = null;
+          }
         }
       }
     },
@@ -766,11 +813,19 @@ export function ProjectSchedulesPanel({
   // Fetch latest snapshot of a specific schedule (walks pages if needed) for conflict recovery.
   const fetchLatestScheduleSnapshot = useCallback(
     async (targetProjectId: string, scheduleId: string): Promise<ProjectSchedule | null> => {
+      const submitUserId = currentUserIdRef.current;
+      const startScopeGen = schedulesScopeGenRef.current;
       const firstPage = await loadSchedules(targetProjectId, {
         preservePagination: true,
         silent: true,
       });
-      if (!firstPage || !mountedRef.current || currentProjectIdRef.current !== targetProjectId) {
+      if (
+        !firstPage ||
+        !mountedRef.current ||
+        currentUserIdRef.current !== submitUserId ||
+        currentProjectIdRef.current !== targetProjectId ||
+        schedulesScopeGenRef.current !== startScopeGen
+      ) {
         return null;
       }
       const inFirst = firstPage.find((item) => item.id === scheduleId);
@@ -782,13 +837,23 @@ export function ProjectSchedulesPanel({
         pagesWalked += 1;
         try {
           const page = await listProjectSchedules(targetProjectId, cursor);
-          if (!mountedRef.current || currentProjectIdRef.current !== targetProjectId) {
+          if (
+            !mountedRef.current ||
+            currentUserIdRef.current !== submitUserId ||
+            currentProjectIdRef.current !== targetProjectId ||
+            schedulesScopeGenRef.current !== startScopeGen
+          ) {
             return null;
           }
           if (page.schedules.length > 0) {
-            setSchedules((prev) => {
+            setSchedulesListState((prev) => {
               const pageMap = new Map(page.schedules.map((item) => [item.id, item]));
-              return mergeById(prev, page.schedules).map((item) => pageMap.get(item.id) ?? item);
+              return {
+                ...prev,
+                items: mergeById(prev.items, page.schedules).map(
+                  (item) => pageMap.get(item.id) ?? item,
+                ),
+              };
             });
           }
           const found = page.schedules.find((item) => item.id === scheduleId);
@@ -808,22 +873,41 @@ export function ProjectSchedulesPanel({
     async (
       targetProjectId: string,
       scheduleId: string,
-      options: { preserveExistingOnEmpty?: ProjectScheduleOccurrence } = {},
+      options: {
+        preserveExistingOnEmpty?: ProjectScheduleOccurrence;
+        preservePagination?: boolean;
+      } = {},
     ) => {
       const submitUserId = currentUserIdRef.current;
+      const preservePagination = Boolean(options.preservePagination);
+
       occurrencesAbortMapRef.current.get(scheduleId)?.abort();
-      if (activeOccurrenceScanScheduleIdRef.current === scheduleId) {
-        deepLinkOccReqGenRef.current += 1;
-        deepLinkOccurrenceAbortRef.current?.abort();
-        deepLinkOccurrenceAbortRef.current = null;
-        activeOccurrenceScanKeyRef.current = '';
-        activeOccurrenceScanScheduleIdRef.current = '';
-        setResolvingOccurrencePages(false);
-      }
       const controller = new AbortController();
       occurrencesAbortMapRef.current.set(scheduleId, controller);
-      const gen = (occurrencesReqGenMapRef.current.get(scheduleId) ?? 0) + 1;
-      occurrencesReqGenMapRef.current.set(scheduleId, gen);
+
+      const firstPageGen = ++nextOccurrenceTokenRef.current;
+      occurrencesFirstPageGenMapRef.current.set(scheduleId, firstPageGen);
+
+      let scopeGen = occurrencesScopeGenMapRef.current.get(scheduleId) ?? 0;
+      if (!preservePagination || scopeGen === 0) {
+        scopeGen = ++nextOccurrenceTokenRef.current;
+        occurrencesScopeGenMapRef.current.set(scheduleId, scopeGen);
+      }
+      if (!preservePagination) {
+        loadMoreOccurrencesGenMapRef.current.set(scheduleId, ++nextOccurrenceTokenRef.current);
+        loadMoreOccurrencesAbortMapRef.current.get(scheduleId)?.abort();
+        loadMoreOccurrencesAbortMapRef.current.delete(scheduleId);
+        loadingMoreOccurrencesRef.current.delete(scheduleId);
+
+        if (activeOccurrenceScanScheduleIdRef.current === scheduleId) {
+          deepLinkOccReqGenRef.current += 1;
+          deepLinkOccurrenceAbortRef.current?.abort();
+          deepLinkOccurrenceAbortRef.current = null;
+          activeOccurrenceScanScheduleIdRef.current = '';
+          resolvingOccurrencePagesRef.current = false;
+          setResolvingOccurrencePages(false);
+        }
+      }
       occurrencesLoadingRef.current.add(scheduleId);
 
       setOccurrencesByScheduleId((prev) => {
@@ -834,7 +918,7 @@ export function ProjectSchedulesPanel({
             items: existing?.items ?? [],
             nextBeforeId: existing?.nextBeforeId ?? '',
             loading: true,
-            loadingMore: false,
+            loadingMore: preservePagination ? Boolean(existing?.loadingMore) : false,
             loaded: existing?.loaded ?? false,
             error: null,
           },
@@ -853,27 +937,39 @@ export function ProjectSchedulesPanel({
           !mountedRef.current ||
           currentUserIdRef.current !== submitUserId ||
           currentProjectIdRef.current !== targetProjectId ||
-          occurrencesReqGenMapRef.current.get(scheduleId) !== gen
+          occurrencesFirstPageGenMapRef.current.get(scheduleId) !== firstPageGen ||
+          (occurrencesScopeGenMapRef.current.get(scheduleId) ?? 0) !== scopeGen
         ) {
           return;
         }
         const fallback = options.preserveExistingOnEmpty;
-        const items =
+        const freshItems =
           fallback && !page.occurrences.some((item) => item.id === fallback.id)
             ? [fallback, ...page.occurrences]
             : page.occurrences;
-        setOccurrencesByScheduleId((prev) => ({
-          ...prev,
-          [scheduleId]: {
-            items,
-            nextBeforeId: page.nextBeforeId,
-            loading: false,
-            loadingMore: false,
-            loaded: true,
-            error: null,
-          },
-        }));
-        setOccurrenceLoadSeq((prev) => prev + 1);
+        setOccurrencesByScheduleId((prev) => {
+          const existing = prev[scheduleId];
+          const merged =
+            preservePagination && existing && existing.items.length > 0
+              ? mergeFirstPageRefresh(
+                  existing.items,
+                  existing.nextBeforeId,
+                  freshItems,
+                  page.nextBeforeId,
+                )
+              : { items: freshItems, nextBeforeId: page.nextBeforeId };
+          return {
+            ...prev,
+            [scheduleId]: {
+              items: merged.items,
+              nextBeforeId: merged.nextBeforeId,
+              loading: false,
+              loadingMore: preservePagination ? Boolean(existing?.loadingMore) : false,
+              loaded: true,
+              error: null,
+            },
+          };
+        });
       } catch (err) {
         if (
           isAbortError(err) ||
@@ -881,7 +977,8 @@ export function ProjectSchedulesPanel({
           !mountedRef.current ||
           currentUserIdRef.current !== submitUserId ||
           currentProjectIdRef.current !== targetProjectId ||
-          occurrencesReqGenMapRef.current.get(scheduleId) !== gen
+          occurrencesFirstPageGenMapRef.current.get(scheduleId) !== firstPageGen ||
+          (occurrencesScopeGenMapRef.current.get(scheduleId) ?? 0) !== scopeGen
         ) {
           return;
         }
@@ -893,7 +990,7 @@ export function ProjectSchedulesPanel({
               items: existing?.items ?? [],
               nextBeforeId: existing?.nextBeforeId ?? '',
               loading: false,
-              loadingMore: false,
+              loadingMore: preservePagination ? Boolean(existing?.loadingMore) : false,
               loaded: existing?.loaded ?? false,
               error: {
                 code: extractScheduleApiErrorCode(err),
@@ -903,8 +1000,12 @@ export function ProjectSchedulesPanel({
           };
         });
       } finally {
-        if (occurrencesReqGenMapRef.current.get(scheduleId) === gen) {
+        if (
+          occurrencesFirstPageGenMapRef.current.get(scheduleId) === firstPageGen &&
+          occurrencesAbortMapRef.current.get(scheduleId) === controller
+        ) {
           occurrencesLoadingRef.current.delete(scheduleId);
+          occurrencesAbortMapRef.current.delete(scheduleId);
         }
       }
     },
@@ -919,23 +1020,28 @@ export function ProjectSchedulesPanel({
     prevTargetKeyRef.current = nextTargetKey;
 
     if (targetChanged) {
-      schedulesReqGenRef.current += 1;
+      schedulesScopeGenRef.current += 1;
+      schedulesFirstPageGenRef.current += 1;
       schedulesAbortRef.current?.abort();
+      schedulesAbortRef.current = null;
+      loadMoreSchedulesGenRef.current += 1;
+      loadMoreSchedulesAbortRef.current?.abort();
+      loadMoreSchedulesAbortRef.current = null;
+      loadingMoreSchedulesRef.current = false;
       abortAllOccurrenceRequests();
       abortAllDeepLinkRequests();
 
       setDataScopeKey(nextTargetKey);
-      completedScheduleScanKeyRef.current = '';
-      setCompletedScheduleScanKey('');
+      scheduleScanBudgetRef.current = createDeepLinkScanBudget();
+      setSettledScheduleBudgetKey('');
       setResolvingSchedulePages(false);
-      completedOccurrenceScanKeyRef.current = '';
-      setCompletedOccurrenceScanKey('');
+      occurrenceScanBudgetRef.current = createDeepLinkScanBudget();
+      setSettledOccurrenceBudgetKey('');
       setResolvingOccurrencePages(false);
       autoExpandedScopeKeyRef.current = '';
       autoScrolledScopeKeyRef.current = '';
 
-      setSchedules([]);
-      setNextSchedulesBeforeId('');
+      setSchedulesListState({ items: [], nextBeforeId: '' });
       setLoadingSchedules(true);
       setLoadingMoreSchedules(false);
       setSchedulesError(null);
@@ -1169,7 +1275,10 @@ export function ProjectSchedulesPanel({
       }
 
       setPendingCreate((prev) => (prev?.requestId === submission.requestId ? null : prev));
-      setSchedules((prev) => prependOrReplaceById(prev, schedule));
+      setSchedulesListState((prev) => ({
+        ...prev,
+        items: prependOrReplaceById(prev.items, schedule),
+      }));
       setCreateResult({ scheduleId: schedule.id, replayed });
       setCreateVersionConflict(false);
       setCreateError(null);
@@ -1228,7 +1337,11 @@ export function ProjectSchedulesPanel({
         }
       }
     } finally {
-      if (mountedRef.current && currentProjectIdRef.current === submitProjectId) {
+      if (
+        mountedRef.current &&
+        currentProjectIdRef.current === submitProjectId &&
+        currentUserIdRef.current === submitUserId
+      ) {
         setCreatingSchedule(false);
       }
     }
@@ -1273,48 +1386,85 @@ export function ProjectSchedulesPanel({
   // --- Schedules list pagination & manual refresh ---
 
   const handleRefreshSchedules = () => {
-    completedScheduleScanKeyRef.current = '';
-    setCompletedScheduleScanKey('');
+    const preservePagination =
+      !schedulesError && !schedulesUnsupported && schedulesListStateRef.current.items.length > 0;
+    void loadSchedules(projectId, { preservePagination, silent: false });
+    void loadWorkspaceDispatchPolicy();
+  };
+
+  const handleRetryScheduleDeepLink = () => {
+    setScheduleDeepLinkRetryGen((prev) => prev + 1);
     void loadSchedules(projectId, { preservePagination: false, silent: false });
     void loadWorkspaceDispatchPolicy();
   };
 
   const handleLoadMoreSchedules = async () => {
-    if (!nextSchedulesBeforeId || loadingMoreSchedules) return;
-    const submitUserId = userId;
-    const submitProjectId = projectId;
-    const reqGen = schedulesReqGenRef.current;
+    const currentList = schedulesListStateRef.current;
+    if (
+      scopeMismatch ||
+      loadingSchedules ||
+      !currentList.nextBeforeId ||
+      loadingMoreSchedulesRef.current ||
+      resolvingSchedulePagesRef.current ||
+      needsScheduleAutoScanRef.current
+    ) {
+      return;
+    }
+    const submitUserId = currentUserIdRef.current;
+    const submitProjectId = currentProjectIdRef.current;
+    const startScopeGen = schedulesScopeGenRef.current;
+    const requestedCursor = currentList.nextBeforeId;
+    const loadMoreGen = ++loadMoreSchedulesGenRef.current;
+
+    loadMoreSchedulesAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreSchedulesAbortRef.current = controller;
+    loadingMoreSchedulesRef.current = true;
     setLoadingMoreSchedules(true);
     setSchedulesError(null);
     try {
-      const page = await listProjectSchedules(submitProjectId, nextSchedulesBeforeId);
+      const page = await listProjectSchedules(submitProjectId, requestedCursor, controller.signal);
       if (
+        controller.signal.aborted ||
         !mountedRef.current ||
         currentProjectIdRef.current !== submitProjectId ||
         currentUserIdRef.current !== submitUserId ||
-        schedulesReqGenRef.current !== reqGen
+        schedulesScopeGenRef.current !== startScopeGen ||
+        loadMoreSchedulesGenRef.current !== loadMoreGen
       ) {
         return;
       }
-      setSchedules((prev) => mergeById(prev, page.schedules));
-      setNextSchedulesBeforeId(page.nextBeforeId);
+      setSchedulesListState((prev) => {
+        if (prev.nextBeforeId !== requestedCursor) {
+          return prev;
+        }
+        return {
+          items: mergeById(prev.items, page.schedules),
+          nextBeforeId: page.nextBeforeId,
+        };
+      });
     } catch (err) {
       if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
         !mountedRef.current ||
         currentProjectIdRef.current !== submitProjectId ||
         currentUserIdRef.current !== submitUserId ||
-        schedulesReqGenRef.current !== reqGen
+        schedulesScopeGenRef.current !== startScopeGen ||
+        loadMoreSchedulesGenRef.current !== loadMoreGen
       ) {
         return;
       }
       setSchedulesError({ code: extractScheduleApiErrorCode(err), raw: err });
     } finally {
-      if (
-        mountedRef.current &&
-        currentProjectIdRef.current === submitProjectId &&
-        currentUserIdRef.current === submitUserId
-      ) {
-        setLoadingMoreSchedules(false);
+      if (loadMoreSchedulesGenRef.current === loadMoreGen) {
+        loadingMoreSchedulesRef.current = false;
+        if (loadMoreSchedulesAbortRef.current === controller) {
+          loadMoreSchedulesAbortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setLoadingMoreSchedules(false);
+        }
       }
     }
   };
@@ -1346,7 +1496,10 @@ export function ProjectSchedulesPanel({
       ) {
         return;
       }
-      setSchedules((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setSchedulesListState((prev) => ({
+        ...prev,
+        items: prev.items.map((item) => (item.id === updated.id ? updated : item)),
+      }));
       reconcileEditorsWithSchedules([updated]);
     } catch (err) {
       if (
@@ -1368,7 +1521,11 @@ export function ProjectSchedulesPanel({
         onProjectArchivedDetected();
       }
     } finally {
-      if (mountedRef.current && currentProjectIdRef.current === submitProjectId) {
+      if (
+        mountedRef.current &&
+        currentProjectIdRef.current === submitProjectId &&
+        currentUserIdRef.current === submitUserId
+      ) {
         setTogglingScheduleIds((prev) => {
           const next = { ...prev };
           delete next[schedule.id];
@@ -1469,7 +1626,10 @@ export function ProjectSchedulesPanel({
       ) {
         return;
       }
-      setSchedules((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setSchedulesListState((prev) => ({
+        ...prev,
+        items: prev.items.map((item) => (item.id === updated.id ? updated : item)),
+      }));
       setScheduleErrorById((prev) => {
         if (!(scheduleId in prev)) return prev;
         const next = { ...prev };
@@ -1742,7 +1902,11 @@ export function ProjectSchedulesPanel({
         }
       }
     } finally {
-      if (mountedRef.current && currentProjectIdRef.current === submitProjectId) {
+      if (
+        mountedRef.current &&
+        currentProjectIdRef.current === submitProjectId &&
+        currentUserIdRef.current === submitUserId
+      ) {
         setRunningNowScheduleIds((prev) => {
           const next = { ...prev };
           delete next[scheduleId];
@@ -1823,15 +1987,47 @@ export function ProjectSchedulesPanel({
     }
   };
 
+  const handleRetryOccurrences = (scheduleId: string) => {
+    if (scheduleId === matchedScheduleIdForScanRef.current) {
+      setOccurrenceDeepLinkRetryGen((prev) => prev + 1);
+    }
+    void loadOccurrences(projectId, scheduleId, { preservePagination: false });
+  };
+
   const handleLoadMoreOccurrences = async (scheduleId: string) => {
-    const state = occurrencesByScheduleId[scheduleId];
-    if (!state || !state.nextBeforeId || state.loadingMore) return;
-    const submitUserId = userId;
-    const submitProjectId = projectId;
-    const reqGen = occurrencesReqGenMapRef.current.get(scheduleId) ?? 0;
+    const state = occurrencesByScheduleIdRef.current[scheduleId];
+    const isAutoScanningThisSchedule =
+      (activeOccurrenceScanScheduleIdRef.current === scheduleId &&
+        resolvingOccurrencePagesRef.current) ||
+      (matchedScheduleIdForScanRef.current === scheduleId &&
+        (resolvingOccurrencePagesRef.current || needsOccurrenceAutoScanRef.current));
+    if (
+      scopeMismatch ||
+      !state ||
+      !state.nextBeforeId ||
+      state.loading ||
+      state.loadingMore ||
+      occurrencesLoadingRef.current.has(scheduleId) ||
+      loadingMoreOccurrencesRef.current.has(scheduleId) ||
+      isAutoScanningThisSchedule
+    ) {
+      return;
+    }
+    const submitUserId = currentUserIdRef.current;
+    const submitProjectId = currentProjectIdRef.current;
+    const startOccScopeGen = occurrencesScopeGenMapRef.current.get(scheduleId) ?? 0;
+    const requestedCursor = state.nextBeforeId;
+    const loadMoreGen = ++nextOccurrenceTokenRef.current;
+    loadMoreOccurrencesGenMapRef.current.set(scheduleId, loadMoreGen);
+
+    loadMoreOccurrencesAbortMapRef.current.get(scheduleId)?.abort();
+    const controller = new AbortController();
+    loadMoreOccurrencesAbortMapRef.current.set(scheduleId, controller);
+    loadingMoreOccurrencesRef.current.add(scheduleId);
+
     setOccurrencesByScheduleId((prev) => {
       const current = prev[scheduleId];
-      if (!current) return prev;
+      if (!current || current.nextBeforeId !== requestedCursor) return prev;
       return {
         ...prev,
         [scheduleId]: { ...current, loadingMore: true, error: null },
@@ -1842,19 +2038,28 @@ export function ProjectSchedulesPanel({
       const page = await listProjectScheduleOccurrences(
         submitProjectId,
         scheduleId,
-        state.nextBeforeId,
+        requestedCursor,
+        controller.signal,
       );
       if (
+        controller.signal.aborted ||
         !mountedRef.current ||
         currentProjectIdRef.current !== submitProjectId ||
         currentUserIdRef.current !== submitUserId ||
-        (occurrencesReqGenMapRef.current.get(scheduleId) ?? 0) !== reqGen
+        (occurrencesScopeGenMapRef.current.get(scheduleId) ?? 0) !== startOccScopeGen ||
+        loadMoreOccurrencesGenMapRef.current.get(scheduleId) !== loadMoreGen
       ) {
         return;
       }
       setOccurrencesByScheduleId((prev) => {
         const current = prev[scheduleId];
         if (!current) return prev;
+        if (current.nextBeforeId !== requestedCursor) {
+          return {
+            ...prev,
+            [scheduleId]: { ...current, loadingMore: false },
+          };
+        }
         return {
           ...prev,
           [scheduleId]: {
@@ -1869,10 +2074,13 @@ export function ProjectSchedulesPanel({
       });
     } catch (err) {
       if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
         !mountedRef.current ||
         currentProjectIdRef.current !== submitProjectId ||
         currentUserIdRef.current !== submitUserId ||
-        (occurrencesReqGenMapRef.current.get(scheduleId) ?? 0) !== reqGen
+        (occurrencesScopeGenMapRef.current.get(scheduleId) ?? 0) !== startOccScopeGen ||
+        loadMoreOccurrencesGenMapRef.current.get(scheduleId) !== loadMoreGen
       ) {
         return;
       }
@@ -1888,6 +2096,24 @@ export function ProjectSchedulesPanel({
           },
         };
       });
+    } finally {
+      if (
+        loadMoreOccurrencesGenMapRef.current.get(scheduleId) === loadMoreGen &&
+        loadMoreOccurrencesAbortMapRef.current.get(scheduleId) === controller
+      ) {
+        loadingMoreOccurrencesRef.current.delete(scheduleId);
+        loadMoreOccurrencesAbortMapRef.current.delete(scheduleId);
+        if (mountedRef.current) {
+          setOccurrencesByScheduleId((prev) => {
+            const current = prev[scheduleId];
+            if (!current || !current.loadingMore) return prev;
+            return {
+              ...prev,
+              [scheduleId]: { ...current, loadingMore: false },
+            };
+          });
+        }
+      }
     }
   };
 
@@ -1946,12 +2172,16 @@ export function ProjectSchedulesPanel({
         [occurrence.id]: { code, raw: err },
       }));
       if (code === 'PROJECT_SCHEDULE_OCCURRENCE_CLOSED' || code === 'NOT_FOUND') {
-        void loadOccurrences(submitProjectId, scheduleId);
+        void loadOccurrences(submitProjectId, scheduleId, { preservePagination: true });
       } else if (code === 'PROJECT_ARCHIVED') {
         onProjectArchivedDetected();
       }
     } finally {
-      if (mountedRef.current && currentProjectIdRef.current === submitProjectId) {
+      if (
+        mountedRef.current &&
+        currentProjectIdRef.current === submitProjectId &&
+        currentUserIdRef.current === submitUserId
+      ) {
         setCancelingOccurrenceIds((prev) => {
           const next = { ...prev };
           delete next[occurrence.id];
@@ -2036,11 +2266,16 @@ export function ProjectSchedulesPanel({
   );
 
   // Reset schedule list filters whenever a schedule deep link becomes active or changes
-  // so the exact target schedule is never hidden behind a filter.
+  // so the exact target schedule is never hidden behind a filter. Clear settled deep-link
+  // scan budgets strictly when leaving a deep-link route (e.g., Dismiss).
   useEffect(() => {
     if (!hasDeepLink) {
       autoExpandedScopeKeyRef.current = '';
       autoScrolledScopeKeyRef.current = '';
+      scheduleScanBudgetRef.current = createDeepLinkScanBudget();
+      setSettledScheduleBudgetKey('');
+      occurrenceScanBudgetRef.current = createDeepLinkScanBudget();
+      setSettledOccurrenceBudgetKey('');
       return;
     }
     setStatusFilter('all');
@@ -2067,86 +2302,128 @@ export function ProjectSchedulesPanel({
     );
   }, [cleanDeepLinkScheduleId, projectId, scopedSchedules]);
 
-  const scheduleScanKey =
+  const scheduleDeepLinkBudgetKey =
     hasDeepLink && cleanDeepLinkScheduleId && !scopeMismatch
-      ? `${deepLinkScopeKey}|${schedulesLoadSeq}`
+      ? `${deepLinkScopeKey}|r:${scheduleDeepLinkRetryGen}`
       : '';
+  const hasMoreSchedulesForScan = Boolean(scopedNextSchedulesBeforeId);
 
   const needsScheduleAutoScan = Boolean(
-    scheduleScanKey &&
+    scheduleDeepLinkBudgetKey &&
       !scopedLoadingSchedules &&
       !scopedSchedulesUnsupported &&
       !scopedSchedulesError &&
       !taskBlocksScheduleScan &&
       !exactScheduleLoaded &&
-      scopedNextSchedulesBeforeId &&
-      completedScheduleScanKey !== scheduleScanKey,
+      hasMoreSchedulesForScan &&
+      settledScheduleBudgetKey !== scheduleDeepLinkBudgetKey,
   );
+  needsScheduleAutoScanRef.current = needsScheduleAutoScan;
 
   // Bounded read-only pagination loop when the exact schedule is not on page 1.
   useEffect(() => {
     if (
-      !scheduleScanKey ||
+      !scheduleDeepLinkBudgetKey ||
       scopedLoadingSchedules ||
       scopedSchedulesUnsupported ||
       scopedSchedulesError ||
-      taskBlocksScheduleScan
+      taskBlocksScheduleScan ||
+      loadingMoreSchedules ||
+      loadingMoreSchedulesRef.current
     ) {
       return;
     }
-    if (completedScheduleScanKeyRef.current === scheduleScanKey) return;
 
-    const alreadyLoaded = schedulesRef.current.some(
+    scheduleScanBudgetRef.current = syncDeepLinkScanBudget(
+      scheduleScanBudgetRef.current,
+      scheduleDeepLinkBudgetKey,
+    );
+    if (
+      scheduleScanBudgetRef.current.settled ||
+      !canRequestNextDeepLinkPage(scheduleScanBudgetRef.current)
+    ) {
+      scheduleScanBudgetRef.current = settleDeepLinkScanBudget(scheduleScanBudgetRef.current);
+      setSettledScheduleBudgetKey(scheduleDeepLinkBudgetKey);
+      return;
+    }
+
+    const currentList = schedulesListStateRef.current;
+    const alreadyLoaded = currentList.items.some(
       (schedule) =>
         schedule.id === cleanDeepLinkScheduleId &&
         schedule.projectId === projectId,
     );
-    const initialCursor = nextSchedulesBeforeIdRef.current;
-    if (alreadyLoaded || !initialCursor) {
-      completedScheduleScanKeyRef.current = scheduleScanKey;
-      setCompletedScheduleScanKey(scheduleScanKey);
+    if (alreadyLoaded) {
       return;
     }
-    if (activeScheduleScanKeyRef.current === scheduleScanKey) return;
+    const initialCursor = currentList.nextBeforeId;
+    if (!initialCursor) {
+      scheduleScanBudgetRef.current = settleDeepLinkScanBudget(scheduleScanBudgetRef.current);
+      setSettledScheduleBudgetKey(scheduleDeepLinkBudgetKey);
+      return;
+    }
 
-    activeScheduleScanKeyRef.current = scheduleScanKey;
     deepLinkScheduleAbortRef.current?.abort();
     const controller = new AbortController();
     deepLinkScheduleAbortRef.current = controller;
     const gen = ++deepLinkReqGenRef.current;
-    const startSchedulesGen = schedulesReqGenRef.current;
+    const startScopeGen = schedulesScopeGenRef.current;
     const submitUserId = userId;
     const submitProjectId = projectId;
+    const activeBudgetKey = scheduleDeepLinkBudgetKey;
 
+    resolvingSchedulePagesRef.current = true;
     setResolvingSchedulePages(true);
 
     void (async () => {
       let cursor = initialCursor;
-      let pagesWalked = 0;
+      let settledOutcome = false;
       try {
-        while (cursor && pagesWalked < PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES) {
-          pagesWalked += 1;
-          const page = await listProjectSchedules(submitProjectId, cursor, controller.signal);
+        while (cursor && canRequestNextDeepLinkPage(scheduleScanBudgetRef.current)) {
+          if (
+            schedulesListStateRef.current.items.some(
+              (schedule) =>
+                schedule.id === cleanDeepLinkScheduleId &&
+                schedule.projectId === submitProjectId,
+            )
+          ) {
+            break;
+          }
+          const requestedCursor = cursor;
+          scheduleScanBudgetRef.current = consumeDeepLinkScanPage(scheduleScanBudgetRef.current);
+          const page = await listProjectSchedules(submitProjectId, requestedCursor, controller.signal);
           if (
             controller.signal.aborted ||
             !mountedRef.current ||
             gen !== deepLinkReqGenRef.current ||
-            schedulesReqGenRef.current !== startSchedulesGen ||
+            schedulesScopeGenRef.current !== startScopeGen ||
             currentUserIdRef.current !== submitUserId ||
-            currentProjectIdRef.current !== submitProjectId
+            currentProjectIdRef.current !== submitProjectId ||
+            scheduleScanBudgetRef.current.budgetKey !== activeBudgetKey
           ) {
             return;
           }
-          if (page.schedules.length > 0) {
-            setSchedules((prev) => mergeById(prev, page.schedules));
-          }
-          setNextSchedulesBeforeId(page.nextBeforeId);
+          setSchedulesListState((prev) => {
+            const cursorMatches = prev.nextBeforeId === requestedCursor;
+            return {
+              items: page.schedules.length > 0 ? mergeById(prev.items, page.schedules) : prev.items,
+              nextBeforeId: cursorMatches ? page.nextBeforeId : prev.nextBeforeId,
+            };
+          });
           const found = page.schedules.some(
             (schedule) =>
               schedule.id === cleanDeepLinkScheduleId &&
               schedule.projectId === submitProjectId,
           );
-          if (found || !page.nextBeforeId || page.nextBeforeId === cursor) {
+          if (found) {
+            break;
+          }
+          if (
+            !page.nextBeforeId ||
+            page.nextBeforeId === requestedCursor ||
+            !canRequestNextDeepLinkPage(scheduleScanBudgetRef.current)
+          ) {
+            settledOutcome = true;
             break;
           }
           cursor = page.nextBeforeId;
@@ -2157,12 +2434,14 @@ export function ProjectSchedulesPanel({
           controller.signal.aborted ||
           !mountedRef.current ||
           gen !== deepLinkReqGenRef.current ||
-          schedulesReqGenRef.current !== startSchedulesGen ||
+          schedulesScopeGenRef.current !== startScopeGen ||
           currentUserIdRef.current !== submitUserId ||
-          currentProjectIdRef.current !== submitProjectId
+          currentProjectIdRef.current !== submitProjectId ||
+          scheduleScanBudgetRef.current.budgetKey !== activeBudgetKey
         ) {
           return;
         }
+        settledOutcome = true;
         if (isProjectSchedulesUnsupportedError(err)) {
           setSchedulesUnsupported(true);
           setSchedulesError(null);
@@ -2170,20 +2449,25 @@ export function ProjectSchedulesPanel({
           setSchedulesError({ code: extractScheduleApiErrorCode(err), raw: err });
         }
       } finally {
-        if (
-          !controller.signal.aborted &&
-          mountedRef.current &&
-          gen === deepLinkReqGenRef.current &&
-          schedulesReqGenRef.current === startSchedulesGen &&
-          currentUserIdRef.current === submitUserId &&
-          currentProjectIdRef.current === submitProjectId
-        ) {
-          if (activeScheduleScanKeyRef.current === scheduleScanKey) {
-            activeScheduleScanKeyRef.current = '';
+        if (gen === deepLinkReqGenRef.current) {
+          resolvingSchedulePagesRef.current = false;
+          if (deepLinkScheduleAbortRef.current === controller) {
+            deepLinkScheduleAbortRef.current = null;
           }
-          completedScheduleScanKeyRef.current = scheduleScanKey;
-          setCompletedScheduleScanKey(scheduleScanKey);
-          setResolvingSchedulePages(false);
+          if (mountedRef.current) {
+            setResolvingSchedulePages(false);
+            if (
+              scheduleScanBudgetRef.current.budgetKey === activeBudgetKey &&
+              (settledOutcome ||
+                scheduleScanBudgetRef.current.settled ||
+                !canRequestNextDeepLinkPage(scheduleScanBudgetRef.current))
+            ) {
+              scheduleScanBudgetRef.current = settleDeepLinkScanBudget(
+                scheduleScanBudgetRef.current,
+              );
+              setSettledScheduleBudgetKey(activeBudgetKey);
+            }
+          }
         }
       }
     })();
@@ -2191,8 +2475,9 @@ export function ProjectSchedulesPanel({
     return () => {
       deepLinkReqGenRef.current += 1;
       controller.abort();
-      if (activeScheduleScanKeyRef.current === scheduleScanKey) {
-        activeScheduleScanKeyRef.current = '';
+      resolvingSchedulePagesRef.current = false;
+      if (deepLinkScheduleAbortRef.current === controller) {
+        deepLinkScheduleAbortRef.current = null;
       }
       if (mountedRef.current) {
         setResolvingSchedulePages(false);
@@ -2200,8 +2485,10 @@ export function ProjectSchedulesPanel({
     };
   }, [
     cleanDeepLinkScheduleId,
+    hasMoreSchedulesForScan,
+    loadingMoreSchedules,
     projectId,
-    scheduleScanKey,
+    scheduleDeepLinkBudgetKey,
     scopedLoadingSchedules,
     scopedSchedulesError,
     scopedSchedulesUnsupported,
@@ -2233,11 +2520,14 @@ export function ProjectSchedulesPanel({
   ]);
 
   const matchedScheduleIdForScan = matchedScheduleForOccurrenceScan?.id || '';
+  matchedScheduleIdForScanRef.current = matchedScheduleIdForScan;
   const matchedOccStateForScan = matchedScheduleIdForScan
     ? scopedOccurrencesByScheduleId[matchedScheduleIdForScan]
     : undefined;
   const matchedOccLoaded = Boolean(matchedOccStateForScan?.loaded);
   const matchedOccLoading = Boolean(matchedOccStateForScan?.loading);
+  const matchedOccLoadingMore = Boolean(matchedOccStateForScan?.loadingMore);
+  const matchedOccHasMore = Boolean(matchedOccStateForScan?.nextBeforeId);
   const matchedOccHasError = Boolean(matchedOccStateForScan?.error);
 
   const exactOccurrenceLoaded = Boolean(
@@ -2250,9 +2540,9 @@ export function ProjectSchedulesPanel({
       ),
   );
 
-  const occurrenceScanKey =
+  const occurrenceDeepLinkBudgetKey =
     matchedScheduleIdForScan && cleanDeepLinkOccurrenceId && !scopeMismatch
-      ? `${deepLinkScopeKey}|${matchedScheduleIdForScan}|${occurrenceLoadSeq}`
+      ? `${deepLinkScopeKey}|${matchedScheduleIdForScan}|r:${occurrenceDeepLinkRetryGen}`
       : '';
 
   const pendingAutoExpandOccurrenceRefresh = Boolean(
@@ -2265,14 +2555,15 @@ export function ProjectSchedulesPanel({
   );
 
   const needsOccurrenceAutoScan = Boolean(
-    occurrenceScanKey &&
+    occurrenceDeepLinkBudgetKey &&
       matchedOccLoaded &&
       !matchedOccLoading &&
       !matchedOccHasError &&
       !exactOccurrenceLoaded &&
-      Boolean(matchedOccStateForScan?.nextBeforeId) &&
-      completedOccurrenceScanKey !== occurrenceScanKey,
+      matchedOccHasMore &&
+      settledOccurrenceBudgetKey !== occurrenceDeepLinkBudgetKey,
   );
+  needsOccurrenceAutoScanRef.current = needsOccurrenceAutoScan;
 
   // Auto-expand ONLY the exact confirmed schedule ONCE per deep-link scope key, and load/refresh its occurrences.
   // Declared BEFORE the occurrence auto-scan effect so a fresh page-1 load starts first and suppresses any
@@ -2298,7 +2589,9 @@ export function ProjectSchedulesPanel({
       (!existing.loaded && !existing.loading) ||
       (cleanDeepLinkOccurrenceId && !alreadyHasTargetOccurrence && !existing.loading)
     ) {
-      void loadOccurrences(projectId, matchedScheduleIdForScan);
+      void loadOccurrences(projectId, matchedScheduleIdForScan, {
+        preservePagination: Boolean(existing?.loaded && !existing?.error),
+      });
     }
   }, [
     cleanDeepLinkOccurrenceId,
@@ -2312,17 +2605,31 @@ export function ProjectSchedulesPanel({
   // Bounded read-only pagination loop when the exact occurrence is not on page 1.
   useEffect(() => {
     if (
-      !occurrenceScanKey ||
+      !occurrenceDeepLinkBudgetKey ||
       !matchedScheduleIdForScan ||
       !cleanDeepLinkOccurrenceId ||
       !matchedOccLoaded ||
       matchedOccLoading ||
+      matchedOccLoadingMore ||
       matchedOccHasError ||
-      occurrencesLoadingRef.current.has(matchedScheduleIdForScan)
+      occurrencesLoadingRef.current.has(matchedScheduleIdForScan) ||
+      loadingMoreOccurrencesRef.current.has(matchedScheduleIdForScan)
     ) {
       return;
     }
-    if (completedOccurrenceScanKeyRef.current === occurrenceScanKey) return;
+
+    occurrenceScanBudgetRef.current = syncDeepLinkScanBudget(
+      occurrenceScanBudgetRef.current,
+      occurrenceDeepLinkBudgetKey,
+    );
+    if (
+      occurrenceScanBudgetRef.current.settled ||
+      !canRequestNextDeepLinkPage(occurrenceScanBudgetRef.current)
+    ) {
+      occurrenceScanBudgetRef.current = settleDeepLinkScanBudget(occurrenceScanBudgetRef.current);
+      setSettledOccurrenceBudgetKey(occurrenceDeepLinkBudgetKey);
+      return;
+    }
 
     const currentOcc = occurrencesByScheduleIdRef.current[matchedScheduleIdForScan];
     const alreadyLoaded = Boolean(
@@ -2332,58 +2639,76 @@ export function ProjectSchedulesPanel({
           occ.scheduleId === matchedScheduleIdForScan,
       ),
     );
-    const initialCursor = currentOcc?.nextBeforeId || '';
-    if (alreadyLoaded || !initialCursor) {
-      completedOccurrenceScanKeyRef.current = occurrenceScanKey;
-      setCompletedOccurrenceScanKey(occurrenceScanKey);
+    if (alreadyLoaded) {
       return;
     }
-    if (activeOccurrenceScanKeyRef.current === occurrenceScanKey) return;
+    const initialCursor = currentOcc?.nextBeforeId || '';
+    if (!initialCursor) {
+      occurrenceScanBudgetRef.current = settleDeepLinkScanBudget(occurrenceScanBudgetRef.current);
+      setSettledOccurrenceBudgetKey(occurrenceDeepLinkBudgetKey);
+      return;
+    }
 
-    activeOccurrenceScanKeyRef.current = occurrenceScanKey;
     activeOccurrenceScanScheduleIdRef.current = matchedScheduleIdForScan;
     deepLinkOccurrenceAbortRef.current?.abort();
     const controller = new AbortController();
     deepLinkOccurrenceAbortRef.current = controller;
     const gen = ++deepLinkOccReqGenRef.current;
-    const startOccGen = occurrencesReqGenMapRef.current.get(matchedScheduleIdForScan) ?? 0;
+    const startOccScopeGen = occurrencesScopeGenMapRef.current.get(matchedScheduleIdForScan) ?? 0;
     const submitUserId = userId;
     const submitProjectId = projectId;
     const targetScheduleId = matchedScheduleIdForScan;
+    const activeBudgetKey = occurrenceDeepLinkBudgetKey;
 
+    resolvingOccurrencePagesRef.current = true;
     setResolvingOccurrencePages(true);
 
     void (async () => {
       let cursor = initialCursor;
-      let pagesWalked = 0;
+      let settledOutcome = false;
       try {
-        while (cursor && pagesWalked < PROJECT_SCHEDULE_DEEP_LINK_MAX_PAGES) {
-          pagesWalked += 1;
+        while (cursor && canRequestNextDeepLinkPage(occurrenceScanBudgetRef.current)) {
+          const liveOcc = occurrencesByScheduleIdRef.current[targetScheduleId];
+          if (
+            liveOcc?.items.some(
+              (occ) =>
+                occ.id === cleanDeepLinkOccurrenceId &&
+                occ.scheduleId === targetScheduleId,
+            )
+          ) {
+            break;
+          }
+          const requestedCursor = cursor;
+          occurrenceScanBudgetRef.current = consumeDeepLinkScanPage(
+            occurrenceScanBudgetRef.current,
+          );
           const page = await listProjectScheduleOccurrences(
             submitProjectId,
             targetScheduleId,
-            cursor,
+            requestedCursor,
             controller.signal,
           );
           if (
             controller.signal.aborted ||
             !mountedRef.current ||
             gen !== deepLinkOccReqGenRef.current ||
-            (occurrencesReqGenMapRef.current.get(targetScheduleId) ?? 0) !== startOccGen ||
+            (occurrencesScopeGenMapRef.current.get(targetScheduleId) ?? 0) !== startOccScopeGen ||
             currentUserIdRef.current !== submitUserId ||
-            currentProjectIdRef.current !== submitProjectId
+            currentProjectIdRef.current !== submitProjectId ||
+            occurrenceScanBudgetRef.current.budgetKey !== activeBudgetKey
           ) {
             return;
           }
           setOccurrencesByScheduleId((prev) => {
             const existing = prev[targetScheduleId];
             if (!existing) return prev;
+            const cursorMatches = existing.nextBeforeId === requestedCursor;
             return {
               ...prev,
               [targetScheduleId]: {
                 ...existing,
                 items: mergeById(existing.items, page.occurrences),
-                nextBeforeId: page.nextBeforeId,
+                nextBeforeId: cursorMatches ? page.nextBeforeId : existing.nextBeforeId,
                 loaded: true,
                 error: null,
               },
@@ -2394,7 +2719,15 @@ export function ProjectSchedulesPanel({
               occ.id === cleanDeepLinkOccurrenceId &&
               occ.scheduleId === targetScheduleId,
           );
-          if (found || !page.nextBeforeId || page.nextBeforeId === cursor) {
+          if (found) {
+            break;
+          }
+          if (
+            !page.nextBeforeId ||
+            page.nextBeforeId === requestedCursor ||
+            !canRequestNextDeepLinkPage(occurrenceScanBudgetRef.current)
+          ) {
+            settledOutcome = true;
             break;
           }
           cursor = page.nextBeforeId;
@@ -2405,12 +2738,14 @@ export function ProjectSchedulesPanel({
           controller.signal.aborted ||
           !mountedRef.current ||
           gen !== deepLinkOccReqGenRef.current ||
-          (occurrencesReqGenMapRef.current.get(targetScheduleId) ?? 0) !== startOccGen ||
+          (occurrencesScopeGenMapRef.current.get(targetScheduleId) ?? 0) !== startOccScopeGen ||
           currentUserIdRef.current !== submitUserId ||
-          currentProjectIdRef.current !== submitProjectId
+          currentProjectIdRef.current !== submitProjectId ||
+          occurrenceScanBudgetRef.current.budgetKey !== activeBudgetKey
         ) {
           return;
         }
+        settledOutcome = true;
         setOccurrencesByScheduleId((prev) => {
           const existing = prev[targetScheduleId];
           if (!existing) return prev;
@@ -2424,21 +2759,28 @@ export function ProjectSchedulesPanel({
           };
         });
       } finally {
-        if (
-          !controller.signal.aborted &&
-          mountedRef.current &&
-          gen === deepLinkOccReqGenRef.current &&
-          (occurrencesReqGenMapRef.current.get(targetScheduleId) ?? 0) === startOccGen &&
-          currentUserIdRef.current === submitUserId &&
-          currentProjectIdRef.current === submitProjectId
-        ) {
-          if (activeOccurrenceScanKeyRef.current === occurrenceScanKey) {
-            activeOccurrenceScanKeyRef.current = '';
+        if (gen === deepLinkOccReqGenRef.current) {
+          if (activeOccurrenceScanScheduleIdRef.current === targetScheduleId) {
             activeOccurrenceScanScheduleIdRef.current = '';
           }
-          completedOccurrenceScanKeyRef.current = occurrenceScanKey;
-          setCompletedOccurrenceScanKey(occurrenceScanKey);
-          setResolvingOccurrencePages(false);
+          resolvingOccurrencePagesRef.current = false;
+          if (deepLinkOccurrenceAbortRef.current === controller) {
+            deepLinkOccurrenceAbortRef.current = null;
+          }
+          if (mountedRef.current) {
+            setResolvingOccurrencePages(false);
+            if (
+              occurrenceScanBudgetRef.current.budgetKey === activeBudgetKey &&
+              (settledOutcome ||
+                occurrenceScanBudgetRef.current.settled ||
+                !canRequestNextDeepLinkPage(occurrenceScanBudgetRef.current))
+            ) {
+              occurrenceScanBudgetRef.current = settleDeepLinkScanBudget(
+                occurrenceScanBudgetRef.current,
+              );
+              setSettledOccurrenceBudgetKey(activeBudgetKey);
+            }
+          }
         }
       }
     })();
@@ -2446,9 +2788,12 @@ export function ProjectSchedulesPanel({
     return () => {
       deepLinkOccReqGenRef.current += 1;
       controller.abort();
-      if (activeOccurrenceScanKeyRef.current === occurrenceScanKey) {
-        activeOccurrenceScanKeyRef.current = '';
+      if (activeOccurrenceScanScheduleIdRef.current === targetScheduleId) {
         activeOccurrenceScanScheduleIdRef.current = '';
+      }
+      resolvingOccurrencePagesRef.current = false;
+      if (deepLinkOccurrenceAbortRef.current === controller) {
+        deepLinkOccurrenceAbortRef.current = null;
       }
       if (mountedRef.current) {
         setResolvingOccurrencePages(false);
@@ -2457,10 +2802,12 @@ export function ProjectSchedulesPanel({
   }, [
     cleanDeepLinkOccurrenceId,
     matchedOccHasError,
+    matchedOccHasMore,
     matchedOccLoaded,
     matchedOccLoading,
+    matchedOccLoadingMore,
     matchedScheduleIdForScan,
-    occurrenceScanKey,
+    occurrenceDeepLinkBudgetKey,
     projectId,
     userId,
   ]);
@@ -2809,7 +3156,12 @@ export function ProjectSchedulesPanel({
         loadingMoreTasks={loadingMoreTasks}
         onLoadMoreTasks={onLoadMoreTasks}
         hasMoreSchedules={Boolean(scopedNextSchedulesBeforeId)}
-        loadingMoreSchedules={loadingMoreSchedules}
+        loadingMoreSchedules={
+          loadingMoreSchedules ||
+          scopedLoadingSchedules ||
+          resolvingSchedulePages ||
+          needsScheduleAutoScan
+        }
         onLoadMoreSchedules={() => {
           void handleLoadMoreSchedules();
         }}
@@ -2823,7 +3175,7 @@ export function ProjectSchedulesPanel({
             retried = true;
           }
           if (scopedSchedulesError || !retried) {
-            handleRefreshSchedules();
+            handleRetryScheduleDeepLink();
           }
         }}
         onDismiss={onDismissDeepLink}
@@ -3301,7 +3653,7 @@ export function ProjectSchedulesPanel({
                 error={scopedSchedulesError}
                 st={st}
                 testId="work-schedules-error"
-                onRetry={handleRefreshSchedules}
+                onRetry={handleRetryScheduleDeepLink}
                 retryDisabled={scopedLoadingSchedules}
               />
             </div>
@@ -3380,6 +3732,10 @@ export function ProjectSchedulesPanel({
                 const isFocusedSchedule = Boolean(
                   deepLinkResolution.shouldHighlightSchedule &&
                     deepLinkResolution.matchedSchedule?.id === schedule.id,
+                );
+                const isAutoScanningScheduleOccurrences = Boolean(
+                  matchedScheduleIdForScan === schedule.id &&
+                    (resolvingOccurrencePages || needsOccurrenceAutoScan),
                 );
 
                 return (
@@ -4110,9 +4466,9 @@ export function ProjectSchedulesPanel({
                             size="sm"
                             className="gap-1.5 text-muted-foreground"
                             onClick={() => {
-                              completedOccurrenceScanKeyRef.current = '';
-                              setCompletedOccurrenceScanKey('');
-                              void loadOccurrences(projectId, schedule.id);
+                              void loadOccurrences(projectId, schedule.id, {
+                                preservePagination: Boolean(occState?.loaded && !occState?.error),
+                              });
                             }}
                             disabled={Boolean(occState?.loading)}
                             data-testid={`work-schedule-occurrences-refresh-${schedule.id}`}
@@ -4137,15 +4493,17 @@ export function ProjectSchedulesPanel({
                           st={st}
                           bannerRef={missingOccurrenceBannerRef}
                           hasMoreOccurrences={Boolean(occState?.nextBeforeId)}
-                          loadingMoreOccurrences={Boolean(occState?.loadingMore)}
+                          loadingMoreOccurrences={Boolean(
+                            occState?.loading ||
+                              occState?.loadingMore ||
+                              isAutoScanningScheduleOccurrences,
+                          )}
                           onLoadMoreOccurrences={() => {
                             void handleLoadMoreOccurrences(schedule.id);
                           }}
                           retryingOccurrences={Boolean(occState?.loading)}
                           onRetryOccurrences={() => {
-                            completedOccurrenceScanKeyRef.current = '';
-                            setCompletedOccurrenceScanKey('');
-                            void loadOccurrences(projectId, schedule.id);
+                            handleRetryOccurrences(schedule.id);
                           }}
                           onDismiss={onDismissDeepLink}
                         />
@@ -4156,9 +4514,7 @@ export function ProjectSchedulesPanel({
                             st={st}
                             testId={`work-schedule-occurrences-error-${schedule.id}`}
                             onRetry={() => {
-                              completedOccurrenceScanKeyRef.current = '';
-                              setCompletedOccurrenceScanKey('');
-                              void loadOccurrences(projectId, schedule.id);
+                              handleRetryOccurrences(schedule.id);
                             }}
                             retryDisabled={occState.loading}
                           />
@@ -4412,7 +4768,11 @@ export function ProjectSchedulesPanel({
                             onClick={() => {
                               void handleLoadMoreOccurrences(schedule.id);
                             }}
-                            disabled={Boolean(occState?.loadingMore)}
+                            disabled={Boolean(
+                              occState?.loading ||
+                                occState?.loadingMore ||
+                                isAutoScanningScheduleOccurrences,
+                            )}
                             data-testid={`work-schedule-occurrences-load-more-${schedule.id}`}
                           >
                             {occState?.loadingMore && (
@@ -4446,7 +4806,12 @@ export function ProjectSchedulesPanel({
                 onClick={() => {
                   void handleLoadMoreSchedules();
                 }}
-                disabled={loadingMoreSchedules}
+                disabled={
+                  loadingMoreSchedules ||
+                  scopedLoadingSchedules ||
+                  resolvingSchedulePages ||
+                  needsScheduleAutoScan
+                }
                 data-testid="work-load-more-schedules-btn"
               >
                 {loadingMoreSchedules && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
