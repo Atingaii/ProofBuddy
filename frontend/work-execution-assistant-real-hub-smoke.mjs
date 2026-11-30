@@ -1592,15 +1592,18 @@ async function main() {
       return detail.status === 200 && detail.json?.session?.remoteThreadId === 'native-asst-live-thread-1';
     }, 'real Hub GET /api/sessions/{sid} did not persist remoteThreadId');
 
-    // Ensure strictly newer timestamp (Unix seconds) before inserting 100 newer sessions to push olderOffListSid past LIMIT 100
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    for (let i = 1; i <= 100; i += 1) {
-      const filler = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions', {
-        method: 'POST',
-        body: { agentId: bridgeA.agentId, title: `Filler Chat ${i}` },
-      });
-      assert.equal(filler.status, 201, `filler session ${i} failed: ${filler.status}`);
-    }
+    const addNewerSessions = async (group) => {
+      // The session index sorts by Unix seconds. Ensure the new sessions sort after the active chat.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      for (let i = 1; i <= 100; i += 1) {
+        const filler = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions', {
+          method: 'POST',
+          body: { agentId: bridgeA.agentId, title: `Filler Chat ${group}-${i}` },
+        });
+        assert.equal(filler.status, 201, `filler session ${i} failed: ${filler.status}`);
+      }
+    };
+    await addNewerSessions('link');
     const list100 = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions');
     assert.equal(list100.status, 200);
     assert.equal(list100.json.sessions.length, 100, `expected 100 capped sessions, got ${list100.json.sessions.length}`);
@@ -1658,6 +1661,23 @@ async function main() {
     );
     page.off('websocket', recordOffListWs);
     console.log(`[pass][REAL HUB+SQLITE] 10b. Real GET /api/sessions/{sid} continuity: missing SID stayed safe unresolved (0 WS + Clear link), off-list owned SID beyond top-100 cap (${olderOffListSid}) resolved with stored remoteThreadId & history`);
+
+    await page.goto(`${baseURL}/work`, { waitUntil: 'networkidle' });
+    await addNewerSessions('return');
+    const beforeReturn = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions');
+    assert.equal(beforeReturn.json.sessions.some((session) => session.id === olderOffListSid), false);
+    const restoredChatWs = [];
+    const recordRestoredChat = (ws) => {
+      if (ws.url().includes('/ws/chat')) restoredChatWs.push(new URL(ws.url()).searchParams.get('sid'));
+    };
+    page.on('websocket', recordRestoredChat);
+    await page.getByTestId('work-surface-chat').click();
+    await waitUntil(() => restoredChatWs.length > 0, 'returning to Chat did not reconnect');
+    assert.equal(restoredChatWs[0], olderOffListSid, 'returning to Chat must restore the saved session outside the list cap');
+    await page.getByText('Live assistant verified: Persist remote thread on off-list proof session').waitFor({ state: 'visible' });
+    assert.ok(restoredChatWs.every((sid) => sid === olderOffListSid), 'Chat opened a different session during restoration');
+    page.off('websocket', recordRestoredChat);
+    console.log('[pass][REAL HUB+SQLITE] 10c. Returning from Work restored the same off-list chat and transcript');
 
     // 11. Cross-account isolation check (qaother gets 404/empty on qaowner's sessions, assistant, routes, tasks, deliveries)
     const otherSessionDetail = await apiJson(hub.hubURL, otherAuth.cookie, `/api/sessions/${encodeURIComponent(olderOffListSid)}`);

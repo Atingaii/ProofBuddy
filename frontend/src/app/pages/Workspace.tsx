@@ -1368,7 +1368,37 @@ export function Workspace({
           ? preferredAgentID(loadedAgents, savedAgentId)
           : savedAgentId;
         if (!userChangedAgent && !userChangedSession) {
-          const recovered = pickRecoveredChatSession(user.id, loadedSessions, loadedAgents, preferredSavedAgentId);
+          const remembered = readChatContinuity(user.id);
+          let offListSession: Session | undefined;
+          if (
+            remembered.mode === 'session' &&
+            remembered.sessionId &&
+            !loadedSessions.some((session) => session.id === remembered.sessionId)
+          ) {
+            const detail = await fetchSessionDetail(remembered.sessionId);
+            if (
+              agentSelectionEpochRef.current !== startAgentEpoch ||
+              sessionLoadSeqRef.current !== startSessionSeq ||
+              (requestedSidRef.current && requestedSidRef.current !== exitedDeepLinkSidRef.current)
+            ) {
+              return;
+            }
+            if (detail.kind === 'found') {
+              offListSession = detail.session;
+              pinnedLinkedSessionRef.current = offListSession;
+              sessionsRef.current = upsertSessionInList(sessionsRef.current, offListSession);
+              setSessions(sessionsRef.current);
+            } else if (detail.kind !== 'not_found') {
+              // Use the existing linked-session retry when the bounded list cannot verify the saved chat.
+              const query = new URLSearchParams(currentSearchRef.current);
+              query.set('sid', remembered.sessionId);
+              navigate(`/?${query}`, { replace: true });
+              return;
+            }
+          }
+          const recovered = offListSession
+            ? { session: offListSession, agentId: offListSession.agentId, prunedSessionIds: [] }
+            : pickRecoveredChatSession(user.id, loadedSessions, loadedAgents, preferredSavedAgentId);
           for (const prunedId of recovered.prunedSessionIds) {
             if (prunedId === activeSessionIdRef.current) {
               cancelPendingScrollSave();
@@ -1425,7 +1455,7 @@ export function Workspace({
     refreshAllInFlightRef.current = task;
     await task;
     if (switchTask) await switchTask;
-  }, [cancelPendingScrollSave, loadAgents, loadSessions, resolveDeepLink, selectLoadedSession, switchAgentSession, user.id]);
+  }, [cancelPendingScrollSave, fetchSessionDetail, loadAgents, loadSessions, navigate, resolveDeepLink, selectLoadedSession, switchAgentSession, user.id]);
 
   useEffect(() => {
     refreshAll().catch((err) => appendSystem(err.message));
