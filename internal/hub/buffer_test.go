@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ func TestAssistantBufferDeltaAndContentSemantics(t *testing.T) {
 	s, st := newAuthTestServer(t)
 	session, run := newAssistantBufferRun(t, st, "buffer-semantics")
 	appendOutput := func(delta, content string) {
-		s.acceptAssistantUpdate(t.Context(), session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: delta, Content: content})
+		s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: delta, Content: content})
 	}
 
 	s.startAssistantBuffer(session.AgentID, session.ID, run)
@@ -50,14 +51,14 @@ func TestAssistantBufferClipsOutputAndFreesSettledBridgeCapacity(t *testing.T) {
 	second, secondRun := newAssistantBufferRun(t, st, "buffer-second")
 	s.startAssistantBuffer(first.AgentID, first.ID, firstRun)
 	s.startAssistantBuffer(second.AgentID, second.ID, secondRun)
-	s.acceptAssistantUpdate(t.Context(), first.ID, protocol.SessionUpdatePayload{PromptID: firstRun.PromptID, Delta: "hello"})
-	s.acceptAssistantUpdate(t.Context(), first.ID, protocol.SessionUpdatePayload{PromptID: firstRun.PromptID, Delta: " world"})
+	s.acceptAssistantUpdate(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{PromptID: firstRun.PromptID, Delta: "hello"})
+	s.acceptAssistantUpdate(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{PromptID: firstRun.PromptID, Delta: " world"})
 	if got, clipped := s.consumeAssistantBuffer(first.ID, firstRun.ID); got != "hello" || !clipped {
 		t.Fatalf("bounded assistant buffer = %q, truncated = %t", got, clipped)
 	}
 	s.startAssistantBuffer(first.AgentID, first.ID, firstRun)
-	s.acceptAssistantUpdate(t.Context(), first.ID, protocol.SessionUpdatePayload{RunID: firstRun.ID, Content: "abc"})
-	s.acceptAssistantUpdate(t.Context(), second.ID, protocol.SessionUpdatePayload{RunID: secondRun.ID, Content: "xy"})
+	s.acceptAssistantUpdate(t.Context(), first.AgentID, first.ID, protocol.SessionUpdatePayload{RunID: firstRun.ID, Content: "abc"})
+	s.acceptAssistantUpdate(t.Context(), second.AgentID, second.ID, protocol.SessionUpdatePayload{RunID: secondRun.ID, Content: "xy"})
 	s.clearAssistantBuffersForAgent(first.AgentID)
 	if s.currentAssistantBuffer(first.ID, firstRun.ID) != "" || s.currentAssistantBuffer(second.ID, secondRun.ID) != "xy" || s.bufferBytes != 2 {
 		t.Fatal("settling the Bridge did not release only its buffer capacity")
@@ -69,20 +70,41 @@ func TestAssistantBufferRetainsContiguousUTF8Prefix(t *testing.T) {
 	session, run := newAssistantBufferRun(t, st, "buffer-prefix")
 	s.startAssistantBuffer(session.AgentID, session.ID, run)
 	s.bufferBytes = maxAssistantBufferBytes - 2
-	s.acceptAssistantUpdate(t.Context(), session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "A中"})
+	s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "A中"})
 	s.bufferBytes = 1 // Another run released the remaining capacity.
-	s.acceptAssistantUpdate(t.Context(), session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "later"})
+	s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "later"})
 	if got, clipped := s.consumeAssistantBuffer(session.ID, run.ID); got != "A" || !clipped {
 		t.Fatalf("expected the original contiguous prefix, got %q (clipped = %t)", got, clipped)
 	}
 
 	s.startAssistantBuffer(session.AgentID, session.ID, run)
 	s.bufferBytes = maxAssistantBufferBytes
-	s.acceptAssistantUpdate(t.Context(), session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "first"})
+	s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "first"})
 	s.bufferBytes = 0
-	s.acceptAssistantUpdate(t.Context(), session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "later"})
+	s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "later"})
 	if got, clipped := s.consumeAssistantBuffer(session.ID, run.ID); got != "" || !clipped {
 		t.Fatalf("a missing first chunk was replaced with a suffix: %q (clipped = %t)", got, clipped)
+	}
+}
+
+func TestAssistantBufferReopensSlotForStreamingOnlyCompletion(t *testing.T) {
+	s, st := newAuthTestServer(t)
+	session, run := newAssistantBufferRun(t, st, "buffer-slot-compat")
+	for i := range maxAssistantBufferedSessions {
+		s.startAssistantBuffer(session.AgentID, fmt.Sprintf("occupied-%d", i), store.Run{ID: "existing"})
+	}
+	s.startAssistantBuffer(session.AgentID, session.ID, run)
+	if !s.acceptAssistantUpdate(t.Context(), session.AgentID, session.ID, protocol.SessionUpdatePayload{RunID: run.ID, Delta: "early output"}) {
+		t.Fatal("a full buffer removed live chat output")
+	}
+	s.clearAssistantBuffer("occupied-0", "existing")
+	s.handleBridgeEnvelope(t.Context(), session.AgentID, protocol.MustEnvelope(protocol.TypeSessionUpdate, session.ID,
+		protocol.SessionUpdatePayload{RunID: run.ID, Delta: "retained output"}))
+	s.handleBridgeEnvelope(t.Context(), session.AgentID, protocol.MustEnvelope(protocol.TypePromptComplete, session.ID,
+		protocol.PromptCompletePayload{RunID: run.ID}))
+	messages, err := st.ListMessages(t.Context(), session.ID, 10)
+	if err != nil || len(messages) != 1 || messages[0].Content != "retained output"+assistantTruncationNotice {
+		t.Fatalf("streaming-only completion lost the remaining transcript: %+v (%v)", messages, err)
 	}
 }
 

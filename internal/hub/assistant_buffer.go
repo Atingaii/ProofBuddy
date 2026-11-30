@@ -21,6 +21,7 @@ type assistantBuffer struct {
 	promptID  string
 	content   strings.Builder
 	truncated bool
+	lateStart bool
 }
 
 func (s *Server) assistantMessageLimit() int64 {
@@ -41,7 +42,7 @@ func (s *Server) startAssistantBuffer(agentID, sid string, run store.Run) {
 	}
 }
 
-func (s *Server) acceptAssistantUpdate(ctx context.Context, sid string, payload protocol.SessionUpdatePayload) bool {
+func (s *Server) acceptAssistantUpdate(ctx context.Context, agentID, sid string, payload protocol.SessionUpdatePayload) bool {
 	if payload.RunID == "" && payload.PromptID == "" {
 		return false
 	}
@@ -54,7 +55,20 @@ func (s *Server) acceptAssistantUpdate(ctx context.Context, sid string, payload 
 	buffer := s.buffers[sid]
 	if buffer == nil || !matchesChatTurn(payload, buffer.runID, buffer.promptID) {
 		active, err := s.store.ActiveRunBySession(ctx, sid)
-		return err == nil && matchesChatTurn(payload, active.ID, active.PromptID)
+		if err != nil || !matchesChatTurn(payload, active.ID, active.PromptID) {
+			return false
+		}
+		if part == "" {
+			return true
+		}
+		if buffer != nil {
+			s.dropAssistantBuffer(sid, buffer)
+		}
+		if len(s.buffers) >= maxAssistantBufferedSessions {
+			return true
+		}
+		buffer = &assistantBuffer{agentID: agentID, runID: active.ID, promptID: active.PromptID, lateStart: payload.Delta != ""}
+		s.buffers[sid] = buffer
 	}
 	if part == "" {
 		return true
@@ -63,6 +77,7 @@ func (s *Server) acceptAssistantUpdate(ctx context.Context, sid string, payload 
 		s.bufferBytes -= int64(buffer.content.Len())
 		buffer.content.Reset()
 		buffer.truncated = false
+		buffer.lateStart = false
 	}
 	if buffer.truncated {
 		return true
@@ -87,7 +102,7 @@ func (s *Server) consumeAssistantBuffer(sid, runID string) (string, bool) {
 		return "", false
 	}
 	s.dropAssistantBuffer(sid, buffer)
-	return buffer.content.String(), buffer.truncated
+	return buffer.content.String(), buffer.truncated || buffer.lateStart
 }
 
 func (s *Server) currentAssistantBuffer(sid, runID string) string {

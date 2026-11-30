@@ -94,8 +94,9 @@ Partition the recent session and run lists in the frontend:
   cancellation release the active buffer, and reconnects replay only active
   output. The Hub discards the Bridge's remaining buffers when it settles
   interrupted work after the reconnect grace period.
-- Streaming buffers retain a contiguous UTF-8 prefix. When the Hub cannot
-  reserve a buffer slot, live updates and final Bridge content still work.
+- Streaming buffers retain contiguous UTF-8. When slots fill, live updates and
+  final Bridge content still work. If a slot becomes available and only later
+  deltas can be retained, the fallback transcript includes a clipping notice.
 - Frontend local storage gains `codexBridge.activeSessionByAgent`.
 - Frontend local storage gains `codexBridge.activeOrchestrationRunByAgent`.
 

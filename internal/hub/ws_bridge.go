@@ -364,7 +364,7 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypeSessionUpdate:
 		payload, err := protocol.Decode[protocol.SessionUpdatePayload](env)
-		if err == nil && s.acceptAssistantUpdate(ctx, env.Sid, payload) {
+		if err == nil && s.acceptAssistantUpdate(ctx, agentID, env.Sid, payload) {
 			s.pool.BroadcastToBrowsers(env.Sid, env)
 		}
 	case protocol.TypePromptComplete:
