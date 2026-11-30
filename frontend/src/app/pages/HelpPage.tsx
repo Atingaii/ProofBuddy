@@ -30,6 +30,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { Language } from '../lib/i18n';
+import { BrandIcon } from '../components/BrandIcon';
 import { SiteBuildInfo } from '../components/SiteBuildInfo';
 import { useDialogFocus } from '../components/MobileSurface';
 
@@ -110,7 +111,7 @@ export function HelpPage({ language, setLanguage, isDarkMode, setIsDarkMode }: H
             <Menu className="h-4 w-4" />
           </button>
           <a href="/" className="flex items-center gap-2 font-medium">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground"><Terminal className="h-4 w-4" /></span>
+            <BrandIcon size={28} />
             <span className="text-sm">ProofBuddy</span>
           </a>
           <span className="hidden h-4 w-px bg-border sm:block" />

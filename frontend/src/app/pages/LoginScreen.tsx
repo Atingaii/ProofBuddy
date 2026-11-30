@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, BookOpen, ChevronDown, Eye, EyeOff, Globe, Lock, RefreshCw, Terminal, User } from 'lucide-react';
+import { AlertCircle, BookOpen, ChevronDown, Eye, EyeOff, Globe, Lock, RefreshCw, User } from 'lucide-react';
+import { BrandIcon } from '../components/BrandIcon';
 import { api } from '../lib/api';
 import type { UserAccount } from '../lib/types';
 import type { Language, UIText } from '../lib/i18n';
@@ -163,9 +164,7 @@ export function LoginScreen({
     <div className="phone-page phone-auth min-h-screen w-full flex items-center justify-center bg-background text-foreground p-4">
       <div className="w-full max-w-[360px] flex flex-col gap-6">
         <div className="flex flex-col items-center gap-2 text-center">
-          <div className="h-12 w-12 rounded-xl bg-primary text-primary-foreground flex items-center justify-center mb-2 shadow-sm">
-            <Terminal className="h-6 w-6" />
-          </div>
+          <BrandIcon size={48} className="mb-2" />
           <h1 className="text-xl font-medium tracking-tight">ProofBuddy</h1>
           <p className="text-sm text-muted-foreground">{t.secureConnection}</p>
         </div>

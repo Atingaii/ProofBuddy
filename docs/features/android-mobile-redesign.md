@@ -36,6 +36,8 @@ other-site release, or automatic removal of an existing Android installation.
   short landscape screens must retain a usable main reading area.
 - Panel visibility and viewport changes do not clear drafts, create contexts,
   submit answers, or change account/target state isolation.
+- The ProofBuddy launcher uses bitmap icons on API 24–25 and adaptive layers
+  from API 26. See the [artwork exports](proofbuddy-brand-rename.md).
 
 ## Data and protocol impact
 

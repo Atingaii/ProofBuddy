@@ -45,7 +45,14 @@
   border-bottom: 1px solid var(--pb-line);
 }
 
-.pb-brand { font-size: 16px; font-weight: 720; letter-spacing: -0.04em; }
+.pb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 720;
+  letter-spacing: -0.04em;
+}
 .pb-topbar-actions { display: flex; align-items: center; gap: 6px; }
 
 .pb-topbar-actions a,

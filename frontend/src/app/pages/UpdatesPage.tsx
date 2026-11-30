@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { Language } from '../lib/i18n';
+import { BrandIcon } from '../components/BrandIcon';
 import { SiteBuildInfo } from '../components/SiteBuildInfo';
 
 type UpdatesPageProps = {
@@ -208,7 +209,7 @@ export function UpdatesPage({ language, setLanguage, isDarkMode, setIsDarkMode }
       <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85">
         <div className="mx-auto flex h-14 max-w-5xl items-center gap-3 px-4 md:px-6">
           <a href="/" className="flex items-center gap-2 font-medium">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground"><Terminal className="h-4 w-4" /></span>
+            <BrandIcon size={28} />
             <span className="text-sm">ProofBuddy</span>
           </a>
           <span className="hidden h-4 w-px bg-border sm:block" />

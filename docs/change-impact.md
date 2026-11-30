@@ -34,6 +34,7 @@ keeps only the top frequent subset.
 | Add or change install/download flow | `internal/hub/server.go`, generated-installer tests, `configs/*.yaml.example`, README/README.zh-CN, `docs/dev-workflow.md`, relevant feature docs |
 | Android host or shared phone presentation | Preserve existing business callbacks/state and API payloads; validate mobile/desktop parity, Android host facilities and signed release; update [mobile contract](features/android-mobile-redesign.md), [ADR 028](adr/028-lightweight-android-webview.md), code map and Android build instructions. Routine website releases do not automatically publish APKs |
 | Add or change embedded static assets | `frontend/` source, run `npm run build`, verify generated `internal/web/static/` |
+| Change official icon artwork | Both README headers, web favicon, product headers and PWA icons, Android legacy and adaptive launchers, embedded static assets and the [brand contract](features/proofbuddy-brand-rename.md) |
 
 ## Conversation And Orchestration
 
