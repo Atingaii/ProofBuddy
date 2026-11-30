@@ -326,7 +326,15 @@ func probeProvider(parent context.Context, cli, rawBase, model, key string) (str
 	}
 	probeCtx, stop := context.WithTimeout(parent, cliConfigProbeLimit)
 	defer stop()
-	client := &http.Client{Timeout: cliConfigCallLimit}
+	client := &http.Client{
+		Timeout: cliConfigCallLimit,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || !providerprobe.SameOrigin(via[0].URL.String(), req.URL.String()) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
 	var authFailed bool
 	var messages []string
 	for _, base := range candidates {

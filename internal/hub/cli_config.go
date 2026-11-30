@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/providerprobe"
 	"github.com/tencent/codex-bridge/internal/serverutil"
 	"github.com/tencent/codex-bridge/internal/store"
 )
@@ -27,6 +28,8 @@ type cliConfigPendingRequest struct {
 	agentID string
 	result  chan protocol.CLIConfigResult
 }
+
+var errSavedProviderOrigin = errors.New("enter the API Key again when changing the provider origin")
 
 type cliConfigInput struct {
 	CLI              string                   `json:"cli"`
@@ -134,6 +137,10 @@ func (s *Server) handleUpdateUserCLIConfigPreset(w http.ResponseWriter, r *http.
 	}
 	key, credentialChanged := []byte(strings.TrimSpace(input.APIKey)), strings.TrimSpace(input.APIKey) != ""
 	if !credentialChanged {
+		if !providerprobe.SameOrigin(existing.BaseURL, input.BaseURL) {
+			s.writeCLIConfigVaultError(w, errSavedProviderOrigin)
+			return
+		}
 		if existing.VaultSecret == "" {
 			serverutil.WriteError(w, http.StatusConflict, "CREDENTIAL_UNAVAILABLE", "saved API key is not yet available in the user model library; enter the API key once")
 			return
@@ -196,6 +203,9 @@ func (s *Server) userCLIConfigTestKey(ctx context.Context, uid string, input cli
 	}
 	if preset.CLI != input.CLI {
 		return nil, errors.New("preset does not belong to the selected CLI")
+	}
+	if !providerprobe.SameOrigin(preset.BaseURL, input.BaseURL) {
+		return nil, errSavedProviderOrigin
 	}
 	if preset.VaultSecret == "" {
 		return nil, errors.New("saved API key is not yet available in the user model library; enter the API key once")
@@ -324,6 +334,10 @@ func (s *Server) handleTestCLIConfig(w http.ResponseWriter, r *http.Request, uid
 			return
 		}
 		if !encryptedSecretPresent(secret) {
+			if !providerprobe.SameOrigin(preset.BaseURL, input.BaseURL) {
+				s.writeCLIConfigVaultError(w, errSavedProviderOrigin)
+				return
+			}
 			if err := s.materializeCLIConfigPresetCredential(r.Context(), uid, agentID, &preset); err != nil {
 				serverutil.WriteError(w, http.StatusConflict, "CREDENTIAL_UNAVAILABLE", err.Error())
 				return
@@ -438,6 +452,10 @@ func (s *Server) handleUpdateCLIConfigPreset(w http.ResponseWriter, r *http.Requ
 		}
 		secret, keyHint = input.Secret, input.KeyID
 	} else {
+		if !providerprobe.SameOrigin(existing.BaseURL, input.BaseURL) {
+			s.writeCLIConfigVaultError(w, errSavedProviderOrigin)
+			return
+		}
 		if err := s.materializeCLIConfigPresetCredential(r.Context(), uid, agentID, &existing); err != nil {
 			serverutil.WriteError(w, http.StatusConflict, "CREDENTIAL_UNAVAILABLE", err.Error())
 			return
