@@ -264,8 +264,20 @@ func TestProjectScheduleCoalescesMissedTimeAndRecoversPendingSlot(t *testing.T) 
 		t.Fatal(err)
 	}
 	catchUpAt := start.Add(51 * time.Minute)
+	sibling, _, err := st.CreateProjectSchedule(ctx, owner.ID, input, "same-account-schedule", "digest", catchUpAt.Add(-5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = open()
+	siblingSlot, err := st.QueueDueProjectSchedule(ctx, catchUpAt)
+	if err != nil || siblingSlot.ScheduleID != sibling.ID {
+		t.Fatalf("stale slot prevented unrelated due work in the same project: %+v, %v", siblingSlot, err)
+	}
 	if _, err := st.QueueDueProjectSchedule(ctx, catchUpAt); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("stale periodic slot should be reconciled before registering catch-up: %v", err)
+		t.Fatalf("after restart, stale periodic slot should be reconciled before registering catch-up: %v", err)
 	}
 	awaitingReconciliation, err := st.ProjectSchedule(ctx, owner.ID, project.ID, planned.ID)
 	if err != nil || awaitingReconciliation.NextAt != edited.NextAt {
