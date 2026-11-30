@@ -28,6 +28,8 @@ Implement only the host facilities required for parity: keyboard/system insets,
 web history/back, file selection, clipboard compatibility, external links,
 supported downloads, document-load error recovery, and renderer teardown/recovery.
 Do not add a general JavaScript-to-native bridge.
+The native launcher resources provide the local app icon. The shared site
+provides the web and PWA icons.
 
 Enable release code/resource shrinking, version increments, sustainable signing,
 signature/hash verification, and low-concurrency builds. Keep npm dependencies

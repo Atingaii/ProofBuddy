@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Share2,
 } from 'lucide-react';
+import { BrandIcon } from '../components/BrandIcon';
 import './BlogOrchestrationDesignPage.css';
 
 type PhaseKey = 'execute' | 'supplement' | 'integrate' | 'review';
@@ -227,6 +228,7 @@ export function BlogOrchestrationDesignPage() {
 
       <header className="pb-topbar">
         <a className="pb-brand" href="/" aria-label="返回 ProofBuddy">
+          <BrandIcon size={24} />
           ProofBuddy
         </a>
         <div className="pb-topbar-actions">

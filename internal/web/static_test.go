@@ -20,7 +20,8 @@ func TestStaticUIContracts(t *testing.T) {
 		`type="module"`,
 		`/assets/`,
 		`/manifest.webmanifest`,
-		`/icon.svg`,
+		`/proofbuddy-icon-64.png`,
+		`/proofbuddy-touch-icon.png`,
 	}
 	for _, needle := range requiredIndex {
 		if !strings.Contains(index, needle) {
@@ -31,6 +32,11 @@ func TestStaticUIContracts(t *testing.T) {
 	requiredStaticFiles := []string{
 		"static/app-recovery.js",
 		"static/icon.svg",
+		"static/proofbuddy-icon-64.png",
+		"static/proofbuddy-icon-192.png",
+		"static/proofbuddy-icon-512.png",
+		"static/proofbuddy-maskable-512.png",
+		"static/proofbuddy-touch-icon.png",
 		"static/manifest.webmanifest",
 		"static/sw.js",
 		"static/assets/index-BWIkJOjq.js",

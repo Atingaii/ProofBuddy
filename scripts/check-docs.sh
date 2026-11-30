@@ -42,8 +42,9 @@ printf '\n== env references ==\n'
 if [[ -f docs/dev-workflow.md ]]; then
   vars=$(grep -Eoh '`[A-Z][A-Z0-9_]+`' docs/dev-workflow.md | tr -d '`' | sort -u || true)
   for var in $vars; do
-    if ! grep -Rqs "$var" internal configs README.md README.zh-CN.md 2>/dev/null; then
-      warn "$var is documented but not found in internal/, configs/, or README files"
+    if ! grep -Rqs --exclude-dir=node_modules "$var" \
+        internal configs frontend scripts .github/workflows README.md README.zh-CN.md 2>/dev/null; then
+      warn "$var is documented but has no reference in runtime, build, or CI files"
     fi
   done
   ok "env scan complete"

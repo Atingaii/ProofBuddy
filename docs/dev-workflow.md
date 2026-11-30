@@ -703,6 +703,8 @@ upgrade. Do not uninstall an existing app automatically.
 
 The script runs release unit tests, lint, shrinking and assembly with one Gradle
 worker, then verifies the signed APK, its contents/5 MiB budget and SHA256.
+Launcher artwork lives in `android/app/src/main/res/`. When updating it, check
+both the API 24–25 bitmap icons and the API 26+ adaptive foreground and mask.
 Check available disk/memory/load first and run it separately from Vite, Go and
 browser tests. Android builds no longer run Capacitor sync or rebuild the website.
 CI uploads a signed build artifact on explicit dispatch; it does not publish a

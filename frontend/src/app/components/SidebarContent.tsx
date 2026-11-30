@@ -1,9 +1,10 @@
 import React from 'react';
-import { BookOpen, Check, Edit2, GitBranch, History, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Terminal, Trash2 } from 'lucide-react';
+import { BookOpen, Check, Edit2, GitBranch, History, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Trash2 } from 'lucide-react';
 import type { Session } from '../lib/types';
 import type { UIText } from '../lib/i18n';
 import { Button } from './ui';
 import { cn, displaySessionTitle } from '../lib/utils';
+import { BrandIcon } from './BrandIcon';
 
 export function SidebarContent({
   groupedSessions,
@@ -44,9 +45,7 @@ export function SidebarContent({
     <>
       <div className="h-14 flex items-center px-4 border-b border-sidebar-border shrink-0">
         <div className="flex items-center gap-2 font-medium">
-          <div className="h-6 w-6 rounded-md bg-primary text-primary-foreground flex items-center justify-center">
-            <Terminal className="h-3.5 w-3.5" />
-          </div>
+          <BrandIcon size={24} />
           <span className="text-sm">{t.codexBridge}</span>
         </div>
       </div>

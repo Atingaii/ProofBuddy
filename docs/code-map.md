@@ -69,6 +69,7 @@ allowlist across authorization, user metadata, and rollout evaluation.
 | Public help guide | `frontend/src/app/pages/HelpPage.tsx`, `frontend/public/help/`, `frontend/scripts/generate-help-screenshots.cjs`, `docs/features/public-help-guide.md` |
 | Public orchestration design article | `frontend/src/app/pages/OrchestrationDesignPage.tsx:OrchestrationDesignPage`, `frontend/public/article-assets/orchestration-design/`, `docs/features/orchestration-design-article.md` |
 | Embedded frontend output | `internal/web/static/`, `internal/web/embed.go` |
+| Product artwork | `frontend/src/app/components/BrandIcon.tsx:BrandIcon`, `frontend/public/manifest.webmanifest`, `android/app/src/main/AndroidManifest.xml`, `docs/assets/proofbuddy-hero.png` |
 | Lightweight Android host | `android/app/src/main/java/tech/sparkapi/codexbridge/MainActivity.java:MainActivity`, `android/app/build.gradle`, [mobile contract](features/android-mobile-redesign.md) |
 | Deployment | `deploy/Caddyfile`, `deploy/systemd-*.service`, `deploy/portable/`, `scripts/build-portable-package.sh`, `Dockerfile`, `Makefile`, `docs/deployment.md` |
 | Formal-proof benchmarks | `benchmarks/formal-proof/`, `scripts/run-formal-proof-benchmarks.sh`, `docs/features/formal-proof-offline-benchmarks.md` |
