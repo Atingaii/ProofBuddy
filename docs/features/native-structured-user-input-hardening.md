@@ -81,6 +81,8 @@ Claude 的 `internal/bridge/orchestration_claude.go:handleClaudeUserInputSocketC
 
 因缓冲写入成功与原生逻辑关闭可以交错，完整写成功仍不证明 CLI 使用了答案。保留 F5 的两维状态可准确表达该限制。取消与原生终态的 reader 必须能在写被挂住时继续消费；最终回收阶段等待 writer 退出时采用明确期限。
 
+Claude 原生问答在 `internal/bridge/orchestration_claude.go:handleClaudeUserInputSocketConn` 写入前核对投递租约。JSON 响应完整写出后，MCP 对端可能立即读完并断开。晚到的取消仍关闭问题，已经成功写出的响应保留 `delivered` 回执。恢复快照以同步 ID 匹配，独立的终态帧可以与该快照交错到达。
+
 ## F4 与 F5：生命周期与提交凭据分离
 
 ### 推荐状态模型（拟议）

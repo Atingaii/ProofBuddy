@@ -785,14 +785,15 @@ func handleClaudeUserInputSocketConn(ctx context.Context, conn net.Conn, server 
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		stopWrite := context.AfterFunc(deliveryCtx, func() { _ = conn.Close() })
 		defer stopWrite()
+		if !claimNativeUserInputWrite(deliveryCtx) {
+			return context.Canceled
+		}
 		if err := json.NewEncoder(conn).Encode(claudeApprovalSocketResponse{
 			RequestID: req.RequestID, Decision: "accept", UpdatedInput: updated,
 		}); err != nil {
 			return err
 		}
-		if err := deliveryCtx.Err(); err != nil {
-			return err
-		}
+		// The peer can read the full response and close before Encode returns.
 		_ = conn.SetWriteDeadline(time.Time{})
 		close(delivered)
 		return nil

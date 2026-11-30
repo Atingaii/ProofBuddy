@@ -182,7 +182,31 @@ func TestClaudeAskUserQuestionMCPManagerRoundTrip(t *testing.T) {
 		t.Fatal("MCP helper did not receive the native answer")
 	}
 	manager.UserInputSync(protocol.UserInputSyncPayload{RunID: "run", SyncID: "recover"})
-	snapshot := readUserInputFrame[protocol.UserInputSnapshotPayload](t, out, protocol.TypeUserInputSnapshot)
+	var snapshot protocol.UserInputSnapshotPayload
+	syncDeadline := time.After(time.Second)
+	for snapshot.SyncID != "recover" {
+		select {
+		case frame := <-out:
+			switch frame.Type {
+			case protocol.TypeUserInputSnapshot:
+				var err error
+				snapshot, err = protocol.Decode[protocol.UserInputSnapshotPayload](frame)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case protocol.TypeUserInputStatus:
+				status, err := protocol.Decode[protocol.UserInputStatusPayload](frame)
+				terminal := status.Lifecycle == "closed" || status.Receipt != nil && status.Receipt.Outcome == "delivered"
+				if err != nil || status.RequestID != request.RequestID || status.SubmissionID != "answer" || !terminal {
+					t.Fatalf("unexpected status while recovering receipt: %+v, %v", status, err)
+				}
+			default:
+				t.Fatalf("unexpected frame while recovering receipt: %s", frame.Type)
+			}
+		case <-syncDeadline:
+			t.Fatal("timed out waiting for Claude terminal snapshot")
+		}
+	}
 	if len(snapshot.Requests) != 0 || len(snapshot.Closed) != 1 || len(snapshot.Receipts) != 1 || snapshot.Receipts[0].Outcome != "delivered" {
 		t.Fatalf("Claude terminal recovery = %#v", snapshot)
 	}
