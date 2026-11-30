@@ -1,8 +1,8 @@
 import React from 'react';
-import { BookOpen, Check, Edit2, GitBranch, History, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Sparkles, Trash2 } from 'lucide-react';
+import { BookOpen, Check, Edit2, FolderKanban, GitBranch, History, Inbox, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import type { Session } from '../lib/types';
 import type { UIText } from '../lib/i18n';
-import { CHAT_RUNTIME_ANTIGRAVITY, normalizeSessionRuntime } from '../lib/chatRuntime';
+import { CHAT_RUNTIME_ANTIGRAVITY, CHAT_RUNTIME_OPENCODE, normalizeSessionRuntime } from '../lib/chatRuntime';
 import { Button } from './ui';
 import { cn, displaySessionTitle } from '../lib/utils';
 import { BrandIcon } from './BrandIcon';
@@ -14,6 +14,8 @@ export function SidebarContent({
   createSession,
   antigravityAvailable = false,
   createAntigravitySession,
+  opencodeAvailable = false,
+  createOpenCodeSession,
   shareSession,
   renameSession,
   deleteSession,
@@ -22,6 +24,9 @@ export function SidebarContent({
   openSettings,
   agentOnline,
   openOrchestration,
+  openWork,
+  openInbox,
+  inboxLabel,
   shareCopiedSessionId,
   sharingSessionId,
   deletingSessionId,
@@ -33,6 +38,8 @@ export function SidebarContent({
   createSession: () => void;
   antigravityAvailable?: boolean;
   createAntigravitySession?: () => void;
+  opencodeAvailable?: boolean;
+  createOpenCodeSession?: () => void;
   shareSession: (session: Session) => void;
   renameSession: (session: Session) => void;
   deleteSession: (session: Session) => void;
@@ -41,6 +48,9 @@ export function SidebarContent({
   openSettings: () => void;
   agentOnline: boolean;
   openOrchestration: () => void;
+  openWork?: () => void;
+  openInbox?: () => void;
+  inboxLabel?: string;
   shareCopiedSessionId: string;
   sharingSessionId: string;
   deletingSessionId: string;
@@ -76,10 +86,43 @@ export function SidebarContent({
             <span className="truncate">{t.chatRuntimeNewAntigravity}</span>
           </Button>
         )}
+        {opencodeAvailable && createOpenCodeSession && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border/80 bg-sidebar-accent/40 text-sidebar-foreground hover:bg-sidebar-accent"
+            onClick={createOpenCodeSession}
+            data-testid="new-opencode-session-btn"
+          >
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t.chatRuntimeNewOpenCode}</span>
+          </Button>
+        )}
         <Button variant="ghost" className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground" onClick={openOrchestration}>
           <GitBranch className="h-4 w-4 shrink-0" />
           <span className="truncate">{t.orchestration}</span>
         </Button>
+        {openWork && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={openWork}
+            data-testid="sidebar-work-btn"
+          >
+            <FolderKanban className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.work}</span>
+          </Button>
+        )}
+        {openInbox && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={openInbox}
+            data-testid="sidebar-inbox-btn"
+          >
+            <Inbox className="h-4 w-4 shrink-0" />
+            <span className="truncate">{inboxLabel || 'Action Inbox'}</span>
+          </Button>
+        )}
       </div>
 
       <div className="px-3 pb-2">
@@ -106,7 +149,12 @@ export function SidebarContent({
             <div className="space-y-0.5">
               {sessions.map((session) => {
                 const sessionRuntime = normalizeSessionRuntime(session.runtime);
-                const runtimeLabel = sessionRuntime === CHAT_RUNTIME_ANTIGRAVITY ? t.chatRuntimeAntigravity : sessionRuntime;
+                const runtimeLabel =
+                  sessionRuntime === CHAT_RUNTIME_ANTIGRAVITY
+                    ? t.chatRuntimeAntigravity
+                    : sessionRuntime === CHAT_RUNTIME_OPENCODE
+                      ? t.chatRuntimeOpenCode
+                      : sessionRuntime;
                 return (
                 <div
                   key={session.id}

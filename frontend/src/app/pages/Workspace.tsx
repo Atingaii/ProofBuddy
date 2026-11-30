@@ -8,8 +8,10 @@ import {
   ChevronDown,
   ChevronUp,
   Command,
+  FolderKanban,
   GitBranch,
   ImagePlus,
+  Inbox,
   Menu,
   PanelLeft,
   PanelLeftClose,
@@ -40,11 +42,13 @@ import type {
   UserAccount,
 } from '../lib/types';
 import type { Language, UIText } from '../lib/i18n';
+import { actionInboxNavLabel } from '../lib/actionInboxI18n';
 import { chatDraftTarget, useChatDraft } from '../lib/chatDrafts';
 import {
+  availableExplicitChatRuntimes,
   buildCreateSessionBody,
   CHAT_RUNTIME_ANTIGRAVITY,
-  isAntigravityChatAvailable,
+  CHAT_RUNTIME_OPENCODE,
   isChatRuntimeUnavailableError,
   isSessionRuntimeUnavailableOnAgent,
   normalizeSessionRuntime,
@@ -172,7 +176,17 @@ export function Workspace({
   const usageCursorsRef = useRef<string[]>(['']);
   const usageUnsupportedRef = useRef(false);
   const prevGeneratingRef = useRef<{ sid: string; generating: boolean }>({ sid: '', generating: false });
+  const agentsRef = useRef<Agent[]>([]);
+  const sessionsRef = useRef<Session[]>([]);
+  const agentsLoadedRef = useRef(false);
   const sessionsLoadedRef = useRef(false);
+  const agentsRequestSeqRef = useRef(0);
+  const sessionsRequestSeqRef = useRef(0);
+  const sessionLoadSeqRef = useRef(0);
+  const sessionLoadInFlightSeqRef = useRef(0);
+  const reconnectingSessionRef = useRef(false);
+  agentsRef.current = agents;
+  sessionsRef.current = sessions;
 
   const activeSession = sessions.find((session) => session.id === activeSessionId) || null;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) || null;
@@ -182,11 +196,19 @@ export function Workspace({
   );
   const onlineAgent = selectedAgent?.online ? selectedAgent : agents.find((agent) => agent.online);
   const isGenerating = Boolean(activeRun && activeStatus(activeRun.status));
-  const antigravityAvailable = useMemo(() => isAntigravityChatAvailable(selectedAgent), [selectedAgent]);
+  const explicitChatRuntimes = useMemo(
+    () => availableExplicitChatRuntimes(selectedAgent),
+    [selectedAgent],
+  );
+  const antigravityAvailable = explicitChatRuntimes.includes(CHAT_RUNTIME_ANTIGRAVITY);
+  const opencodeAvailable = explicitChatRuntimes.includes(CHAT_RUNTIME_OPENCODE);
   const activeSessionRuntime = normalizeSessionRuntime(activeSession?.runtime);
-  const activeSessionRuntimeLabel = activeSessionRuntime === CHAT_RUNTIME_ANTIGRAVITY
-    ? t.chatRuntimeAntigravity
-    : activeSessionRuntime;
+  const activeSessionRuntimeLabel =
+    activeSessionRuntime === CHAT_RUNTIME_ANTIGRAVITY
+      ? t.chatRuntimeAntigravity
+      : activeSessionRuntime === CHAT_RUNTIME_OPENCODE
+        ? t.chatRuntimeOpenCode
+        : activeSessionRuntime;
   const proactiveRuntimeAvailability = useMemo(
     () => isSessionRuntimeUnavailableOnAgent(activeSession, activeSessionAgent),
     [activeSession, activeSessionAgent],
@@ -195,9 +217,26 @@ export function Workspace({
   const showRuntimeUnavailableBanner = Boolean(
     activeSession && (activeWsRuntimeUnavailable || proactiveRuntimeAvailability.unavailable),
   );
+  const runtimeUnavailableTitle = useMemo(() => {
+    if (activeSessionRuntime === CHAT_RUNTIME_OPENCODE) {
+      return t.chatRuntimeOpenCodeUnavailableTitle;
+    }
+    if (activeSessionRuntime === CHAT_RUNTIME_ANTIGRAVITY) {
+      return t.chatRuntimeUnavailableTitle;
+    }
+    return t.chatRuntimeGenericUnavailableTitle;
+  }, [
+    activeSessionRuntime,
+    t.chatRuntimeGenericUnavailableTitle,
+    t.chatRuntimeOpenCodeUnavailableTitle,
+    t.chatRuntimeUnavailableTitle,
+  ]);
   const runtimeUnavailableBody = useMemo(() => {
     if (proactiveRuntimeAvailability.reason === 'offline' && !activeWsRuntimeUnavailable) {
       return t.chatRuntimeOfflineBody;
+    }
+    if (activeSessionRuntime === CHAT_RUNTIME_OPENCODE) {
+      return t.chatRuntimeOpenCodeUnavailableBody;
     }
     if (activeSessionRuntime === CHAT_RUNTIME_ANTIGRAVITY) {
       return t.chatRuntimeUnavailableBody;
@@ -208,6 +247,7 @@ export function Workspace({
     activeWsRuntimeUnavailable,
     proactiveRuntimeAvailability.reason,
     t.chatRuntimeOfflineBody,
+    t.chatRuntimeOpenCodeUnavailableBody,
     t.chatRuntimeUnavailableBody,
     t.chatRuntimeUnavailableGenericBody,
   ]);
@@ -216,9 +256,13 @@ export function Workspace({
     return sessions.filter((session) => session.agentId === selectedAgent.id);
   }, [sessions, selectedAgent?.id]);
 
-  const loadAgents = useCallback(async () => {
+  const fetchAgents = useCallback(async () => {
+    const seq = ++agentsRequestSeqRef.current;
     const data = await api<{ agents: Agent[] }>('/api/agents');
     const nextAgents = data.agents || [];
+    if (seq !== agentsRequestSeqRef.current) return null;
+    agentsLoadedRef.current = true;
+    agentsRef.current = nextAgents;
     setAgents(nextAgents);
     setSelectedAgentId((current) => {
       const next = preferredAgentID(nextAgents, current);
@@ -230,24 +274,24 @@ export function Workspace({
     return nextAgents;
   }, []);
 
+  const loadAgents = useCallback(async () => {
+    const nextAgents = await fetchAgents();
+    return nextAgents ?? agentsRef.current;
+  }, [fetchAgents]);
+
   const refreshAgentsQuietly = useCallback(async () => {
-    const data = await api<{ agents: Agent[] }>('/api/agents');
-    const nextAgents = data.agents || [];
-    setAgents(nextAgents);
-    setSelectedAgentId((current) => {
-      const next = preferredAgentID(nextAgents, current);
-      selectedAgentIdRef.current = next;
-      if (next) localStorage.setItem('codexBridge.selectedAgentId', next);
-      else localStorage.removeItem('codexBridge.selectedAgentId');
-      return next;
-    });
-  }, []);
+    await fetchAgents();
+  }, [fetchAgents]);
 
   const loadSessions = useCallback(async () => {
+    const seq = ++sessionsRequestSeqRef.current;
     const data = await api<{ sessions: Session[] }>('/api/sessions');
+    const nextSessions = data.sessions || [];
+    if (seq !== sessionsRequestSeqRef.current) return sessionsRef.current;
     sessionsLoadedRef.current = true;
-    setSessions(data.sessions || []);
-    return data.sessions || [];
+    sessionsRef.current = nextSessions;
+    setSessions(nextSessions);
+    return nextSessions;
   }, []);
 
   const appendSystem = useCallback((content: string) => {
@@ -268,9 +312,9 @@ export function Workspace({
     }
   }, []);
 
-  const loadMessages = useCallback(async (sessionId: string) => {
+  const loadMessages = useCallback(async (sessionId: string, expectedSeq = sessionLoadSeqRef.current) => {
     const data = await api<{ messages: Message[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`);
-    if (activeSessionIdRef.current !== sessionId) return;
+    if (expectedSeq !== sessionLoadSeqRef.current || activeSessionIdRef.current !== sessionId) return false;
     setItems((data.messages || []).map((message) => ({
       id: message.id,
       type: 'message',
@@ -280,6 +324,7 @@ export function Workspace({
     })));
     assistantItemIdRef.current = null;
     assistantTextRef.current = '';
+    return true;
   }, []);
 
   const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
@@ -306,10 +351,11 @@ export function Workspace({
     setShowScrollBottom(items.length > 0 && !nearBottom);
   }, [items.length]);
 
-  const loadRuns = useCallback(async (sessionId: string) => {
+  const loadRuns = useCallback(async (sessionId: string, expectedSeq = sessionLoadSeqRef.current) => {
     const data = await api<{ runs: Run[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/runs`);
-    if (activeSessionIdRef.current !== sessionId) return;
+    if (expectedSeq !== sessionLoadSeqRef.current || activeSessionIdRef.current !== sessionId) return false;
     setActiveRun((data.runs || []).find((run) => activeStatus(run.status)) || null);
+    return true;
   }, []);
 
   const cancelUsageRequest = useCallback(() => {
@@ -399,6 +445,8 @@ export function Workspace({
   }, [loadUsagePage]);
 
   const clearActiveChat = useCallback(() => {
+    sessionLoadSeqRef.current += 1;
+    sessionLoadInFlightSeqRef.current = 0;
     closeWS();
     resetUsageState();
     activeSessionIdRef.current = '';
@@ -460,7 +508,7 @@ export function Workspace({
         break;
       case 'session_opened':
         setRunner(payload.runner || '-');
-        setThread(payload.remoteThreadId || '-');
+        setThread((prev) => payload.remoteThreadId || prev || '-');
         if (typeof payload.remoteThreadId === 'string' && payload.remoteThreadId) {
           const sid = env.sid;
           const nextRemoteThreadId = payload.remoteThreadId;
@@ -523,7 +571,7 @@ export function Workspace({
           const id = assistantItemIdRef.current;
           setItems((current) => upsertAssistant(current, id, content));
         }
-        setThread(payload.remoteThreadId || thread || '-');
+        setThread((prev) => payload.remoteThreadId || prev || '-');
         if (typeof payload.remoteThreadId === 'string' && payload.remoteThreadId) {
           const sid = env.sid;
           const nextRemoteThreadId = payload.remoteThreadId;
@@ -563,9 +611,15 @@ export function Workspace({
       default:
         break;
     }
-  }, [appendSystem, captureNativeResume, clearActiveChat, refreshAgentsQuietly, refreshUsageFirstPageIfApplicable, t.connected, t.error, t.ready, thread, touchSession]);
+  }, [appendSystem, captureNativeResume, clearActiveChat, refreshAgentsQuietly, refreshUsageFirstPageIfApplicable, t.connected, t.error, t.ready, touchSession]);
 
-  const connectWS = useCallback((sessionId: string, reconnect = false) => {
+  const connectWS = useCallback((sessionId: string, reconnect = false, expectedSeq?: number) => {
+    if (
+      activeSessionIdRef.current !== sessionId ||
+      (expectedSeq !== undefined && expectedSeq !== sessionLoadSeqRef.current)
+    ) {
+      return null;
+    }
     if (!reconnect) {
       closeWS();
     } else {
@@ -611,34 +665,44 @@ export function Workspace({
       const delay = Math.min(15_000, 750 * (2 ** Math.min(attempt, 5)));
       reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = null;
-        if (activeSessionIdRef.current !== sessionId || !navigator.onLine) return;
+        if (
+          activeSessionIdRef.current !== sessionId ||
+          !navigator.onLine ||
+          wsRef.current ||
+          sessionLoadInFlightSeqRef.current !== 0
+        ) {
+          return;
+        }
+        const seq = ++sessionLoadSeqRef.current;
+        sessionLoadInFlightSeqRef.current = seq;
+        const isCurrentLoad = () => seq === sessionLoadSeqRef.current && activeSessionIdRef.current === sessionId;
         Promise.all([loadMessages(sessionId), loadRuns(sessionId)])
-          .then(() => refreshUsageFirstPageIfApplicable(sessionId))
+          .then(() => {
+            if (isCurrentLoad()) refreshUsageFirstPageIfApplicable(sessionId);
+          })
           .catch(() => undefined)
           .finally(() => {
-            if (activeSessionIdRef.current === sessionId && !wsRef.current) connectWS(sessionId, true);
+            if (sessionLoadInFlightSeqRef.current === seq) sessionLoadInFlightSeqRef.current = 0;
+            if (isCurrentLoad() && !wsRef.current) connectWS(sessionId, true);
           });
       }, delay);
     };
     return ws;
-  }, [closeWS, handleEnvelope, loadMessages, loadRuns, refreshUsageFirstPageIfApplicable, startWSHeartbeat, t.connected, t.connecting, t.connectionError, t.disconnected]);
+  }, [closeWS, handleEnvelope, loadMessages, loadRuns, refreshUsageFirstPageIfApplicable, t.connected, t.connecting, t.connectionError, t.disconnected]);
 
-  const selectSession = useCallback(async (sessionId: string) => {
-    const session = sessions.find((item) => item.id === sessionId);
-    if (!session) {
-      clearActiveChat();
-      return;
-    }
-    if (session.agentId !== selectedAgentIdRef.current) {
-      selectedAgentIdRef.current = session.agentId;
-      setSelectedAgentId(session.agentId);
-      localStorage.setItem('codexBridge.selectedAgentId', session.agentId);
-    }
+  const selectLoadedSession = useCallback(async (session: Session) => {
+    const seq = ++sessionLoadSeqRef.current;
+    sessionLoadInFlightSeqRef.current = seq;
+    const isCurrentLoad = () => seq === sessionLoadSeqRef.current && activeSessionIdRef.current === session.id;
+    closeWS();
     rememberActiveSessionForAgent(session.agentId, session.id);
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
-    setActiveSessionId(sessionId);
-    activeSessionIdRef.current = sessionId;
+    activeSessionIdRef.current = session.id;
+    setActiveSessionId(session.id);
+    assistantItemIdRef.current = null;
+    assistantTextRef.current = '';
+    setItems([]);
     setRunner('-');
     setThread(session.remoteThreadId || '-');
     // Hydrate the takeover hint from the stored native id until the next
@@ -648,38 +712,38 @@ export function Workspace({
     setTakeoverCopied(false);
     setTakeoverExpanded(false);
     setActiveRun(null);
-    setWsRuntimeUnavailable((current) => (current?.sid === sessionId ? current : null));
-    setCreateRuntimeError('');
-    setMobileMenuOpen(false);
-    await loadMessages(sessionId);
-    await loadRuns(sessionId);
-    if (activeSessionIdRef.current !== sessionId) return;
-    connectWS(sessionId);
-  }, [clearActiveChat, connectWS, loadMessages, loadRuns, sessions]);
-
-  const selectLoadedSession = useCallback(async (session: Session) => {
-    rememberActiveSessionForAgent(session.agentId, session.id);
-    stickToBottomRef.current = true;
-    setShowScrollBottom(false);
-    setActiveSessionId(session.id);
-    activeSessionIdRef.current = session.id;
-    setRunner('-');
-    setThread(session.remoteThreadId || '-');
-    setNativeResumeId(session.nativeResumeId || '');
-    setNativeResumeCommand('');
-    setTakeoverCopied(false);
-    setTakeoverExpanded(false);
-    setActiveRun(null);
     setWsRuntimeUnavailable((current) => (current?.sid === session.id ? current : null));
     setCreateRuntimeError('');
     setMobileMenuOpen(false);
-    await loadMessages(session.id);
-    await loadRuns(session.id);
-    if (activeSessionIdRef.current !== session.id) return;
-    connectWS(session.id);
-  }, [connectWS, loadMessages, loadRuns]);
+    try {
+      await Promise.all([loadMessages(session.id, seq), loadRuns(session.id, seq)]);
+      if (!isCurrentLoad()) return;
+      connectWS(session.id, false, seq);
+    } catch (err) {
+      if (isCurrentLoad()) throw err;
+    } finally {
+      if (sessionLoadInFlightSeqRef.current === seq) {
+        sessionLoadInFlightSeqRef.current = 0;
+      }
+    }
+  }, [closeWS, connectWS, loadMessages, loadRuns]);
 
-  const switchAgentSession = useCallback(async (agentId: string, availableSessions: Session[] = sessions) => {
+  const selectSession = useCallback(async (sessionId: string) => {
+    const session = sessionsRef.current.find((item) => item.id === sessionId);
+    if (!session) {
+      clearActiveChat();
+      return;
+    }
+    if (session.agentId !== selectedAgentIdRef.current) {
+      agentSelectionEpochRef.current += 1;
+      selectedAgentIdRef.current = session.agentId;
+      setSelectedAgentId(session.agentId);
+      localStorage.setItem('codexBridge.selectedAgentId', session.agentId);
+    }
+    await selectLoadedSession(session);
+  }, [clearActiveChat, selectLoadedSession]);
+
+  const switchAgentSession = useCallback(async (agentId: string, availableSessions?: Session[]) => {
     const selectionEpoch = agentSelectionEpochRef.current;
     const isCurrentSelection = () => selectionEpoch === agentSelectionEpochRef.current && selectedAgentIdRef.current === agentId;
     if (!isCurrentSelection()) return;
@@ -687,7 +751,11 @@ export function Workspace({
       clearActiveChat();
       return;
     }
-    const scoped = availableSessions.filter((session) => session.agentId === agentId);
+    if (!availableSessions && !sessionsLoadedRef.current) {
+      return;
+    }
+    const list = availableSessions ?? sessionsRef.current;
+    const scoped = list.filter((session) => session.agentId === agentId);
     const remembered = readActiveSessionByAgent()[agentId];
     const next = scoped.find((session) => session.id === remembered) || scoped[0];
     if (!isCurrentSelection()) return;
@@ -695,37 +763,62 @@ export function Workspace({
       await selectLoadedSession(next);
     } else {
       if (!isCurrentSelection()) return;
-      clearActiveChat();
+      if (activeSessionIdRef.current || wsRef.current) {
+        clearActiveChat();
+      }
       if (sessionsLoadedRef.current) forgetActiveSessionForAgent(agentId);
     }
-  }, [clearActiveChat, selectLoadedSession, sessions]);
+  }, [clearActiveChat, selectLoadedSession]);
 
   const refreshAll = useCallback(async () => {
     if (refreshAllInFlightRef.current) return refreshAllInFlightRef.current;
+    let switchTask: Promise<void> | null = null;
     const task = (async () => {
       setRefreshingAll(true);
+      const startAgentEpoch = agentSelectionEpochRef.current;
+      const startSessionSeq = sessionLoadSeqRef.current;
       try {
         const [loadedAgents, loadedSessions] = await Promise.all([loadAgents(), loadSessions()]);
-        const savedAgentId = localStorage.getItem('codexBridge.selectedAgentId') || selectedAgentIdRef.current;
+        const userChangedAgent = agentSelectionEpochRef.current !== startAgentEpoch;
+        const userChangedSession = sessionLoadSeqRef.current !== startSessionSeq;
+        const savedAgentId = userChangedAgent
+          ? selectedAgentIdRef.current
+          : (localStorage.getItem('codexBridge.selectedAgentId') || selectedAgentIdRef.current);
         const agentId = preferredAgentID(loadedAgents, savedAgentId);
-        selectedAgentIdRef.current = agentId;
+        if (!userChangedAgent || agentId !== selectedAgentIdRef.current) {
+          selectedAgentIdRef.current = agentId;
+        }
+        if (userChangedSession && activeSessionIdRef.current) {
+          const chosen = sessionsRef.current.find((session) => session.id === activeSessionIdRef.current);
+          if (chosen && (!agentId || chosen.agentId === agentId)) {
+            return;
+          }
+        }
         const activeSession = loadedSessions.find((session) => session.id === activeSessionIdRef.current);
         if (activeSession && (!agentId || activeSession.agentId === agentId)) {
           return;
         }
-        await switchAgentSession(agentId, loadedSessions);
+        // Start session activation synchronously before clearing refreshAllInFlightRef so
+        // activeSessionIdRef.current is already set before the sync effect can run,
+        // without locking the Refresh button behind a slow or superseded /messages fetch.
+        switchTask = switchAgentSession(agentId, loadedSessions);
       } finally {
         refreshAllInFlightRef.current = null;
         setRefreshingAll(false);
       }
     })();
     refreshAllInFlightRef.current = task;
-    return task;
+    await task;
+    if (switchTask) await switchTask;
   }, [loadAgents, loadSessions, switchAgentSession]);
 
   useEffect(() => {
     refreshAll().catch((err) => appendSystem(err.message));
     return () => {
+      sessionLoadSeqRef.current += 1;
+      sessionLoadInFlightSeqRef.current = 0;
+      agentsRequestSeqRef.current += 1;
+      sessionsRequestSeqRef.current += 1;
       closeWS();
       cancelUsageRequest();
     };
@@ -745,10 +838,6 @@ export function Workspace({
       document.removeEventListener('visibilitychange', syncAgents);
     };
   }, [refreshAgentsQuietly]);
-
-  useEffect(() => {
-    activeSessionIdRef.current = activeSessionId;
-  }, [activeSessionId]);
 
   useEffect(() => {
     usageCursorsRef.current = usageCursors;
@@ -785,10 +874,10 @@ export function Workspace({
   }, [activeSessionId, isGenerating, refreshUsageFirstPageIfApplicable]);
 
   useEffect(() => {
-    if (!antigravityAvailable && pendingRuntime !== '') {
+    if (pendingRuntime !== '' && !explicitChatRuntimes.includes(pendingRuntime)) {
       setPendingRuntime('');
     }
-  }, [antigravityAvailable, pendingRuntime]);
+  }, [explicitChatRuntimes, pendingRuntime]);
 
   useEffect(() => {
     setPendingRuntime('');
@@ -799,14 +888,29 @@ export function Workspace({
     const recover = () => {
       const sessionId = activeSessionIdRef.current;
       if (!sessionId || !navigator.onLine || document.visibilityState !== 'visible') return;
+      if (sessionLoadInFlightSeqRef.current !== 0) return;
       const ws = wsRef.current;
       if (!ws || ws.readyState === WebSocket.CLOSED) {
+        if (reconnectTimerRef.current !== null) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        if (ws && ws.readyState === WebSocket.CLOSED) {
+          ws.onclose = null;
+          wsRef.current = null;
+        }
         reconnectAttemptRef.current = Math.max(1, reconnectAttemptRef.current);
+        const seq = ++sessionLoadSeqRef.current;
+        sessionLoadInFlightSeqRef.current = seq;
+        const isCurrentLoad = () => seq === sessionLoadSeqRef.current && activeSessionIdRef.current === sessionId;
         Promise.all([loadMessages(sessionId), loadRuns(sessionId)])
-          .then(() => refreshUsageFirstPageIfApplicable(sessionId))
+          .then(() => {
+            if (isCurrentLoad()) refreshUsageFirstPageIfApplicable(sessionId);
+          })
           .catch(() => undefined)
           .finally(() => {
-            if (activeSessionIdRef.current === sessionId && !wsRef.current) connectWS(sessionId, true);
+            if (sessionLoadInFlightSeqRef.current === seq) sessionLoadInFlightSeqRef.current = 0;
+            if (isCurrentLoad() && !wsRef.current) connectWS(sessionId, true);
           });
       }
     };
@@ -848,13 +952,23 @@ export function Workspace({
         method: 'POST',
         body: JSON.stringify(body),
       });
-      setSessions((current) => [data.session, ...current.filter((session) => session.id !== data.session.id)]);
+      sessionsRequestSeqRef.current += 1;
+      const nextSessions = [data.session, ...sessionsRef.current.filter((session) => session.id !== data.session.id)];
+      sessionsRef.current = nextSessions;
+      setSessions(nextSessions);
       setPendingRuntime('');
       await selectLoadedSession(data.session);
       return data.session;
     } catch (err) {
       if (isChatRuntimeUnavailableError(err)) {
-        setCreateRuntimeError(t.chatRuntimeCreateUnavailable);
+        const requestedRuntime = normalizeSessionRuntime(runtime);
+        setCreateRuntimeError(
+          requestedRuntime === CHAT_RUNTIME_OPENCODE
+            ? t.chatRuntimeOpenCodeCreateUnavailable
+            : requestedRuntime === CHAT_RUNTIME_ANTIGRAVITY
+              ? t.chatRuntimeCreateUnavailable
+              : t.chatRuntimeGenericCreateUnavailable,
+        );
         refreshAgentsQuietly().catch(() => undefined);
         return null;
       }
@@ -864,19 +978,29 @@ export function Workspace({
 
   const reconnectActiveSession = useCallback(async () => {
     const sessionId = activeSessionIdRef.current;
-    if (!sessionId || reconnectingSession) return;
+    if (!sessionId || reconnectingSessionRef.current) return;
+    reconnectingSessionRef.current = true;
     setReconnectingSession(true);
+    const seq = ++sessionLoadSeqRef.current;
+    sessionLoadInFlightSeqRef.current = seq;
+    const isCurrentLoad = () => seq === sessionLoadSeqRef.current && activeSessionIdRef.current === sessionId;
     try {
       await loadAgents();
-      if (activeSessionIdRef.current !== sessionId) return;
+      if (!isCurrentLoad()) return;
       setWsRuntimeUnavailable((current) => (current?.sid === sessionId ? null : current));
-      await Promise.all([loadMessages(sessionId), loadRuns(sessionId)]);
-      if (activeSessionIdRef.current !== sessionId) return;
+      await Promise.all([loadMessages(sessionId, seq), loadRuns(sessionId, seq)]);
+      if (!isCurrentLoad()) return;
       refreshUsageFirstPageIfApplicable(sessionId);
-      connectWS(sessionId);
+      connectWS(sessionId, false, seq);
     } catch (err) {
-      appendSystem(err instanceof Error ? err.message : t.connectionError);
+      if (isCurrentLoad()) {
+        appendSystem(err instanceof Error ? err.message : t.connectionError);
+      }
     } finally {
+      if (sessionLoadInFlightSeqRef.current === seq) {
+        sessionLoadInFlightSeqRef.current = 0;
+      }
+      reconnectingSessionRef.current = false;
       setReconnectingSession(false);
     }
   }, [
@@ -885,7 +1009,6 @@ export function Workspace({
     loadAgents,
     loadMessages,
     loadRuns,
-    reconnectingSession,
     refreshUsageFirstPageIfApplicable,
     t.connectionError,
   ]);
@@ -938,13 +1061,15 @@ export function Workspace({
   }, []);
 
   useEffect(() => {
-    if (!sessionsLoadedRef.current) return;
+    if (!agentsLoadedRef.current || !sessionsLoadedRef.current || refreshAllInFlightRef.current) return;
     if (!selectedAgent?.id) {
-      clearActiveChat();
+      if (activeSessionIdRef.current || wsRef.current) clearActiveChat();
       return;
     }
     const activeSession = sessions.find((session) => session.id === activeSessionIdRef.current);
     if (activeSession?.agentId === selectedAgent.id) return;
+    const hasScopedSession = sessions.some((session) => session.agentId === selectedAgent.id);
+    if (!activeSessionIdRef.current && !hasScopedSession) return;
     switchAgentSession(selectedAgent.id).catch((err) => appendSystem(err.message));
   }, [appendSystem, clearActiveChat, selectedAgent?.id, sessions, switchAgentSession]);
 
@@ -979,6 +1104,7 @@ export function Workspace({
         method: 'PATCH',
         body: JSON.stringify({ title }),
       });
+      sessionsRequestSeqRef.current += 1;
       setSessions((current) => current.map((item) => item.id === data.session.id ? data.session : item));
       setRenameTarget(null);
       setRenameDraft('');
@@ -995,7 +1121,9 @@ export function Workspace({
     setDeletingSessionId(session.id);
     try {
       await api(`/api/sessions/${encodeURIComponent(session.id)}`, { method: 'DELETE' });
-      const remaining = sessions.filter((item) => item.id !== session.id);
+      sessionsRequestSeqRef.current += 1;
+      const remaining = sessionsRef.current.filter((item) => item.id !== session.id);
+      sessionsRef.current = remaining;
       setSessions(remaining);
       forgetActiveSessionForAgent(session.agentId, session.id);
       if (wasActive) {
@@ -1049,17 +1177,28 @@ export function Workspace({
     const text = inputVal.trim();
     if ((!text && !attachments.length) || isGenerating) return;
     if (activeSessionId && showRuntimeUnavailableBanner) return;
-    let sessionId = activeSessionId;
+    let sessionId = activeSessionIdRef.current || activeSessionId;
+    const currentSession = sessionsRef.current.find((item) => item.id === sessionId) || activeSession;
     const promptText = text || t.analyzeUploadedImage;
-    const wasUntitled = !activeSession || activeSession.title === 'New chat' || activeSession.title === 'New Session' || activeSession.title === t.newSession;
+    const wasUntitled = !currentSession || currentSession.title === 'New chat' || currentSession.title === 'New Session' || currentSession.title === t.newSession;
     if (!sessionId) {
       const created = await createSession(titleFromPrompt(promptText, t), pendingRuntime);
       if (!created) return;
       sessionId = created.id;
     }
-    if (!sessionId) return;
-    const ws = wsRef.current?.readyState === WebSocket.OPEN ? wsRef.current : connectWS(sessionId);
+    if (!sessionId || activeSessionIdRef.current !== sessionId) return;
+    const promptSeq = ++sessionLoadSeqRef.current;
+    sessionLoadInFlightSeqRef.current = 0;
+    const existingWs = wsRef.current;
+    const ws =
+      existingWs &&
+      activeSessionIdRef.current === sessionId &&
+      (existingWs.readyState === WebSocket.OPEN || existingWs.readyState === WebSocket.CONNECTING)
+        ? existingWs
+        : connectWS(sessionId, false, promptSeq);
+    if (!ws) return;
     await waitForOpen(ws);
+    if (activeSessionIdRef.current !== sessionId || wsRef.current !== ws) return;
     clearSubmittedDraft();
     setAttachments([]);
     const promptId = newID('prm');
@@ -1136,7 +1275,7 @@ export function Workspace({
     if (!usagePage || usagePage.turns.length === 0) return '—';
     const status = describeChatUsageSummary(usagePage, usagePageIndex);
     if (status.allUnknown) return '—';
-    return formatCompactTokenCount(usagePage.summary.knownTokens.totalTokens, status.isLowerBound);
+    return formatCompactTokenCount(usagePage.summary.knownTokens.totalTokens, status.totalIsLowerBound);
   }, [activeSessionId, usageLoading, usagePage, usagePageIndex, usageUnsupported]);
 
   const groupedSessions = useMemo(() => {
@@ -1167,6 +1306,8 @@ export function Workspace({
           createSession={() => { setMobileMenuOpen(false); createSession().catch((err) => appendSystem(err.message)); }}
           antigravityAvailable={antigravityAvailable}
           createAntigravitySession={() => { setMobileMenuOpen(false); createSession(t.newSession, CHAT_RUNTIME_ANTIGRAVITY).catch((err) => appendSystem(err.message)); }}
+          opencodeAvailable={opencodeAvailable}
+          createOpenCodeSession={() => { setMobileMenuOpen(false); createSession(t.newSession, CHAT_RUNTIME_OPENCODE).catch((err) => appendSystem(err.message)); }}
           shareSession={(session) => shareSession(session).catch((err) => appendSystem(err.message))}
           renameSession={renameSession}
           deleteSession={(session) => deleteSession(session).catch((err) => appendSystem(err.message))}
@@ -1175,6 +1316,9 @@ export function Workspace({
           openSettings={() => { setMobileMenuOpen(false); openSettings(); }}
           agentOnline={Boolean(onlineAgent)}
           openOrchestration={() => navigate('/orchestrate')}
+          openWork={() => { setMobileMenuOpen(false); navigate('/work'); }}
+          openInbox={() => { setMobileMenuOpen(false); navigate('/inbox'); }}
+          inboxLabel={actionInboxNavLabel(language)}
           shareCopiedSessionId={shareCopiedSessionId}
           sharingSessionId={sharingSessionId}
           deletingSessionId={deletingSessionId}
@@ -1256,7 +1400,7 @@ export function Workspace({
               closeLabel={t.cancel}
               className={cn(
                 'flex items-center shrink-0 phone-action-surface',
-                usageOpen ? 'gap-1.5 2xl:gap-3' : 'gap-3',
+                usageOpen ? 'gap-1.5 2xl:gap-2' : 'gap-1.5 xl:gap-2',
               )}
               bodyClassName="flex flex-col gap-3 p-4"
             >
@@ -1267,7 +1411,9 @@ export function Workspace({
                 t={t}
                 className={cn(
                   'hidden sm:inline-flex phone-short-show',
-                  usageOpen && 'md:min-w-[128px] md:max-w-[152px] 2xl:min-w-[180px] 2xl:max-w-none',
+                  usageOpen
+                    ? 'md:min-w-[120px] md:max-w-[144px] 2xl:min-w-[172px] 2xl:max-w-[210px]'
+                    : 'md:min-w-[136px] md:max-w-[164px] xl:min-w-[168px] xl:max-w-[196px]',
                 )}
               />
 
@@ -1287,7 +1433,9 @@ export function Workspace({
                 size="sm"
                 className={cn(
                   "h-8 gap-1.5 rounded-lg",
-                  usageOpen && "md:w-8 md:px-0 2xl:w-auto 2xl:px-3",
+                  usageOpen
+                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
+                    : "md:w-8 md:px-0 min-[1400px]:w-auto min-[1400px]:px-2.5",
                   shareCopiedSessionId === activeSession?.id && "text-emerald-600 dark:text-emerald-400"
                 )}
                 onClick={() => shareSession(activeSession).catch((err) => appendSystem(err.message))}
@@ -1296,35 +1444,73 @@ export function Workspace({
                 title={shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}
               >
                 {sharingSessionId === activeSession?.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : shareCopiedSessionId === activeSession?.id ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
-                <span className={cn(usageOpen && "md:hidden 2xl:inline")}>{shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}</span>
+                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden min-[1400px]:inline")}>{shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}</span>
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
                 className={cn(
                   "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
-                  usageOpen && "md:w-8 md:px-0 2xl:w-auto 2xl:px-3",
+                  usageOpen
+                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
+                    : "md:w-8 md:px-0 min-[1400px]:w-auto min-[1400px]:px-2.5",
                 )}
                 onClick={() => openSettings('cli')}
                 aria-label={t.addCliEndpoint}
                 title={t.addCliEndpoint}
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span className={cn(usageOpen && "md:hidden 2xl:inline")}>{t.addCliEndpoint}</span>
+                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden min-[1400px]:inline")}>{t.addCliEndpoint}</span>
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
                 className={cn(
                   "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
-                  usageOpen && "md:w-8 md:px-0 2xl:w-auto 2xl:px-3",
+                  usageOpen
+                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
+                    : "md:w-8 md:px-0 xl:w-auto xl:px-2.5",
                 )}
                 onClick={() => navigate('/orchestrate')}
                 aria-label={t.orchestrate}
                 title={t.orchestrate}
               >
                 <GitBranch className="h-3.5 w-3.5" />
-                <span className={cn(usageOpen && "md:hidden 2xl:inline")}>{t.orchestrate}</span>
+                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden xl:inline")}>{t.orchestrate}</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={cn(
+                  "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
+                  usageOpen
+                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
+                    : "md:w-8 md:px-0 xl:w-auto xl:px-2.5",
+                )}
+                onClick={() => { setMobileActionsOpen(false); navigate('/work'); }}
+                aria-label={t.work}
+                title={t.work}
+                data-testid="workspace-work-btn"
+              >
+                <FolderKanban className="h-3.5 w-3.5" />
+                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden xl:inline")}>{t.work}</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={cn(
+                  "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
+                  usageOpen
+                    ? "md:w-8 md:px-0 2xl:w-auto 2xl:px-2.5"
+                    : "md:w-8 md:px-0 xl:w-auto xl:px-2.5",
+                )}
+                onClick={() => { setMobileActionsOpen(false); navigate('/inbox'); }}
+                aria-label={actionInboxNavLabel(language)}
+                title={actionInboxNavLabel(language)}
+                data-testid="workspace-inbox-btn"
+              >
+                <Inbox className="h-3.5 w-3.5" />
+                <span className={cn(usageOpen ? "md:hidden 2xl:inline" : "md:hidden xl:inline")}>{actionInboxNavLabel(language)}</span>
               </Button>
               {user.isAdmin && <Button variant="secondary" size="icon" className="h-8 w-8 rounded-lg" onClick={() => navigate('/admin/usage')} aria-label={t.adminDashboard} title={t.adminDashboard}><ShieldCheck className="h-3.5 w-3.5" /></Button>}
             </MobileSurface>
@@ -1434,7 +1620,7 @@ export function Workspace({
               <div className="min-w-0 flex-1 flex items-start gap-2 text-xs text-amber-900 dark:text-amber-100">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                 <div className="min-w-0 space-y-0.5">
-                  <div className="font-medium leading-snug">{t.chatRuntimeUnavailableTitle}</div>
+                  <div className="font-medium leading-snug">{runtimeUnavailableTitle}</div>
                   <p className="phone-short-hide text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-200/90">
                     {runtimeUnavailableBody}
                   </p>
@@ -1498,9 +1684,10 @@ export function Workspace({
                   <span className="truncate">{selectedAgent?.name || t.noBridgeConnected}</span>
                   {!agentSessions.length && <span className="shrink-0">· {t.noSessions}</span>}
                 </div>
-                {!activeSessionId && antigravityAvailable && (
+                {!activeSessionId && explicitChatRuntimes.length > 0 && (
                   <ChatRuntimePicker
                     value={pendingRuntime}
+                    availableRuntimes={explicitChatRuntimes}
                     onChange={setPendingRuntime}
                     disabled={isGenerating}
                     t={t}
@@ -1662,7 +1849,7 @@ export function Workspace({
           agents={agents}
           selectedAgentId={selectedAgentId}
           onSelectAgent={selectAgent}
-          onAgentsChanged={loadAgents}
+          onAgentsChanged={async () => { await loadAgents(); }}
           onPresetsChanged={() => undefined}
           onLogout={logout}
           isDarkMode={isDarkMode}

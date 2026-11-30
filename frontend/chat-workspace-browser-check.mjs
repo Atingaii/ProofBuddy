@@ -17,6 +17,14 @@ const waitUntil = async (predicate, message = 'fixture did not converge', timeou
   }
 };
 
+const createGate = () => {
+  let release;
+  const promise = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+};
+
 const browser = await chromium.launch({
   headless: true,
   ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}),
@@ -357,6 +365,15 @@ try {
   let activeRunsBySession = {};
   let failCreateAntigravity409 = false;
   let delaySessionsListMs = 0;
+  let agentsGate = null;
+  let agentsGateHits = 0;
+  let sessionsGate = null;
+  let sessionsGateHits = 0;
+  const messagesGateQueueBySid = new Map();
+  const runsGateQueueBySid = new Map();
+  const messagesRequests = [];
+  const runsRequests = [];
+  const sentPrompts = [];
   let wsEmitRuntimeUnavailableFor = new Set();
   const createdSessionBodies = [];
   const statsRequests = [];
@@ -384,9 +401,21 @@ try {
       return route.fulfill({ json: { ok: true } });
     }
     if (path === '/api/agents') {
+      if (agentsGate) {
+        const held = agentsGate;
+        agentsGate = null;
+        agentsGateHits += 1;
+        await held.promise;
+      }
       return route.fulfill({ json: { agents } });
     }
     if (path === '/api/sessions' && method === 'GET') {
+      if (sessionsGate) {
+        const held = sessionsGate;
+        sessionsGate = null;
+        sessionsGateHits += 1;
+        await held.promise;
+      }
       if (delaySessionsListMs > 0) {
         await new Promise((r) => setTimeout(r, delaySessionsListMs));
       }
@@ -419,10 +448,26 @@ try {
     }
     if (path.endsWith('/messages')) {
       const sid = path.split('/')[3];
+      messagesRequests.push({ sid, ts: Date.now() });
+      const queue = messagesGateQueueBySid.get(sid);
+      const entry = queue?.length ? queue.shift() : null;
+      if (entry) {
+        entry.onHit?.();
+        if (entry.gate) await entry.gate.promise;
+        return route.fulfill({ json: { messages: entry.messages ?? (messagesBySession[sid] || []) } });
+      }
       return route.fulfill({ json: { messages: messagesBySession[sid] || [] } });
     }
     if (path.endsWith('/runs')) {
       const sid = path.split('/')[3];
+      runsRequests.push({ sid, ts: Date.now() });
+      const queue = runsGateQueueBySid.get(sid);
+      const entry = queue?.length ? queue.shift() : null;
+      if (entry) {
+        entry.onHit?.();
+        if (entry.gate) await entry.gate.promise;
+        return route.fulfill({ json: { runs: entry.runs ?? (activeRunsBySession[sid] || []) } });
+      }
       return route.fulfill({ json: { runs: activeRunsBySession[sid] || [] } });
     }
     if (path.endsWith('/stats') && path.startsWith('/api/sessions/')) {
@@ -547,11 +592,16 @@ try {
   await page.routeWebSocket('**/ws/**', (ws) => {
     const url = new URL(ws.url());
     const sid = url.searchParams.get('sid') || '';
-    wsConnections.push({ path: url.pathname, sid });
+    const conn = { path: url.pathname, sid, closed: false };
+    wsConnections.push(conn);
+    ws.onClose(() => {
+      conn.closed = true;
+    });
     if (sid) socketsBySid.set(sid, ws);
 
     if (url.pathname === '/ws/chat' && sid) {
       setTimeout(() => {
+        if (conn.closed) return;
         if (wsEmitRuntimeUnavailableFor.has(sid)) {
           ws.send(
             JSON.stringify({
@@ -586,6 +636,11 @@ try {
         if (frame.type === 'heartbeat') {
           ws.send(JSON.stringify({ type: 'heartbeat', sid, payload: { ts: Date.now() } }));
         } else if (frame.type === 'prompt') {
+          sentPrompts.push({
+            sid,
+            promptId: frame.payload?.promptId || 'p-live',
+            content: frame.payload?.content || '',
+          });
           ws.send(
             JSON.stringify({
               type: 'status',
@@ -624,7 +679,23 @@ try {
   await page.getByTestId('chat-usage-toggle').waitFor({ state: 'visible' });
   await waitUntil(async () => (await page.getByTestId('chat-usage-toggle').innerText()).includes('≥ 11.5K'), 'header capsule should display ≥ 11.5K');
   assert.equal(await page.getByTestId('chat-usage-toggle').getAttribute('aria-expanded'), 'false');
+  await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('sidebar-inbox-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('workspace-work-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('workspace-inbox-btn').waitFor({ state: 'visible' });
   await fitsViewport('desktop-1440-closed');
+  const headerClosed1440 = await page.locator('main > header').evaluate((hdr) => {
+    const r = hdr.getBoundingClientRect();
+    const leftW = hdr.children[0]?.getBoundingClientRect().width || 0;
+    const rightRight = hdr.children[1]?.getBoundingClientRect().right || 0;
+    return { hdrWidth: r.width, hdrRight: r.right, hdrScrollWidth: hdr.scrollWidth, leftW, rightRight };
+  });
+  assert.ok(
+    headerClosed1440.leftW >= 80 &&
+      headerClosed1440.rightRight <= headerClosed1440.hdrRight + 1 &&
+      headerClosed1440.hdrScrollWidth <= headerClosed1440.hdrWidth + 1,
+    `desktop 1440px closed header clipped with Work+Inbox buttons: ${JSON.stringify(headerClosed1440)}`,
+  );
 
   // Open docked Turn Usage Inspector
   await page.getByTestId('chat-usage-toggle').click();
@@ -795,10 +866,24 @@ try {
   );
   await waitUntil(async () => (await page.getByTestId('chat-usage-kpi-total').innerText()).includes('12,000'), 'KPI did not refresh to 12,000');
 
-  // Compact Desktop (1024x768): opening usage inspector auto-collapses sidebar so reading area stays wide
+  // Compact Desktop (1024x768): zero header overflow with Work + Inbox buttons, and opening usage inspector auto-collapses sidebar
   await page.getByTestId('chat-usage-close').click();
   await page.setViewportSize({ width: 1024, height: 768 });
   await fitsViewport('desktop-1024-closed');
+  await page.getByTestId('workspace-work-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('workspace-inbox-btn').waitFor({ state: 'visible' });
+  const headerClosed1024 = await page.locator('main > header').evaluate((hdr) => {
+    const r = hdr.getBoundingClientRect();
+    const leftW = hdr.children[0]?.getBoundingClientRect().width || 0;
+    const rightRight = hdr.children[1]?.getBoundingClientRect().right || 0;
+    return { hdrWidth: r.width, hdrRight: r.right, hdrScrollWidth: hdr.scrollWidth, leftW, rightRight };
+  });
+  assert.ok(
+    headerClosed1024.leftW >= 80 &&
+      headerClosed1024.rightRight <= headerClosed1024.hdrRight + 1 &&
+      headerClosed1024.hdrScrollWidth <= headerClosed1024.hdrWidth + 1,
+    `compact desktop 1024px closed header overflow/clipping: ${JSON.stringify(headerClosed1024)}`,
+  );
   assert.ok(await page.getByTestId('new-default-session-btn').isVisible(), 'sidebar should be visible before opening usage at 1024');
   await page.getByTestId('chat-usage-toggle').click();
   await page.getByTestId('chat-usage-panel').waitFor({ state: 'visible' });
@@ -809,6 +894,18 @@ try {
   const mainWidth1024 = await page.locator('main').evaluate((el) => el.getBoundingClientRect().width);
   assert.ok(mainWidth1024 >= 550, `compact desktop reading area too narrow: ${mainWidth1024}`);
   await fitsViewport('desktop-1024-open');
+  const headerOpen1024 = await page.locator('main > header').evaluate((hdr) => {
+    const r = hdr.getBoundingClientRect();
+    const leftW = hdr.children[0]?.getBoundingClientRect().width || 0;
+    const rightRight = hdr.children[1]?.getBoundingClientRect().right || 0;
+    return { hdrWidth: r.width, hdrRight: r.right, hdrScrollWidth: hdr.scrollWidth, leftW, rightRight };
+  });
+  assert.ok(
+    headerOpen1024.leftW >= 60 &&
+      headerOpen1024.rightRight <= headerOpen1024.hdrRight + 1 &&
+      headerOpen1024.hdrScrollWidth <= headerOpen1024.hdrWidth + 1,
+    `compact desktop 1024px open header overflow/clipping: ${JSON.stringify(headerOpen1024)}`,
+  );
   await page.getByTestId('chat-usage-close').click();
   await page.setViewportSize({ width: 1440, height: 900 });
   // Re-open left sidebar for desktop session checks
@@ -946,6 +1043,218 @@ try {
   await page.getByText('agy-thread-777').waitFor({ state: 'visible' });
 
   // =========================================================================
+  // 3B. Deterministic Delayed-Response Regression for Workspace Resume / Reload Timing Flake
+  // =========================================================================
+  const enqueueMessageGate = (sid, entry) => {
+    const queue = messagesGateQueueBySid.get(sid) || [];
+    queue.push(entry);
+    messagesGateQueueBySid.set(sid, queue);
+  };
+  const enqueueRunsGate = (sid, entry) => {
+    const queue = runsGateQueueBySid.get(sid) || [];
+    queue.push(entry);
+    runsGateQueueBySid.set(sid, queue);
+  };
+
+  // (a) Reload with /api/sessions gated behind /api/agents:
+  //     must preserve remembered sess-agy & agy-thread-777 with exactly 1 WS and 1 messages/runs fetch.
+  {
+    const wsStart = wsConnections.length;
+    const msgStart = messagesRequests.length;
+    const runStart = runsRequests.length;
+    const hitsBefore = sessionsGateHits;
+    const gate = createGate();
+    sessionsGate = gate;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitUntil(() => sessionsGateHits === hitsBefore + 1, '(a) /api/sessions gate was not hit');
+    await page.waitForTimeout(80);
+    assert.equal(wsConnections.length, wsStart, '(a) WS must not open before /api/sessions resolves');
+    const rememberedDuringDelay = await page.evaluate(() => JSON.parse(localStorage.getItem('codexBridge.activeSessionByAgent') || '{}')['agent-capable']);
+    assert.equal(rememberedDuringDelay, 'sess-agy', '(a) delayed /api/sessions must never forget remembered sid');
+    gate.release();
+    await page.getByText('Antigravity history remains readable even when downgraded.', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('agy-thread-777').waitFor({ state: 'visible' });
+    await waitUntil(() => wsConnections.slice(wsStart).some((c) => c.sid === 'sess-agy'), '(a) WS did not open for sess-agy');
+    await page.waitForTimeout(150);
+    const opened = wsConnections.slice(wsStart);
+    assert.equal(opened.length, 1, `(a) expected single clean WS on reload, got ${JSON.stringify(opened)}`);
+    assert.equal(opened[0].sid, 'sess-agy');
+    assert.equal(opened[0].closed, false, '(a) single WS must remain open without teardown churn');
+    assert.equal(messagesRequests.slice(msgStart).filter((r) => r.sid === 'sess-agy').length, 1, '(a) expected exactly 1 /messages fetch');
+    assert.equal(runsRequests.slice(runStart).filter((r) => r.sid === 'sess-agy').length, 1, '(a) expected exactly 1 /runs fetch');
+  }
+
+  // (b) Reload with /api/agents gated behind /api/sessions:
+  //     sync useEffect must NOT call clearActiveChat() or spawn duplicate switchAgentSession().
+  {
+    const wsStart = wsConnections.length;
+    const msgStart = messagesRequests.length;
+    const runStart = runsRequests.length;
+    const hitsBefore = agentsGateHits;
+    const gate = createGate();
+    agentsGate = gate;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitUntil(() => agentsGateHits === hitsBefore + 1, '(b) /api/agents gate was not hit');
+    await page.waitForTimeout(80);
+    assert.equal(wsConnections.length, wsStart, '(b) WS must not open before /api/agents resolves');
+    const rememberedDuringDelay = await page.evaluate(() => JSON.parse(localStorage.getItem('codexBridge.activeSessionByAgent') || '{}')['agent-capable']);
+    assert.equal(rememberedDuringDelay, 'sess-agy', '(b) delayed /api/agents must preserve remembered sid');
+    gate.release();
+    await page.getByText('Antigravity history remains readable even when downgraded.', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('agy-thread-777').waitFor({ state: 'visible' });
+    await waitUntil(() => wsConnections.slice(wsStart).some((c) => c.sid === 'sess-agy'), '(b) WS did not open for sess-agy');
+    await page.waitForTimeout(150);
+    const opened = wsConnections.slice(wsStart);
+    assert.equal(opened.length, 1, `(b) expected single clean WS on reload, got ${JSON.stringify(opened)}`);
+    assert.equal(opened[0].sid, 'sess-agy');
+    assert.equal(opened[0].closed, false, '(b) single WS must remain open without teardown churn');
+    assert.equal(messagesRequests.slice(msgStart).filter((r) => r.sid === 'sess-agy').length, 1, '(b) expected exactly 1 /messages fetch');
+    assert.equal(runsRequests.slice(runStart).filter((r) => r.sid === 'sess-agy').length, 1, '(b) expected exactly 1 /runs fetch');
+  }
+
+  // (c) Delayed /messages & /runs during reload + rapid sess-A -> sess-B -> sess-A switch + concurrent Refresh:
+  //     stale seq-1 A and seq-2 B responses resolving AFTER fresh seq-3 A must NEVER overwrite items/runs or open/tear down WS!
+  {
+    const wsStart = wsConnections.length;
+    let msgA1Hit = false;
+    let runA1Hit = false;
+    let msgB1Hit = false;
+    let runB1Hit = false;
+    const msgA1Gate = createGate();
+    const runA1Gate = createGate();
+    const msgB1Gate = createGate();
+    const runB1Gate = createGate();
+
+    enqueueMessageGate('sess-agy', {
+      gate: msgA1Gate,
+      onHit: () => { msgA1Hit = true; },
+      messages: [
+        { id: 'stale-a1', sessionId: 'sess-agy', role: 'assistant', content: 'STALE_RELOAD_A1_MUST_NOT_OVERWRITE', createdAt: 1700000001 },
+      ],
+    });
+    enqueueRunsGate('sess-agy', {
+      gate: runA1Gate,
+      onHit: () => { runA1Hit = true; },
+      runs: [{ id: 'stale-run-a1', promptId: 'p-stale', status: 'running' }],
+    });
+    enqueueMessageGate('sess-usage', {
+      gate: msgB1Gate,
+      onHit: () => { msgB1Hit = true; },
+      messages: [
+        { id: 'stale-b1', sessionId: 'sess-usage', role: 'assistant', content: 'STALE_SWITCH_B1_MUST_NOT_APPEAR', createdAt: 1700000002 },
+      ],
+    });
+    enqueueRunsGate('sess-usage', {
+      gate: runB1Gate,
+      onHit: () => { runB1Hit = true; },
+      runs: [{ id: 'stale-run-b1', promptId: 'p-stale-b', status: 'running' }],
+    });
+    enqueueMessageGate('sess-agy', {
+      messages: [
+        { id: 'fresh-a2', sessionId: 'sess-agy', role: 'assistant', content: 'FRESH_A2_AFTER_RAPID_SWITCH', createdAt: 1700000660 },
+      ],
+    });
+    enqueueRunsGate('sess-agy', { runs: [] });
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitUntil(() => msgA1Hit && runA1Hit, '(c) initial delayed A1 reload requests not hit');
+    assert.equal(wsConnections.length, wsStart, '(c) A1 must not open WS while /messages & /runs are pending');
+
+    // Rapid switch A -> B while A1 is still pending
+    await page.locator('[data-session-id="sess-usage"] button').first().click();
+    await waitUntil(() => msgB1Hit && runB1Hit, '(c) delayed B1 switch requests not hit');
+    assert.equal(wsConnections.length, wsStart, '(c) B1 must not open WS while /messages & /runs are pending');
+
+    // Rapid switch B -> A (seq 3, resolves immediately with FRESH_A2_AFTER_RAPID_SWITCH)
+    await page.locator('[data-session-id="sess-agy"] button').first().click();
+    await page.getByText('FRESH_A2_AFTER_RAPID_SWITCH', { exact: true }).waitFor({ state: 'visible' });
+    await waitUntil(() => wsConnections.slice(wsStart).length === 1, '(c) fresh A2 did not open WS');
+
+    // Start a concurrent manual Refresh while releasing all stale delayed A1 & B1 responses out of order
+    const refreshHitsBefore = sessionsGateHits;
+    const refreshGate = createGate();
+    sessionsGate = refreshGate;
+    await page.locator('header button[aria-label="Refresh"]').first().click();
+    await waitUntil(() => sessionsGateHits === refreshHitsBefore + 1, '(c) concurrent refresh /api/sessions gate not hit');
+    msgA1Gate.release();
+    runA1Gate.release();
+    msgB1Gate.release();
+    runB1Gate.release();
+    await page.waitForTimeout(80);
+    refreshGate.release();
+    await page.waitForTimeout(150);
+
+    await page.getByText('FRESH_A2_AFTER_RAPID_SWITCH', { exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await page.getByText('STALE_RELOAD_A1_MUST_NOT_OVERWRITE').count(), 0, '(c) stale A1 overwrote fresh A2');
+    assert.equal(await page.getByText('STALE_SWITCH_B1_MUST_NOT_APPEAR').count(), 0, '(c) stale B1 leaked into A2');
+    assert.equal(await page.getByRole('button', { name: 'Stop', exact: true }).count(), 0, '(c) stale running run clobbered idle state');
+    await page.getByText('agy-thread-777').waitFor({ state: 'visible' });
+    await waitUntil(async () => (await page.getByTestId('chat-usage-toggle').innerText()).includes('≥ 12K'), '(c) rapid A->B->A switch lost usage stats for sess-agy');
+    const opened = wsConnections.slice(wsStart);
+    assert.equal(opened.length, 1, `(c) expected exactly 1 clean WS across A->B->A + refresh, got ${JSON.stringify(opened)}`);
+    assert.equal(opened[0].sid, 'sess-agy');
+    assert.equal(opened[0].closed, false, '(c) clean A2 WS was torn down by stale response or refresh');
+  }
+
+  // (d) Live sendPrompt while reload's initial /messages & /runs are STILL delayed:
+  //     delayed initial fetch must NEVER overwrite live sent prompt, activeRun, or live WS!
+  {
+    await page.locator('[data-session-id="sess-usage"] button').first().click();
+    await page.getByText('Lemma 1 verified cleanly.', { exact: true }).waitFor({ state: 'visible' });
+
+    const wsStart = wsConnections.length;
+    const promptsStart = sentPrompts.length;
+    let slowMsgHit = false;
+    let slowRunHit = false;
+    const slowMsgGate = createGate();
+    const slowRunGate = createGate();
+    enqueueMessageGate('sess-usage', {
+      gate: slowMsgGate,
+      onHit: () => { slowMsgHit = true; },
+      messages: [
+        { id: 'old-before-live-send', sessionId: 'sess-usage', role: 'user', content: 'OLD_HISTORY_BEFORE_LIVE_SEND', createdAt: 1700000100 },
+      ],
+    });
+    enqueueRunsGate('sess-usage', {
+      gate: slowRunGate,
+      onHit: () => { slowRunHit = true; },
+      runs: [],
+    });
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitUntil(() => slowMsgHit && slowRunHit, '(d) slow reload /messages & /runs gates not hit');
+
+    // Send a live prompt BEFORE the delayed initial reload /messages & /runs resolve
+    const reloadChatInput = page.locator('textarea:visible').first();
+    await reloadChatInput.fill('Live prompt sent during delayed reload');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByText('Live prompt sent during delayed reload', { exact: true }).waitFor({ state: 'visible' });
+    await waitUntil(() => sentPrompts.length > promptsStart, '(d) live prompt frame was not sent over WS');
+    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'visible' });
+
+    // Now release the delayed initial reload responses
+    slowMsgGate.release();
+    slowRunGate.release();
+    await page.waitForTimeout(150);
+
+    await page.getByText('Live prompt sent during delayed reload', { exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await page.getByText('OLD_HISTORY_BEFORE_LIVE_SEND').count(), 0, '(d) delayed reload /messages clobbered live sent prompt');
+    assert.ok(await page.getByRole('button', { name: 'Stop', exact: true }).isVisible(), '(d) delayed reload /runs cleared live activeRun');
+    const opened = wsConnections.slice(wsStart);
+    assert.equal(opened.length, 1, `(d) delayed reload opened duplicate WS over live sendPrompt WS: ${JSON.stringify(opened)}`);
+    assert.equal(opened[0].sid, 'sess-usage');
+    assert.equal(opened[0].closed, false, '(d) live sendPrompt WS was torn down by delayed reload');
+
+    // Finish the live turn cleanly and restore remembered sess-agy for section 4
+    socketsBySid.get('sess-usage').send(
+      JSON.stringify({ type: 'prompt_complete', sid: 'sess-usage', payload: { runId: 'run-live-1', remoteThreadId: 'thread-usage-001', content: 'Live turn completed cleanly.' } }),
+    );
+    await page.getByText('Live turn completed cleanly.', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('[data-session-id="sess-agy"] button').first().click();
+    await page.getByText('Antigravity history remains readable even when downgraded.', { exact: true }).waitFor({ state: 'visible' });
+  }
+
+  // =========================================================================
   // 4. Phone Viewports (390x844 & 390x400) — MobileSurface Drawer, Tap Targets, Escape, Reading Height
   // =========================================================================
   // Re-trigger downgraded banner on sess-agy for phone screenshot & 390x400 reading height test
@@ -1038,7 +1347,7 @@ try {
   assert.deepEqual(pageErrors, [], `unexpected pageerrors: ${pageErrors.join('\n')}`);
   assert.deepEqual(consoleWarnings, [], `unexpected console errors / Recharts warnings: ${consoleWarnings.join('\n')}`);
   console.log(
-    'chat-workspace-browser-check PASS: turn usage readings/bar+line charts/measured-0/partial/unavailable/reasoning/pagination/CSV+JSON/live-refresh/legacy-404; Antigravity 3-gate/default-vs-explicit/409-draft-preservation/immutable-badge/downgrade-recovery; cross-page continuity/draft-logout-cleanup; desktop 1440+1024 & phone 390x844+390x400 layouts; $0.00* fix.',
+    'chat-workspace-browser-check PASS: turn usage readings/bar+line charts/measured-0/partial/unavailable/reasoning/pagination/CSV+JSON/live-refresh/legacy-404; Antigravity 3-gate/default-vs-explicit/409-draft-preservation/immutable-badge/downgrade-recovery; deterministic delayed-response reload/A->B->A/live-sendPrompt flake regression; cross-page continuity/draft-logout-cleanup; desktop 1440+1024 (with Work+Inbox) & phone 390x844+390x400 layouts; $0.00* fix.',
   );
 } catch (error) {
   if (page && !page.isClosed()) {

@@ -413,7 +413,380 @@ assert.equal(costFormat.formatOptionalCostUsd(0.4, false, 6), '$0.400000*');
 assert.equal(costFormat.formatOptionalCostUsd(1.25, true, 2), '$1.25');
 assert.equal(costFormat.formatOptionalCostUsd(0.05, false, 2), '$0.05*');
 
-// 8. Bilingual i18n key parity for all new chatUsage* and chatRuntime* keys
+// 8. OpenCode ACP (`opencode-acp-turn`) turn usage: exact reported provider totals alongside honest null cache/reasoning
+assert.equal(chatUsage.CHAT_USAGE_SOURCE_OPENCODE, 'opencode-acp-turn');
+
+const openCodeTurn1 = {
+  runId: 'run-opencode-1',
+  promptId: 'p-oc-1',
+  status: 'succeeded',
+  createdAt: 1700001000,
+  finishedAt: 1700001005,
+  model: null,
+  source: 'opencode-acp-turn',
+  usageState: 'partial',
+  tokens: {
+    inputTokens: 11,
+    inputUncachedTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    outputTokens: 5,
+    reasoningTokens: null,
+    totalTokens: 16,
+  },
+};
+const openCodeTurn2 = {
+  runId: 'run-opencode-2',
+  promptId: 'p-oc-2',
+  status: 'succeeded',
+  createdAt: 1700001100,
+  finishedAt: 1700001106,
+  model: 'claude-sonnet-4',
+  source: 'opencode-acp-turn',
+  usageState: 'partial',
+  tokens: {
+    inputTokens: 29,
+    inputUncachedTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    outputTokens: 13,
+    reasoningTokens: null,
+    totalTokens: 42,
+  },
+};
+const openCodeCanceledTurn = {
+  runId: 'run-opencode-canceled',
+  promptId: 'p-oc-3',
+  status: 'canceled',
+  createdAt: 1700001200,
+  finishedAt: 1700001203,
+  model: null,
+  source: 'opencode-acp-turn',
+  usageState: 'partial',
+  tokens: {
+    inputTokens: 11,
+    inputUncachedTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    outputTokens: 5,
+    reasoningTokens: null,
+    totalTokens: 16,
+  },
+};
+
+const openCodeOnlyPage = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeTurn2, openCodeTurn1],
+  summary: null,
+  nextCursor: '',
+});
+assert.equal(openCodeOnlyPage.summary.turnCount, 2);
+assert.equal(openCodeOnlyPage.summary.partialTurnCount, 2);
+assert.equal(openCodeOnlyPage.summary.unknownTurnCount, 0);
+assert.equal(openCodeOnlyPage.summary.knownTokens.inputTokens, 40);
+assert.equal(openCodeOnlyPage.summary.knownTokens.inputUncachedTokens, null);
+assert.equal(openCodeOnlyPage.summary.knownTokens.cacheReadTokens, null);
+assert.equal(openCodeOnlyPage.summary.knownTokens.cacheWriteTokens, null);
+assert.equal(openCodeOnlyPage.summary.knownTokens.outputTokens, 18);
+assert.equal(openCodeOnlyPage.summary.knownTokens.reasoningTokens, null);
+assert.equal(openCodeOnlyPage.summary.knownTokens.totalTokens, 58);
+
+const openCodePoints = chatUsage.projectChatUsageChartPoints(openCodeOnlyPage.turns);
+assert.equal(openCodePoints.length, 2);
+assert.equal(openCodePoints[0].runId, 'run-opencode-1');
+assert.equal(openCodePoints[0].isPartial, true);
+assert.equal(openCodePoints[0].isComplete, false);
+assert.equal(openCodePoints[0].hasExactReportedTotal, true);
+assert.equal(openCodePoints[0].totalIsLowerBound, false);
+assert.equal(openCodePoints[0].inputUncached, null);
+assert.equal(openCodePoints[0].cacheRead, null);
+assert.equal(openCodePoints[0].cacheWrite, null);
+assert.equal(openCodePoints[0].unclassifiedKnown, 11);
+assert.equal(openCodePoints[0].output, 5);
+assert.equal(openCodePoints[0].totalValue, 16);
+assert.equal(openCodePoints[0].unclassifiedKnown + openCodePoints[0].output, openCodePoints[0].totalValue);
+assert.equal(openCodePoints[0].placeholderValue, null);
+assert.deepEqual(openCodePoints[0].missingFields, [
+  'inputUncachedTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'reasoningTokens',
+]);
+
+// Existing Codex complete vs Antigravity recovery partial vs Codex missing-cache vs unavailable point flags
+assert.equal(codexPoint.hasExactReportedTotal, true);
+assert.equal(codexPoint.totalIsLowerBound, false);
+assert.equal(agyPoint.hasExactReportedTotal, false);
+assert.equal(agyPoint.totalIsLowerBound, true);
+assert.equal(missingCachePoint.hasExactReportedTotal, false);
+assert.equal(missingCachePoint.totalIsLowerBound, true);
+assert.equal(unavailablePoint.hasExactReportedTotal, false);
+assert.equal(unavailablePoint.totalIsLowerBound, true);
+
+// Canceled OpenCode turn does NOT get exact reported total status
+const canceledOpenCodePoints = chatUsage.projectChatUsageChartPoints([openCodeCanceledTurn]);
+assert.equal(canceledOpenCodePoints[0].hasExactReportedTotal, false);
+assert.equal(canceledOpenCodePoints[0].totalIsLowerBound, true);
+
+// Summary status: pure succeeded OpenCode page has exact total/input/output & breakdown-only partial banner
+const openCodeSummaryStatus = chatUsage.describeChatUsageSummary(openCodeOnlyPage, 0);
+assert.equal(openCodeSummaryStatus.isLowerBound, true);
+assert.equal(openCodeSummaryStatus.totalIsLowerBound, false);
+assert.equal(openCodeSummaryStatus.inputTotalIsLowerBound, false);
+assert.equal(openCodeSummaryStatus.outputIsLowerBound, false);
+assert.equal(openCodeSummaryStatus.hasBreakdownOnlyPartial, true);
+assert.equal(openCodeSummaryStatus.allUnknown, false);
+
+// Mixed Codex complete + OpenCode succeeded keeps exact totals while flagging breakdown-only partial
+const mixedCompleteAndOpenCodePage = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeTurn1, rawPage.turns[5]],
+  summary: null,
+  nextCursor: '',
+});
+const mixedCompleteOpenCodeStatus = chatUsage.describeChatUsageSummary(mixedCompleteAndOpenCodePage, 0);
+assert.equal(mixedCompleteOpenCodeStatus.isLowerBound, true);
+assert.equal(mixedCompleteOpenCodeStatus.totalIsLowerBound, false);
+assert.equal(mixedCompleteOpenCodeStatus.inputTotalIsLowerBound, false);
+assert.equal(mixedCompleteOpenCodeStatus.outputIsLowerBound, false);
+assert.equal(mixedCompleteOpenCodeStatus.hasBreakdownOnlyPartial, true);
+assert.equal(mixedCompleteAndOpenCodePage.summary.knownTokens.totalTokens, 131);
+
+// Mixed OpenCode succeeded + unavailable/canceled turn MUST still keep totalIsLowerBound = true
+const mixedWithUnavailablePage = chatUsage.normalizeChatUsagePage({
+  turns: [rawPage.turns[0], openCodeTurn1],
+  summary: null,
+  nextCursor: '',
+});
+const mixedWithUnavailableStatus = chatUsage.describeChatUsageSummary(mixedWithUnavailablePage, 0);
+assert.equal(mixedWithUnavailableStatus.isLowerBound, true);
+assert.equal(mixedWithUnavailableStatus.totalIsLowerBound, true);
+assert.equal(mixedWithUnavailableStatus.inputTotalIsLowerBound, true);
+assert.equal(mixedWithUnavailableStatus.outputIsLowerBound, true);
+assert.equal(mixedWithUnavailableStatus.hasBreakdownOnlyPartial, false);
+
+// Canceled OpenCode turn page keeps totalIsLowerBound = true
+const canceledOpenCodePage = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeCanceledTurn],
+  summary: null,
+  nextCursor: '',
+});
+const canceledOpenCodeStatus = chatUsage.describeChatUsageSummary(canceledOpenCodePage, 0);
+assert.equal(canceledOpenCodeStatus.totalIsLowerBound, true);
+assert.equal(canceledOpenCodeStatus.hasBreakdownOnlyPartial, false);
+
+// OpenCode CSV & JSON exports preserve exact reported integers and empty/null unreported fields
+const openCodeExportScope = {
+  sessionId: 'sess-oc',
+  sessionTitle: 'OpenCode Proof Chat',
+  pageIndex: 0,
+  limit: 100,
+  hasMore: false,
+  nextCursor: '',
+  exportedAt: '2026-11-30T00:00:00Z',
+};
+const openCodeJson = JSON.parse(chatUsage.buildChatUsageExportJSON(openCodeOnlyPage, openCodeExportScope));
+assert.equal(openCodeJson.turns[1].source, 'opencode-acp-turn');
+assert.equal(openCodeJson.turns[1].tokens.inputTokens, 11);
+assert.equal(openCodeJson.turns[1].tokens.inputUncachedTokens, null);
+assert.equal(openCodeJson.turns[1].tokens.cacheReadTokens, null);
+assert.equal(openCodeJson.turns[1].tokens.cacheWriteTokens, null);
+assert.equal(openCodeJson.turns[1].tokens.outputTokens, 5);
+assert.equal(openCodeJson.turns[1].tokens.reasoningTokens, null);
+assert.equal(openCodeJson.turns[1].tokens.totalTokens, 16);
+
+const openCodeCsvLines = chatUsage.buildChatUsageExportCSV(openCodeOnlyPage, openCodeExportScope).split('\n');
+assert.equal(openCodeCsvLines.length, 3);
+const openCodeCsvRow = openCodeCsvLines[2].split(',');
+assert.equal(openCodeCsvRow[7], 'opencode-acp-turn');
+assert.equal(openCodeCsvRow[9], 'partial');
+assert.deepEqual(openCodeCsvRow.slice(10), ['11', '', '', '', '5', '', '16']);
+
+// 8b. Exact OpenCode Bridge breakdown marker shapes (matching internal/hub/chat_usage_test.go:15-38)
+// Shape 1: new Bridge breakdown=true, native gateway reasoning + real 0 cache -> complete
+const openCodeBreakdownReasoningTurn = {
+  runId: 'run-oc-bd-reasoning',
+  promptId: 'p-oc-bd-1',
+  status: 'succeeded',
+  createdAt: 1700001400,
+  finishedAt: 1700001404,
+  model: 'gpt-6.1-terra',
+  source: 'opencode-acp-turn',
+  usageState: 'complete',
+  tokens: {
+    inputTokens: 5148,
+    inputUncachedTokens: 5148,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 49,
+    reasoningTokens: 32,
+    totalTokens: 5197,
+  },
+};
+// Shape 2: new Bridge breakdown=true, read+write cache + real 0 reasoning -> complete
+const openCodeBreakdownCacheTurn = {
+  runId: 'run-oc-bd-cache',
+  promptId: 'p-oc-bd-2',
+  status: 'succeeded',
+  createdAt: 1700001500,
+  finishedAt: 1700001504,
+  model: 'gpt-6.1-terra',
+  source: 'opencode-acp-turn',
+  usageState: 'complete',
+  tokens: {
+    inputTokens: 60,
+    inputUncachedTokens: 20,
+    cacheReadTokens: 40,
+    cacheWriteTokens: 5,
+    outputTokens: 3,
+    reasoningTokens: 0,
+    totalTokens: 68,
+  },
+};
+// Shape 3: new Bridge breakdown=true, unexplained balance -> partial (inputTokens/outputTokens null, inputUncached 20, total 28)
+const openCodeUnexplainedBalanceTurn = {
+  runId: 'run-oc-bd-unexplained',
+  promptId: 'p-oc-bd-3',
+  status: 'succeeded',
+  createdAt: 1700001600,
+  finishedAt: 1700001604,
+  model: 'gpt-6.1-terra',
+  source: 'opencode-acp-turn',
+  usageState: 'partial',
+  tokens: {
+    inputTokens: null,
+    inputUncachedTokens: 20,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    outputTokens: null,
+    reasoningTokens: null,
+    totalTokens: 28,
+  },
+};
+// Shape 4a: old Bridge record without breakdown marker (20 + 3 != 28) -> partial, input/output are lower bounds
+const openCodeOldUnreconciledTurn = {
+  runId: 'run-oc-old-28',
+  promptId: 'p-oc-old-28',
+  status: 'succeeded',
+  createdAt: 1700001700,
+  finishedAt: 1700001704,
+  model: null,
+  source: 'opencode-acp-turn',
+  usageState: 'partial',
+  tokens: {
+    inputTokens: 20,
+    inputUncachedTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    outputTokens: 3,
+    reasoningTokens: null,
+    totalTokens: 28,
+  },
+};
+
+const openCodeCompleteBreakdownPage = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeBreakdownCacheTurn, openCodeBreakdownReasoningTurn],
+  summary: null,
+  nextCursor: '',
+});
+assert.equal(openCodeCompleteBreakdownPage.summary.turnCount, 2);
+assert.equal(openCodeCompleteBreakdownPage.summary.partialTurnCount, 0);
+assert.equal(openCodeCompleteBreakdownPage.summary.unknownTurnCount, 0);
+assert.deepEqual(openCodeCompleteBreakdownPage.summary.knownTokens, {
+  inputTokens: 5208,
+  inputUncachedTokens: 5168,
+  cacheReadTokens: 40,
+  cacheWriteTokens: 5,
+  outputTokens: 52,
+  reasoningTokens: 32,
+  totalTokens: 5265,
+});
+const openCodeCompleteBreakdownStatus = chatUsage.describeChatUsageSummary(openCodeCompleteBreakdownPage, 0);
+assert.equal(openCodeCompleteBreakdownStatus.isLowerBound, false);
+assert.equal(openCodeCompleteBreakdownStatus.totalIsLowerBound, false);
+assert.equal(openCodeCompleteBreakdownStatus.inputTotalIsLowerBound, false);
+assert.equal(openCodeCompleteBreakdownStatus.outputIsLowerBound, false);
+assert.equal(openCodeCompleteBreakdownStatus.hasBreakdownOnlyPartial, false);
+assert.equal(openCodeCompleteBreakdownStatus.completeTurnCount, 2);
+
+const openCodeCompletePoints = chatUsage.projectChatUsageChartPoints(openCodeCompleteBreakdownPage.turns);
+assert.equal(openCodeCompletePoints[0].runId, 'run-oc-bd-reasoning');
+assert.equal(openCodeCompletePoints[0].isComplete, true);
+assert.equal(openCodeCompletePoints[0].hasCompleteBreakdown, true);
+assert.equal(openCodeCompletePoints[0].cacheRead, 0);
+assert.equal(openCodeCompletePoints[0].cacheWrite, 0);
+assert.equal(openCodeCompletePoints[0].tokens.reasoningTokens, 32);
+assert.equal(openCodeCompletePoints[0].unclassifiedKnown, null);
+assert.deepEqual(openCodeCompletePoints[0].missingFields, []);
+assert.equal(openCodeCompletePoints[1].runId, 'run-oc-bd-cache');
+assert.equal(openCodeCompletePoints[1].isComplete, true);
+assert.equal(openCodeCompletePoints[1].hasCompleteBreakdown, true);
+assert.equal(openCodeCompletePoints[1].inputUncached, 20);
+assert.equal(openCodeCompletePoints[1].cacheRead, 40);
+assert.equal(openCodeCompletePoints[1].cacheWrite, 5);
+assert.equal(openCodeCompletePoints[1].output, 3);
+assert.equal(openCodeCompletePoints[1].tokens.reasoningTokens, 0);
+assert.equal(openCodeCompletePoints[1].unclassifiedKnown, null);
+assert.deepEqual(openCodeCompletePoints[1].missingFields, []);
+
+// CSV preserves literal 0s for new Bridge complete breakdown turns (never blanks)
+const openCodeCompleteCsv = chatUsage.buildChatUsageExportCSV(openCodeCompleteBreakdownPage, openCodeExportScope).split('\n');
+assert.deepEqual(openCodeCompleteCsv[1].split(',').slice(10), ['60', '20', '40', '5', '3', '0', '68']);
+assert.deepEqual(openCodeCompleteCsv[2].split(',').slice(10), ['5148', '5148', '0', '0', '49', '32', '5197']);
+
+// Unexplained balance (breakdown=true, total 28, uncached 20, input/output null) -> exact total, lower-bound input/output
+const openCodeUnexplainedPage = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeUnexplainedBalanceTurn],
+  summary: null,
+  nextCursor: '',
+});
+const openCodeUnexplainedStatus = chatUsage.describeChatUsageSummary(openCodeUnexplainedPage, 0);
+assert.equal(openCodeUnexplainedStatus.isLowerBound, true);
+assert.equal(openCodeUnexplainedStatus.totalIsLowerBound, false);
+assert.equal(openCodeUnexplainedStatus.inputTotalIsLowerBound, true);
+assert.equal(openCodeUnexplainedStatus.outputIsLowerBound, true);
+assert.equal(openCodeUnexplainedStatus.hasBreakdownOnlyPartial, true);
+const openCodeUnexplainedPoint = chatUsage.projectChatUsageChartPoints(openCodeUnexplainedPage.turns)[0];
+assert.equal(openCodeUnexplainedPoint.inputUncached, 20);
+assert.equal(openCodeUnexplainedPoint.unclassifiedKnown, 8);
+assert.equal(openCodeUnexplainedPoint.totalValue, 28);
+assert.equal(openCodeUnexplainedPoint.hasExactReportedTotal, true);
+assert.equal(openCodeUnexplainedPoint.totalIsLowerBound, false);
+
+// Old Bridge unreconciled record (20 + 3 != 28) -> exact total 28, lower-bound input & output!
+const openCodeOld28Page = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeOldUnreconciledTurn],
+  summary: null,
+  nextCursor: '',
+});
+const openCodeOld28Status = chatUsage.describeChatUsageSummary(openCodeOld28Page, 0);
+assert.equal(openCodeOld28Status.isLowerBound, true);
+assert.equal(openCodeOld28Status.totalIsLowerBound, false);
+assert.equal(openCodeOld28Status.inputTotalIsLowerBound, true);
+assert.equal(openCodeOld28Status.outputIsLowerBound, true);
+assert.equal(openCodeOld28Status.hasBreakdownOnlyPartial, true);
+const openCodeOld28Point = chatUsage.projectChatUsageChartPoints(openCodeOld28Page.turns)[0];
+assert.equal(openCodeOld28Point.unclassifiedKnown, 25);
+assert.equal(openCodeOld28Point.output, 3);
+assert.equal(openCodeOld28Point.totalValue, 28);
+
+// Mixed page: new complete breakdown turns + old Bridge partial turn -> exact total 5293, partial breakdown banner, lower-bound input/output/cache/reasoning
+const openCodeMixedNewAndOldPage = chatUsage.normalizeChatUsagePage({
+  turns: [openCodeOldUnreconciledTurn, openCodeBreakdownCacheTurn, openCodeBreakdownReasoningTurn],
+  summary: null,
+  nextCursor: '',
+});
+const openCodeMixedNewAndOldStatus = chatUsage.describeChatUsageSummary(openCodeMixedNewAndOldPage, 0);
+assert.equal(openCodeMixedNewAndOldStatus.completeTurnCount, 2);
+assert.equal(openCodeMixedNewAndOldStatus.partialTurnCount, 1);
+assert.equal(openCodeMixedNewAndOldStatus.totalIsLowerBound, false);
+assert.equal(openCodeMixedNewAndOldStatus.inputTotalIsLowerBound, true);
+assert.equal(openCodeMixedNewAndOldStatus.outputIsLowerBound, true);
+assert.equal(openCodeMixedNewAndOldStatus.hasBreakdownOnlyPartial, true);
+assert.equal(openCodeMixedNewAndOldPage.summary.knownTokens.totalTokens, 5293);
+assert.equal(openCodeMixedNewAndOldPage.summary.knownTokens.cacheReadTokens, 40);
+assert.equal(openCodeMixedNewAndOldPage.summary.knownTokens.cacheWriteTokens, 5);
+assert.equal(openCodeMixedNewAndOldPage.summary.knownTokens.reasoningTokens, 32);
+
+// 9. Bilingual i18n key parity for all new chatUsage* and chatRuntime* keys
 const i18nSource = readFileSync(new URL('./src/app/lib/i18n.ts', import.meta.url), 'utf8');
 const enBlock = i18nSource.slice(i18nSource.indexOf('  en: {'), i18nSource.indexOf('  zh: {'));
 const zhBlock = i18nSource.slice(i18nSource.indexOf('  zh: {'));
@@ -421,7 +794,7 @@ const extractKeys = (block) =>
   [...block.matchAll(/^\s+(chat(?:Usage|Runtime)[A-Za-z0-9_]+):/gm)].map((match) => match[1]).sort();
 const enKeys = extractKeys(enBlock);
 const zhKeys = extractKeys(zhBlock);
-assert.ok(enKeys.length >= 60, `expected >= 60 chatUsage/chatRuntime i18n keys, got ${enKeys.length}`);
+assert.ok(enKeys.length >= 69, `expected >= 69 chatUsage/chatRuntime i18n keys, got ${enKeys.length}`);
 assert.deepEqual(enKeys, zhKeys, 'en and zh chatUsage/chatRuntime keys must match 1:1');
 
-console.log('Chat turn usage: nullable parsing, breakdown/partial/zero/unavailable projection, lower-bound summary, legacy 404, CSV/JSON exports, $0.00* cost helper and i18n parity passed.');
+console.log('Chat turn usage: nullable parsing, breakdown/partial/zero/unavailable/OpenCode projection, lower-bound & exact-total summary, legacy 404, CSV/JSON exports, $0.00* cost helper and i18n parity passed.');

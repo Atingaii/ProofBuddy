@@ -9,6 +9,7 @@ import type {
 
 export const CHAT_USAGE_SOURCE_CODEX = 'codex-app-server-turn';
 export const CHAT_USAGE_SOURCE_ANTIGRAVITY = 'antigravity-acp-turn';
+export const CHAT_USAGE_SOURCE_OPENCODE = 'opencode-acp-turn';
 
 export type ChatUsageTokenField = keyof ChatUsageTokens;
 
@@ -37,11 +38,17 @@ export type ChatUsageChartPoint = {
   isUnavailable: boolean;
   isMeasuredZero: boolean;
   hasCompleteBreakdown: boolean;
+  hasExactReportedTotal: boolean;
+  totalIsLowerBound: boolean;
   missingFields: ChatUsageTokenField[];
 };
 
 export type ChatUsageSummaryStatus = {
   isLowerBound: boolean;
+  totalIsLowerBound: boolean;
+  inputTotalIsLowerBound: boolean;
+  outputIsLowerBound: boolean;
+  hasBreakdownOnlyPartial: boolean;
   allUnknown: boolean;
   isPartialSessionScope: boolean;
   hasMeasuredZeroTotal: boolean;
@@ -256,6 +263,36 @@ export function computeChatUsagePlaceholderHeight(points: Pick<ChatUsageChartPoi
   return Math.max(1, Math.round(maxKnown * 0.16));
 }
 
+function hasExactReportedTurnTotal(turn: ChatUsageTurn): boolean {
+  if (turn.usageState === 'complete') return true;
+  return (
+    turn.source === CHAT_USAGE_SOURCE_OPENCODE &&
+    turn.status === 'succeeded' &&
+    turn.tokens.totalTokens !== null
+  );
+}
+
+function hasReconciledOpenCodeInputOutput(turn: ChatUsageTurn): boolean {
+  return (
+    turn.source === CHAT_USAGE_SOURCE_OPENCODE &&
+    turn.status === 'succeeded' &&
+    turn.tokens.inputTokens !== null &&
+    turn.tokens.outputTokens !== null &&
+    turn.tokens.totalTokens !== null &&
+    turn.tokens.inputTokens + turn.tokens.outputTokens === turn.tokens.totalTokens
+  );
+}
+
+function hasExactReportedTurnInputTotal(turn: ChatUsageTurn): boolean {
+  if (turn.usageState === 'complete' && turn.tokens.inputTokens !== null) return true;
+  return hasReconciledOpenCodeInputOutput(turn);
+}
+
+function hasExactReportedTurnOutput(turn: ChatUsageTurn): boolean {
+  if (turn.usageState === 'complete' && turn.tokens.outputTokens !== null) return true;
+  return hasReconciledOpenCodeInputOutput(turn);
+}
+
 export function projectChatUsageChartPoints(turns: readonly ChatUsageTurn[]): ChatUsageChartPoint[] {
   // Hub returns turns newest-first; charts display chronologically oldest -> newest left-to-right.
   const chronological = [...turns].reverse();
@@ -309,6 +346,8 @@ export function projectChatUsageChartPoints(turns: readonly ChatUsageTurn[]): Ch
       cacheWrite !== null &&
       output !== null &&
       unclassifiedKnown === null;
+    const hasExactReportedTotal = hasExactReportedTurnTotal(turn);
+    const totalIsLowerBound = !hasExactReportedTotal && (isPartial || isUnavailable);
     const missingFields = BREAKDOWN_MISSING_FIELDS.filter((field) => tokens[field] === null);
 
     return {
@@ -336,6 +375,8 @@ export function projectChatUsageChartPoints(turns: readonly ChatUsageTurn[]): Ch
       isUnavailable,
       isMeasuredZero,
       hasCompleteBreakdown,
+      hasExactReportedTotal,
+      totalIsLowerBound,
       missingFields,
     };
   });
@@ -351,6 +392,17 @@ export function describeChatUsageSummary(page: ChatUsagePage, pageIndex = 0): Ch
   const { summary } = page;
   const isLowerBound = summary.unknownTurnCount > 0 || summary.partialTurnCount > 0;
   const allUnknown = summary.turnCount > 0 && !hasAnyKnownToken(summary.knownTokens);
+  const canInspectPageTurns = summary.turnCount > 0 && page.turns.length === summary.turnCount;
+  const totalIsLowerBound =
+    isLowerBound &&
+    (canInspectPageTurns ? page.turns.some((turn) => !hasExactReportedTurnTotal(turn)) : true);
+  const inputTotalIsLowerBound =
+    isLowerBound &&
+    (canInspectPageTurns ? page.turns.some((turn) => !hasExactReportedTurnInputTotal(turn)) : true);
+  const outputIsLowerBound =
+    isLowerBound &&
+    (canInspectPageTurns ? page.turns.some((turn) => !hasExactReportedTurnOutput(turn)) : true);
+  const hasBreakdownOnlyPartial = isLowerBound && !totalIsLowerBound && !allUnknown;
   const isPartialSessionScope = pageIndex > 0 || page.nextCursor.length > 0;
   const completeTurnCount = Math.max(
     0,
@@ -361,6 +413,10 @@ export function describeChatUsageSummary(page: ChatUsagePage, pageIndex = 0): Ch
     summary.turnCount > 0 && !isLowerBound && summary.knownTokens.totalTokens === 0;
   return {
     isLowerBound,
+    totalIsLowerBound,
+    inputTotalIsLowerBound,
+    outputIsLowerBound,
+    hasBreakdownOnlyPartial,
     allUnknown,
     isPartialSessionScope,
     hasMeasuredZeroTotal,

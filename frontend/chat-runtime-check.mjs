@@ -14,17 +14,50 @@ const chatRuntime = await loadTS('./src/app/lib/chatRuntime.ts');
 const chatDraftStore = await loadTS('./src/app/lib/chatDraftStore.ts');
 const apiMod = await loadTS('./src/app/lib/api.ts');
 
-// 1. Strict 3-gate Antigravity execution capability check
+// 1. Strict 3-gate Antigravity & OpenCode execution capability check
+assert.equal(chatRuntime.CHAT_RUNTIME_ANTIGRAVITY, 'antigravity');
+assert.equal(chatRuntime.CHAT_RUNTIME_OPENCODE, 'opencode');
+assert.deepEqual([...chatRuntime.EXPLICIT_CHAT_RUNTIMES], ['antigravity', 'opencode']);
+
 const fullCap = { available: true, browserApproval: true, approvalMode: 'review-required' };
 const capableAgent = {
   id: 'agent-1',
   online: true,
   capabilities: { chat: { antigravity: fullCap } },
 };
+const opencodeAgent = {
+  id: 'agent-oc',
+  online: true,
+  capabilities: { chat: { opencode: fullCap } },
+};
+const bothRuntimesAgent = {
+  id: 'agent-both',
+  online: true,
+  capabilities: { chat: { opencode: fullCap, antigravity: fullCap } },
+};
 assert.equal(chatRuntime.isAntigravityChatAvailable(capableAgent), true);
+assert.equal(chatRuntime.isOpenCodeChatAvailable(capableAgent), false);
+assert.equal(chatRuntime.isOpenCodeChatAvailable(opencodeAgent), true);
+assert.equal(chatRuntime.isAntigravityChatAvailable(opencodeAgent), false);
+assert.equal(chatRuntime.isAntigravityChatAvailable(bothRuntimesAgent), true);
+assert.equal(chatRuntime.isOpenCodeChatAvailable(bothRuntimesAgent), true);
+
+assert.deepEqual(chatRuntime.availableExplicitChatRuntimes(null), []);
+assert.deepEqual(chatRuntime.availableExplicitChatRuntimes(capableAgent), ['antigravity']);
+assert.deepEqual(chatRuntime.availableExplicitChatRuntimes(opencodeAgent), ['opencode']);
+assert.deepEqual(
+  chatRuntime.availableExplicitChatRuntimes(bothRuntimesAgent),
+  ['antigravity', 'opencode'],
+  'availableExplicitChatRuntimes must return stable order [antigravity, opencode]',
+);
+assert.deepEqual(
+  chatRuntime.availableExplicitChatRuntimes({ ...bothRuntimesAgent, online: false }),
+  [],
+);
 
 // Offline machine fails even with all 3 capability flags set
 assert.equal(chatRuntime.isAntigravityChatAvailable({ ...capableAgent, online: false }), false);
+assert.equal(chatRuntime.isOpenCodeChatAvailable({ ...opencodeAgent, online: false }), false);
 
 // Failing any single gate rejects availability
 assert.equal(
@@ -35,9 +68,23 @@ assert.equal(
   false,
 );
 assert.equal(
+  chatRuntime.isOpenCodeChatAvailable({
+    online: true,
+    capabilities: { chat: { opencode: { ...fullCap, available: false } } },
+  }),
+  false,
+);
+assert.equal(
   chatRuntime.isAntigravityChatAvailable({
     online: true,
     capabilities: { chat: { antigravity: { ...fullCap, browserApproval: false } } },
+  }),
+  false,
+);
+assert.equal(
+  chatRuntime.isOpenCodeChatAvailable({
+    online: true,
+    capabilities: { chat: { opencode: { ...fullCap, browserApproval: false } } },
   }),
   false,
 );
@@ -50,23 +97,52 @@ for (const badMode of ['auto-execute', 'strict-workspace', '', undefined]) {
     false,
     `approvalMode=${String(badMode)} must be rejected`,
   );
+  assert.equal(
+    chatRuntime.isOpenCodeChatAvailable({
+      online: true,
+      capabilities: { chat: { opencode: { ...fullCap, approvalMode: badMode } } },
+    }),
+    false,
+    `opencode approvalMode=${String(badMode)} must be rejected`,
+  );
 }
 
-// Discovery-only MUST NEVER grant Antigravity execution capability
+// Discovery-only MUST NEVER grant Antigravity or OpenCode execution capability
 assert.equal(
   chatRuntime.isAntigravityChatAvailable({
     online: true,
     capabilities: {
-      runtimeDiscovery: { version: 1, detected: ['antigravity'] },
+      runtimeDiscovery: { version: 1, detected: ['antigravity', 'opencode'] },
     },
   }),
   false,
 );
+assert.equal(
+  chatRuntime.isOpenCodeChatAvailable({
+    online: true,
+    capabilities: {
+      runtimeDiscovery: { version: 1, detected: ['antigravity', 'opencode'] },
+    },
+  }),
+  false,
+);
+assert.deepEqual(
+  chatRuntime.availableExplicitChatRuntimes({
+    online: true,
+    capabilities: {
+      runtimeDiscovery: { version: 1, detected: ['antigravity', 'opencode'] },
+    },
+  }),
+  [],
+);
 assert.equal(chatRuntime.isAntigravityChatAvailable(null), false);
 assert.equal(chatRuntime.isAntigravityChatAvailable(undefined), false);
 assert.equal(chatRuntime.isAntigravityChatAvailable({ online: true }), false);
+assert.equal(chatRuntime.isOpenCodeChatAvailable(null), false);
+assert.equal(chatRuntime.isOpenCodeChatAvailable(undefined), false);
+assert.equal(chatRuntime.isOpenCodeChatAvailable({ online: true }), false);
 
-// 2. buildCreateSessionBody: omits runtime for default, sends runtime: 'antigravity' when explicit
+// 2. buildCreateSessionBody: omits runtime for default, sends runtime: 'antigravity' | 'opencode' when explicit
 const defaultBody = chatRuntime.buildCreateSessionBody({ agentId: 'agent-1', title: 'Default chat' });
 assert.deepEqual(defaultBody, { agentId: 'agent-1', title: 'Default chat' });
 assert.equal('runtime' in defaultBody, false, 'default chat creation must omit runtime key');
@@ -91,12 +167,26 @@ assert.deepEqual(antigravityBody, {
   runtime: 'antigravity',
 });
 
+const opencodeBody = chatRuntime.buildCreateSessionBody({
+  agentId: 'agent-oc',
+  title: 'OpenCode chat',
+  runtime: ' OpenCode ',
+});
+assert.deepEqual(opencodeBody, {
+  agentId: 'agent-oc',
+  title: 'OpenCode chat',
+  runtime: 'opencode',
+});
+
 // 3. Immutable persisted runtime normalization
 assert.equal(chatRuntime.normalizeSessionRuntime(undefined), '');
 assert.equal(chatRuntime.normalizeSessionRuntime(null), '');
 assert.equal(chatRuntime.normalizeSessionRuntime('  '), '');
 assert.equal(chatRuntime.normalizeSessionRuntime('antigravity'), 'antigravity');
 assert.equal(chatRuntime.normalizeSessionRuntime(' Antigravity '), 'antigravity');
+assert.equal(chatRuntime.normalizeSessionRuntime('opencode'), 'opencode');
+assert.equal(chatRuntime.normalizeSessionRuntime(' OpenCode '), 'opencode');
+assert.equal(chatRuntime.normalizeSessionRuntime('OPENCODE'), 'opencode');
 assert.equal(chatRuntime.normalizeSessionRuntime('future-acp'), 'future-acp');
 
 // 4. CHAT_RUNTIME_UNAVAILABLE classification (HTTP ApiError + WS error payload + Envelope + raw code)
@@ -155,6 +245,29 @@ assert.deepEqual(
     capableAgent,
   ),
   { unavailable: true, reason: 'runtime_disabled', runtime: 'future-acp' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: 'opencode' }, opencodeAgent),
+  { unavailable: false, reason: 'ok', runtime: 'opencode' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: ' OpenCode ' }, { ...opencodeAgent, online: false }),
+  { unavailable: true, reason: 'offline', runtime: 'opencode' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: 'opencode' }, null),
+  { unavailable: true, reason: 'offline', runtime: 'opencode' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent(
+    { runtime: 'opencode' },
+    { online: true, capabilities: { runtimeDiscovery: { version: 1, detected: ['opencode'] } } },
+  ),
+  { unavailable: true, reason: 'runtime_disabled', runtime: 'opencode' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: 'opencode' }, capableAgent),
+  { unavailable: true, reason: 'runtime_disabled', runtime: 'opencode' },
 );
 
 // 6. Account- and target-isolated persistent chat drafts + storage-error fallback

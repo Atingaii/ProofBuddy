@@ -13,9 +13,11 @@ import {
   Command,
   FileUp,
   FolderInput,
+  FolderKanban,
   GitBranch,
   HelpCircle,
   History,
+  Inbox,
   Maximize2,
   Menu,
   MessageSquare,
@@ -79,6 +81,7 @@ import type {
   WorkerPair,
 } from '../lib/types';
 import type { Language, UIText } from '../lib/i18n';
+import { actionInboxNavLabel } from '../lib/actionInboxI18n';
 import { MobileSurface, MobileViewport } from '../components/MobileSurface';
 import { AgentSelector } from '../components/AgentSelector';
 import { OrchestrationFileRow } from '../components/OrchestrationFiles';
@@ -2118,6 +2121,24 @@ export function OrchestrationWorkspace({
               {t.codexBridge}
             </Button>
           )}
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={() => { setMobileHistoryOpen(false); navigate('/work'); }}
+            data-testid="orchestration-work-btn"
+          >
+            <FolderKanban className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.work}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={() => { setMobileHistoryOpen(false); navigate('/inbox'); }}
+            data-testid="orchestration-inbox-btn"
+          >
+            <Inbox className="h-4 w-4 shrink-0" />
+            <span className="truncate">{actionInboxNavLabel(language)}</span>
+          </Button>
           <Button variant="secondary" className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border shadow-sm" onClick={() => { startDraftRun(); openMobilePanel('configuration'); }}>
             <Plus className="h-4 w-4" />
             {t.newRun}

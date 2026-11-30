@@ -40,6 +40,7 @@ export type BridgeCapabilities = {
 	usageLedger?: boolean;
   usageModelRecovery?: number;
 	configSwitcher?: CLIConfigSwitcherCapability;
+	runtimeAssetSync?: number;
 };
 
 export type CollaborationTemplateId = 'codex-claude-antigravity-v1';
@@ -996,11 +997,15 @@ export type UploadAttachment = {
 
 export type Language = 'en' | 'zh';
 
-export type ChatRuntime = 'antigravity';
+export type ChatRuntime = 'antigravity' | 'opencode';
 
 export type ChatUsageState = 'complete' | 'partial' | 'unavailable';
 
-export type ChatUsageSource = 'codex-app-server-turn' | 'antigravity-acp-turn' | (string & {});
+export type ChatUsageSource =
+  | 'codex-app-server-turn'
+  | 'antigravity-acp-turn'
+  | 'opencode-acp-turn'
+  | (string & {});
 
 export type ChatUsageTokens = {
   inputTokens: number | null;

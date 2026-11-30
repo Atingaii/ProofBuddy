@@ -17,6 +17,7 @@ import {
   buildChatUsageExportJSON,
   CHAT_USAGE_SOURCE_ANTIGRAVITY,
   CHAT_USAGE_SOURCE_CODEX,
+  CHAT_USAGE_SOURCE_OPENCODE,
   describeChatUsageSummary,
   formatTokenCount,
   projectChatUsageChartPoints,
@@ -64,6 +65,7 @@ function formatPageNumberLabel(pageIndex: number, t: UIText): string {
 function formatSourceLabel(source: string | null, t: UIText): string {
   if (source === CHAT_USAGE_SOURCE_CODEX) return t.chatUsageSourceCodex;
   if (source === CHAT_USAGE_SOURCE_ANTIGRAVITY) return t.chatUsageSourceAntigravity;
+  if (source === CHAT_USAGE_SOURCE_OPENCODE) return t.chatUsageSourceOpenCode;
   return source || t.chatUsageSourceUnreported;
 }
 
@@ -347,13 +349,21 @@ export function ChatUsagePanel({
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="leading-relaxed">{t.chatUsageAllUnknownNotice}</span>
                   </div>
-                ) : summaryStatus.isLowerBound ? (
+                ) : summaryStatus.totalIsLowerBound ? (
                   <div
                     className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
                     data-testid="chat-usage-lower-bound-banner"
                   >
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="leading-relaxed">{t.chatUsageLowerBoundBanner}</span>
+                  </div>
+                ) : summaryStatus.hasBreakdownOnlyPartial ? (
+                  <div
+                    className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-900 dark:text-sky-200"
+                    data-testid="chat-usage-partial-breakdown-banner"
+                  >
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="leading-relaxed">{t.chatUsagePartialBreakdownBanner}</span>
                   </div>
                 ) : null}
 
@@ -365,7 +375,7 @@ export function ChatUsagePanel({
                     <div className="text-[11px] text-muted-foreground">{t.chatUsageTotal}</div>
                     <div className="text-base font-semibold tabular-nums break-all">
                       {formatTokenCount(page.summary.knownTokens.totalTokens, {
-                        lowerBound: summaryStatus.isLowerBound,
+                        lowerBound: summaryStatus.totalIsLowerBound,
                       })}
                     </div>
                   </div>
@@ -374,18 +384,36 @@ export function ChatUsagePanel({
                     className="rounded-lg border border-border bg-background p-3 space-y-1 min-w-0"
                     data-testid="chat-usage-kpi-input"
                   >
-                    <div className="text-[11px] text-muted-foreground">{t.chatUsageInputUncached}</div>
-                    <div className="text-base font-semibold tabular-nums break-all">
-                      {formatTokenCount(page.summary.knownTokens.inputUncachedTokens, {
-                        lowerBound: summaryStatus.isLowerBound,
-                      })}
-                    </div>
-                    <div className="text-[10px] text-muted-foreground tabular-nums break-all">
-                      {t.chatUsageInputTotal}:{' '}
-                      {formatTokenCount(page.summary.knownTokens.inputTokens, {
-                        lowerBound: summaryStatus.isLowerBound,
-                      })}
-                    </div>
+                    {page.summary.knownTokens.inputUncachedTokens === null &&
+                    page.summary.knownTokens.inputTokens !== null ? (
+                      <>
+                        <div className="text-[11px] text-muted-foreground">{t.chatUsageInputTotal}</div>
+                        <div className="text-base font-semibold tabular-nums break-all">
+                          {formatTokenCount(page.summary.knownTokens.inputTokens, {
+                            lowerBound: summaryStatus.inputTotalIsLowerBound,
+                          })}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground tabular-nums break-all">
+                          {t.chatUsageInputUncached}:{' '}
+                          {formatTokenCount(page.summary.knownTokens.inputUncachedTokens)}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-[11px] text-muted-foreground">{t.chatUsageInputUncached}</div>
+                        <div className="text-base font-semibold tabular-nums break-all">
+                          {formatTokenCount(page.summary.knownTokens.inputUncachedTokens, {
+                            lowerBound: summaryStatus.isLowerBound,
+                          })}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground tabular-nums break-all">
+                          {t.chatUsageInputTotal}:{' '}
+                          {formatTokenCount(page.summary.knownTokens.inputTokens, {
+                            lowerBound: summaryStatus.inputTotalIsLowerBound,
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div
@@ -420,7 +448,7 @@ export function ChatUsagePanel({
                     <div className="text-[11px] text-muted-foreground">{t.chatUsageOutput}</div>
                     <div className="text-base font-semibold tabular-nums break-all">
                       {formatTokenCount(page.summary.knownTokens.outputTokens, {
-                        lowerBound: summaryStatus.isLowerBound,
+                        lowerBound: summaryStatus.outputIsLowerBound,
                       })}
                     </div>
                     <div className="text-[10px] text-muted-foreground tabular-nums break-all">
@@ -586,7 +614,10 @@ export function ChatUsagePanel({
                                 <div>{formatTokenCount(turn.tokens.inputUncachedTokens)}</div>
                                 {turn.tokens.inputUncachedTokens === null && turn.tokens.inputTokens !== null && (
                                   <div className="text-[10px] text-muted-foreground">
-                                    {t.chatUsageInputTotal} {formatTokenCount(turn.tokens.inputTokens)}
+                                    {t.chatUsageInputTotal}{' '}
+                                    <span className="font-medium text-foreground">
+                                      {formatTokenCount(turn.tokens.inputTokens)}
+                                    </span>
                                   </div>
                                 )}
                               </td>
@@ -598,7 +629,7 @@ export function ChatUsagePanel({
                               </td>
                               <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
                                 <div>{formatTokenCount(turn.tokens.outputTokens)}</div>
-                                {turn.tokens.reasoningTokens !== null && (
+                                {(turn.tokens.reasoningTokens !== null || turn.tokens.outputTokens !== null) && (
                                   <div className="text-[10px] text-muted-foreground">
                                     {t.chatUsageReasoningIncl} {formatTokenCount(turn.tokens.reasoningTokens)}
                                   </div>
@@ -674,18 +705,25 @@ export function ChatUsagePanel({
                               ) : (
                                 <dl className="grid grid-cols-2 gap-x-3 gap-y-2 tabular-nums">
                                   <div>
-                                    <dt className="text-[10px] text-muted-foreground">{t.chatUsageInputUncached}</dt>
-                                    <dd className="font-medium">{formatTokenCount(turn.tokens.inputUncachedTokens)}</dd>
-                                    {turn.tokens.inputUncachedTokens === null && turn.tokens.inputTokens !== null && (
-                                      <dd className="text-[10px] text-muted-foreground">
-                                        {t.chatUsageInputTotal}: {formatTokenCount(turn.tokens.inputTokens)}
-                                      </dd>
+                                    {turn.tokens.inputUncachedTokens === null && turn.tokens.inputTokens !== null ? (
+                                      <>
+                                        <dt className="text-[10px] text-muted-foreground">{t.chatUsageInputTotal}</dt>
+                                        <dd className="font-medium">{formatTokenCount(turn.tokens.inputTokens)}</dd>
+                                        <dd className="text-[10px] text-muted-foreground">
+                                          {t.chatUsageInputUncached}: {formatTokenCount(turn.tokens.inputUncachedTokens)}
+                                        </dd>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <dt className="text-[10px] text-muted-foreground">{t.chatUsageInputUncached}</dt>
+                                        <dd className="font-medium">{formatTokenCount(turn.tokens.inputUncachedTokens)}</dd>
+                                      </>
                                     )}
                                   </div>
                                   <div>
                                     <dt className="text-[10px] text-muted-foreground">{t.chatUsageOutput}</dt>
                                     <dd className="font-medium">{formatTokenCount(turn.tokens.outputTokens)}</dd>
-                                    {turn.tokens.reasoningTokens !== null && (
+                                    {(turn.tokens.reasoningTokens !== null || turn.tokens.outputTokens !== null) && (
                                       <dd className="text-[10px] text-muted-foreground">
                                         {t.chatUsageReasoningIncl} {formatTokenCount(turn.tokens.reasoningTokens)}
                                       </dd>

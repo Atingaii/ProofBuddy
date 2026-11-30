@@ -50,3 +50,16 @@ agy Swarm 的 [工作台设计](../features/proofbuddy-multi-agent-workspace.md)
 2 项统计命令与 9 个目标浏览器套件通过，并核对旧前端资源可用。GPT‑Terra 独立
 复测当前源码的聊天续接、用量分页、刷新和运行时降级恢复。OptiPlex 重跑发布 SHA
 的核心后端与两条命令。手机专项已移至后续阶段。
+
+桌面组合回归验证了 OpenCode 的真实运行时请求和逐轮用量投影、切换会话时对迟到
+响应的处理、MCP／Skill 编辑器的修订冲突恢复，以及待办部分可用和跳转。GPT‑Terra
+复测了紧凑窗口内保存后按 Tab 的焦点问题。生产包对照测试把保存响应延迟 650 毫秒，
+确认旧包在请求期间失去弹窗焦点，新包在请求期间及完成后保持弹窗内的键盘导航。
+隔离 Go Hub 与临时 SQLite 的浏览器测试另覆盖项目创建、选择性重开、跨账号不可见、
+归档和任务／交付链接在刷新后仍定位原任务。
+
+本轮对照了 T3 Code 的本机提供方与跨端线程、Multica 的机器与任务分层、Orca 的会话恢复，
+以及 Eta 将需求、复核与续接放在项目上下文中的工作流。ProofBuddy 已验证从全局待办回到原运行，以及
+刷新或切换入口后恢复原会话。统一导航、常驻工作区和按任务隔离的工作树仍按路线图单独验收。
+[T3 Code](https://github.com/pingdotgg/t3code) · [Multica](https://github.com/multica-ai/multica) ·
+[Orca](https://orca.dev/docs/model/session-restore) · [Eta](https://github.com/0xfe-project/eta)

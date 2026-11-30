@@ -15,6 +15,7 @@ import {
 import {
   CHAT_USAGE_SOURCE_ANTIGRAVITY,
   CHAT_USAGE_SOURCE_CODEX,
+  CHAT_USAGE_SOURCE_OPENCODE,
   formatCompactTokenCount,
   formatTokenCount,
   type ChatUsageChartPoint,
@@ -118,6 +119,7 @@ function PartialTotalBarShape(props: BarShapeProps) {
 function formatSourceLabel(source: string | null, t: UIText): string {
   if (source === CHAT_USAGE_SOURCE_CODEX) return t.chatUsageSourceCodex;
   if (source === CHAT_USAGE_SOURCE_ANTIGRAVITY) return t.chatUsageSourceAntigravity;
+  if (source === CHAT_USAGE_SOURCE_OPENCODE) return t.chatUsageSourceOpenCode;
   return source || t.chatUsageSourceUnreported;
 }
 
@@ -230,7 +232,7 @@ function ChatUsageTooltip({
             <span>{t.chatUsageTotal}</span>
             <span>
               {point.tokens.totalTokens !== null
-                ? formatTokenCount(point.tokens.totalTokens, { lowerBound: point.isPartial })
+                ? formatTokenCount(point.tokens.totalTokens, { lowerBound: point.totalIsLowerBound })
                 : point.knownFloorTotal !== null
                   ? formatTokenCount(point.knownFloorTotal, { lowerBound: true })
                   : '—'}
@@ -318,10 +320,10 @@ export function ChatUsageCharts({
     return points.map((point) => {
       const hasPlaceholder = point.placeholderValue !== null;
       const useMeasuredZeroBar = point.isMeasuredZero;
-      const partialBarTotal = point.isPartial && !hasPlaceholder
+      const partialBarTotal = point.totalIsLowerBound && point.isPartial && !hasPlaceholder
         ? (point.totalValue ?? point.knownFloorTotal)
         : null;
-      const completeBarTotal = point.isComplete && !useMeasuredZeroBar
+      const completeBarTotal = point.hasExactReportedTotal && !useMeasuredZeroBar
         ? point.totalValue
         : null;
 
@@ -336,8 +338,10 @@ export function ChatUsageCharts({
         barPartialTotal: partialBarTotal,
         barMeasuredZero: useMeasuredZeroBar ? 0 : null,
         barPlaceholder: hasPlaceholder ? point.placeholderValue : null,
-        lineTotal: point.isComplete ? point.totalValue : null,
-        linePartialFloor: point.isPartial ? (point.totalValue ?? point.knownFloorTotal) : null,
+        lineTotal: point.hasExactReportedTotal ? point.totalValue : null,
+        linePartialFloor: point.totalIsLowerBound && point.isPartial
+          ? (point.totalValue ?? point.knownFloorTotal)
+          : null,
       };
     });
   }, [points]);
@@ -347,7 +351,7 @@ export function ChatUsageCharts({
     [chartData],
   );
   const hasPartial = useMemo(
-    () => chartData.some((point) => point.isPartial),
+    () => chartData.some((point) => point.totalIsLowerBound && point.isPartial),
     [chartData],
   );
   const hasUnavailable = useMemo(

@@ -17,6 +17,8 @@ const LoginScreen = lazy(() => import('./pages/LoginScreen').then(({ LoginScreen
 const OrchestrationWorkspace = lazy(() => import('./pages/OrchestrationWorkspace').then(({ OrchestrationWorkspace }) => ({ default: OrchestrationWorkspace })));
 const OrchestrationStatsPage = lazy(() => import('./pages/OrchestrationStatsPage').then(({ OrchestrationStatsPage }) => ({ default: OrchestrationStatsPage })));
 const PublicSharePage = lazy(() => import('./pages/PublicSharePage').then(({ PublicSharePage }) => ({ default: PublicSharePage })));
+const ProjectWorkWorkspace = lazy(() => import('./pages/ProjectWorkWorkspace').then(({ ProjectWorkWorkspace }) => ({ default: ProjectWorkWorkspace })));
+const ActionInboxWorkspace = lazy(() => import('./pages/ActionInboxWorkspace').then(({ ActionInboxWorkspace }) => ({ default: ActionInboxWorkspace })));
 const UpdatesPage = lazy(() => import('./pages/UpdatesPage').then(({ UpdatesPage }) => ({ default: UpdatesPage })));
 const Workspace = lazy(() => import('./pages/Workspace').then(({ Workspace }) => ({ default: Workspace })));
 const AdminUsagePage = lazy(() => import('./pages/AdminUsagePage').then(({ AdminUsagePage }) => ({ default: AdminUsagePage })));
@@ -42,7 +44,8 @@ export default function App() {
     try { return localStorage.getItem('codexBridge.theme') !== 'light'; } catch { return true; }
   });
   const [language, setLanguage] = useState<Language>(initialLanguage);
-  const [path, setPath] = useState(() => window.location.pathname);
+  const [routeUrl, setRouteUrl] = useState(() => window.location.pathname + window.location.search);
+  const path = routeUrl.split(/[?#]/, 1)[0];
   const t = uiText[language];
   const isSnapshotRoute = path.startsWith('/conversation-snapshot');
   const isShareRoute = path.startsWith('/share/');
@@ -134,7 +137,7 @@ export default function App() {
   }, [isHelpRoute, isShareRoute, isUpdatesRoute, isDesignArticleRoute]);
 
   useEffect(() => {
-    const handlePop = () => setPath(window.location.pathname);
+    const handlePop = () => setRouteUrl(window.location.pathname + window.location.search);
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
@@ -142,18 +145,18 @@ export default function App() {
   useEffect(() => {
     if (!booting && user && path.startsWith('/admin') && !user.isAdmin) {
       window.history.replaceState({}, '', '/');
-      setPath('/');
+      setRouteUrl('/');
     }
   }, [booting, path, user]);
 
   const navigate = useCallback((nextPath: string, options: { replace?: boolean } = {}) => {
-    if (window.location.pathname !== nextPath) {
+    if (window.location.pathname + window.location.search !== nextPath) {
       if (options.replace) {
         window.history.replaceState({}, '', nextPath);
       } else {
         window.history.pushState({}, '', nextPath);
       }
-      setPath(nextPath);
+      setRouteUrl(window.location.pathname + window.location.search);
     }
   }, []);
 
@@ -225,7 +228,8 @@ export default function App() {
     if (path.startsWith('/orchestrate/stats') || path.startsWith('/orchestrate/usage')) {
       let runId = '';
       if (path.startsWith('/orchestrate/stats')) {
-        runId = new URLSearchParams(window.location.search).get('run') || '';
+        const searchPart = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : window.location.search;
+        runId = new URLSearchParams(searchPart).get('run') || '';
         if (!runId) {
           try { runId = localStorage.getItem('codexBridge.activeOrchestrationRunId') || ''; } catch { /* The remembered run is optional. */ }
         }
@@ -234,6 +238,10 @@ export default function App() {
     } else {
       page = <OrchestrationWorkspace key={user.id} user={user} nativeUserInputProtocolVersion={nativeUserInputProtocolVersion} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} canOpenMain path={path} navigate={navigate} />;
     }
+  } else if (path === '/work' || path.startsWith('/work/')) {
+    page = <ProjectWorkWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
+  } else if (path === '/inbox' || path.startsWith('/inbox/')) {
+    page = <ActionInboxWorkspace key={user.id} user={user} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} navigate={navigate} />;
   } else {
     page = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} />;
   }

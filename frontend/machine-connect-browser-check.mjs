@@ -326,6 +326,18 @@ try {
         }),
       });
     }
+    if (/^\/api\/agents\/[^/]+\/runtime-assets$/.test(pathname) && method === 'GET') {
+      return route.fulfill({
+        json: {
+          revision: 0,
+          digest: '',
+          assets: { mcpServers: [], skills: [] },
+          appliedRevision: 0,
+          status: 'unconfigured',
+          updatedAt: 0,
+        },
+      });
+    }
     if (pathname === '/api/sessions') return route.fulfill({ json: { sessions: [] } });
     if (pathname === '/api/orchestrations') return route.fulfill({ json: { runs: [] } });
     if (pathname.endsWith('/presets')) return route.fulfill({ json: { presets: [] } });
@@ -946,6 +958,7 @@ try {
     /^\/api\/me$/,
     /^\/api\/agents$/,
     /^\/api\/agents\/[^/]+\/repair-token$/,
+    /^\/api\/agents\/[^/]+\/runtime-assets$/,
     /^\/api\/bridge-tokens$/,
     /^\/api\/sessions$/,
     /^\/api\/orchestrations$/,

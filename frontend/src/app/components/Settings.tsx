@@ -12,6 +12,7 @@ import {
 } from '../lib/machineConnect';
 import { formatRuntimeDiscoverySummary, inspectRuntimeDiscovery } from '../lib/runtimeDiscovery';
 import { CapabilityMatrix } from './OrchestrationComponents';
+import { RuntimeAssetsSection } from './RuntimeAssetsSection';
 import {
   formatConnectionModeLabel,
   LegacyRepairStatus,
@@ -433,6 +434,7 @@ export function SettingsModal({
                           </div>
                         )}
                         {agent.capabilities && <CapabilityMatrix agent={agent} t={t} />}
+                        <RuntimeAssetsSection agent={agent} language={language} />
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <Button
