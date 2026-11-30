@@ -6,15 +6,49 @@ import {
   utf8ByteLength,
 } from './projectWork';
 import { orchestrationRunPath } from './projectTaskExecution';
+import {
+  PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
+  clearPendingKnowledgeCandidateStorage,
+} from './projectKnowledgeCandidateStorage';
+import {
+  applyAuthoritativeKnowledgeCandidate,
+  candidateScopeKey,
+  isKnowledgeCandidateDraftDirty,
+  mergeKnowledgeCandidatesByDeliveryId,
+  pruneDraftOnCandidateTransition,
+  reconcileKnowledgeCandidateLoadMore,
+  reconcileKnowledgeCandidatePage1,
+  replaceKnowledgeCandidateByDeliveryId,
+  shouldPreserveDirtyStaleDraft,
+  type ProjectKnowledgeCandidateListState,
+  type ReconcileKnowledgeCandidatePage1Options,
+} from './projectKnowledgeCandidateState';
 
-export { ProjectWorkApiError, formatWorkTimestamp, orchestrationRunPath, utf8ByteLength };
+export {
+  PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
+  ProjectWorkApiError,
+  applyAuthoritativeKnowledgeCandidate,
+  candidateScopeKey,
+  clearPendingKnowledgeCandidateStorage,
+  formatWorkTimestamp,
+  isKnowledgeCandidateDraftDirty,
+  mergeKnowledgeCandidatesByDeliveryId,
+  orchestrationRunPath,
+  pruneDraftOnCandidateTransition,
+  reconcileKnowledgeCandidateLoadMore,
+  reconcileKnowledgeCandidatePage1,
+  replaceKnowledgeCandidateByDeliveryId,
+  shouldPreserveDirtyStaleDraft,
+  utf8ByteLength,
+  type ProjectKnowledgeCandidateListState,
+  type ReconcileKnowledgeCandidatePage1Options,
+};
 
 // Constants mirroring internal/hub/project_knowledge_candidates.go & internal/hub/project_work.go.
 export const KNOWLEDGE_CANDIDATE_TITLE_MAX_BYTES = PROJECT_WORK_LIMITS.TITLE_MAX_BYTES;
 export const KNOWLEDGE_CANDIDATE_BODY_MAX_BYTES = PROJECT_WORK_LIMITS.TEXT_MAX_BYTES;
-export const PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX =
-  'codexBridge.projectKnowledgeCandidatePending.v1:';
 export const PROJECT_KNOWLEDGE_CANDIDATE_PENDING_MAX_ENTRIES = 64;
+export const INVALID_CANDIDATE_RESPONSE_CODE = 'INVALID_CANDIDATE_RESPONSE';
 
 export const PROJECT_KNOWLEDGE_CANDIDATE_STATES = ['pending', 'approved', 'rejected'] as const;
 export const PROJECT_KNOWLEDGE_CANDIDATE_BUCKETS = [
@@ -138,7 +172,20 @@ export type StoredPendingKnowledgeCandidateAction =
       createdAt: number;
     };
 
-// Response normalizer.
+export type ParseProjectKnowledgeCandidateOptions = {
+  expectedDeliveryId?: string;
+  expectedState?: ProjectKnowledgeCandidateState;
+};
+
+// Response normalizer & strict wire parsers.
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
 
 function isValidCandidateState(value: unknown): value is ProjectKnowledgeCandidateState {
   return (
@@ -147,8 +194,24 @@ function isValidCandidateState(value: unknown): value is ProjectKnowledgeCandida
   );
 }
 
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function invalidCandidateResponseError(): ProjectWorkApiError {
+  return new ProjectWorkApiError(
+    'Invalid knowledge candidate response',
+    502,
+    INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+}
+
 function normalizeNonNegativeInt(value: unknown): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  return isNonNegativeSafeInt(value) ? value : 0;
 }
 
 export function normalizeProjectKnowledgeCandidate(
@@ -185,6 +248,218 @@ export function normalizeProjectKnowledgeCandidate(
     ...(entryId !== undefined ? { entryId } : {}),
     ...(decidedAt !== undefined ? { decidedAt } : {}),
   };
+}
+
+/**
+ * Strictly validates a Go `store.ProjectKnowledgeCandidate` wire object.
+ * Rejects proxy HTML / empty objects / malformed fields / mismatched IDs or states
+ * with HTTP 502 `INVALID_CANDIDATE_RESPONSE`.
+ */
+export function parseProjectKnowledgeCandidateStrict(
+  raw: unknown,
+  options?: ParseProjectKnowledgeCandidateOptions,
+): ProjectKnowledgeCandidate {
+  if (!isPlainObject(raw)) {
+    throw invalidCandidateResponseError();
+  }
+
+  if (typeof raw.deliveryId !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  const deliveryId = raw.deliveryId.trim();
+  if (!deliveryId) {
+    throw invalidCandidateResponseError();
+  }
+  if (options?.expectedDeliveryId !== undefined) {
+    const expectedDeliveryId = options.expectedDeliveryId.trim();
+    if (!expectedDeliveryId || deliveryId !== expectedDeliveryId) {
+      throw invalidCandidateResponseError();
+    }
+  }
+
+  if (typeof raw.taskId !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  const taskId = raw.taskId.trim();
+  if (!taskId) {
+    throw invalidCandidateResponseError();
+  }
+
+  if (typeof raw.taskTitle !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  if (typeof raw.runId !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  if (!isNonNegativeSafeInt(raw.promptSeq)) {
+    throw invalidCandidateResponseError();
+  }
+
+  let requirementId: string | undefined;
+  if (raw.requirementId !== undefined) {
+    if (typeof raw.requirementId !== 'string') {
+      throw invalidCandidateResponseError();
+    }
+    const trimmedReqId = raw.requirementId.trim();
+    if (trimmedReqId) {
+      requirementId = trimmedReqId;
+    }
+  }
+
+  if (!isNonNegativeSafeInt(raw.requirementVersion)) {
+    throw invalidCandidateResponseError();
+  }
+  if (typeof raw.gitHead !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  if (!isNonNegativeSafeInt(raw.evidenceSeq)) {
+    throw invalidCandidateResponseError();
+  }
+  if (typeof raw.sourceDigest !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  if (!isPositiveSafeInt(raw.acceptedAt)) {
+    throw invalidCandidateResponseError();
+  }
+  if (typeof raw.current !== 'boolean') {
+    throw invalidCandidateResponseError();
+  }
+  if (!isValidCandidateState(raw.state)) {
+    throw invalidCandidateResponseError();
+  }
+  if (options?.expectedState !== undefined && raw.state !== options.expectedState) {
+    throw invalidCandidateResponseError();
+  }
+
+  let entryId: string | undefined;
+  if (raw.entryId !== undefined) {
+    if (typeof raw.entryId !== 'string') {
+      throw invalidCandidateResponseError();
+    }
+    const trimmedEntryId = raw.entryId.trim();
+    if (trimmedEntryId) {
+      entryId = trimmedEntryId;
+    }
+  }
+  if (raw.state === 'approved' && !entryId) {
+    throw invalidCandidateResponseError();
+  }
+
+  let decidedAt: number | undefined;
+  if (raw.decidedAt !== undefined) {
+    if (!isNonNegativeSafeInt(raw.decidedAt)) {
+      throw invalidCandidateResponseError();
+    }
+    if (raw.decidedAt > 0) {
+      decidedAt = raw.decidedAt;
+    }
+  }
+
+  return {
+    deliveryId,
+    taskId,
+    taskTitle: raw.taskTitle,
+    runId: raw.runId.trim(),
+    promptSeq: raw.promptSeq,
+    ...(requirementId !== undefined ? { requirementId } : {}),
+    requirementVersion: raw.requirementVersion,
+    gitHead: raw.gitHead.trim(),
+    evidenceSeq: raw.evidenceSeq,
+    sourceDigest: raw.sourceDigest.trim(),
+    acceptedAt: raw.acceptedAt,
+    current: raw.current,
+    state: raw.state,
+    ...(entryId !== undefined ? { entryId } : {}),
+    ...(decidedAt !== undefined ? { decidedAt } : {}),
+  };
+}
+
+export function parseProjectKnowledgeCandidateListResponse(
+  raw: unknown,
+): ProjectKnowledgeCandidateListPage {
+  if (!isPlainObject(raw)) {
+    throw invalidCandidateResponseError();
+  }
+  if (!Array.isArray(raw.candidates) || typeof raw.nextBeforeId !== 'string') {
+    throw invalidCandidateResponseError();
+  }
+  const seen = new Set<string>();
+  const candidates: ProjectKnowledgeCandidate[] = [];
+  for (const item of raw.candidates) {
+    const parsed = parseProjectKnowledgeCandidateStrict(item);
+    if (seen.has(parsed.deliveryId)) {
+      throw invalidCandidateResponseError();
+    }
+    seen.add(parsed.deliveryId);
+    candidates.push(parsed);
+  }
+  return {
+    candidates,
+    nextBeforeId: raw.nextBeforeId.trim(),
+  };
+}
+
+export function parseProjectKnowledgeCandidateMutationResponse(
+  raw: unknown,
+  expectedDeliveryId: string,
+  expectedState: 'approved' | 'rejected',
+): ProjectKnowledgeCandidate {
+  if (!isPlainObject(raw)) {
+    throw invalidCandidateResponseError();
+  }
+  return parseProjectKnowledgeCandidateStrict(raw.candidate, {
+    expectedDeliveryId,
+    expectedState,
+  });
+}
+
+export function extractAuthoritativeCandidateFromConflictError(
+  err: unknown,
+  expectedDeliveryId: string,
+  conflictKind?: 'stale' | 'decided',
+): ProjectKnowledgeCandidate | null {
+  if (!err || typeof err !== 'object') {
+    return null;
+  }
+  const cleanExpectedId = typeof expectedDeliveryId === 'string' ? expectedDeliveryId.trim() : '';
+  if (!cleanExpectedId) {
+    return null;
+  }
+
+  const record = err as { payload?: unknown; candidate?: unknown };
+  const rawCandidate =
+    isPlainObject(record.payload) && record.payload.candidate !== undefined
+      ? record.payload.candidate
+      : record.candidate;
+  if (rawCandidate === undefined) {
+    return null;
+  }
+
+  let parsed: ProjectKnowledgeCandidate;
+  try {
+    parsed = parseProjectKnowledgeCandidateStrict(rawCandidate, {
+      expectedDeliveryId: cleanExpectedId,
+    });
+  } catch {
+    return null;
+  }
+
+  const effectiveConflictKind: 'stale' | 'decided' | undefined =
+    conflictKind ??
+    (() => {
+      const code = extractKnowledgeCandidateErrorCode(err);
+      if (code === 'KNOWLEDGE_CANDIDATE_STALE') return 'stale';
+      if (code === 'KNOWLEDGE_CANDIDATE_DECIDED') return 'decided';
+      return undefined;
+    })();
+
+  if (effectiveConflictKind === 'decided' && parsed.state === 'pending') {
+    return null;
+  }
+  if (effectiveConflictKind === 'stale' && parsed.state === 'pending' && parsed.current === true) {
+    return null;
+  }
+  return parsed;
 }
 
 // Strict payload builders: return ONLY backend-accepted keys because Go uses DisallowUnknownFields().
@@ -233,16 +508,8 @@ export async function listProjectKnowledgeCandidates(
   if (cursor) params.set('beforeId', cursor);
   const qs = params.toString();
   const basePath = `/api/projects/${encodeURIComponent(projectId)}/knowledge-candidates`;
-  const data = await projectWorkFetch<Partial<ProjectKnowledgeCandidateListPage>>(
-    qs ? `${basePath}?${qs}` : basePath,
-    { signal },
-  );
-  return {
-    candidates: Array.isArray(data.candidates)
-      ? data.candidates.map(normalizeProjectKnowledgeCandidate)
-      : [],
-    nextBeforeId: typeof data.nextBeforeId === 'string' ? data.nextBeforeId : '',
-  };
+  const data = await projectWorkFetch<unknown>(qs ? `${basePath}?${qs}` : basePath, { signal });
+  return parseProjectKnowledgeCandidateListResponse(data);
 }
 
 export async function approveProjectKnowledgeCandidate(
@@ -251,7 +518,7 @@ export async function approveProjectKnowledgeCandidate(
   input: ApproveProjectKnowledgeCandidateInput,
   signal?: AbortSignal,
 ): Promise<ProjectKnowledgeCandidate> {
-  const data = await projectWorkFetch<{ candidate?: ProjectKnowledgeCandidate }>(
+  const data = await projectWorkFetch<unknown>(
     `/api/projects/${encodeURIComponent(projectId)}/knowledge-candidates/${encodeURIComponent(deliveryId)}/approve`,
     {
       method: 'POST',
@@ -259,7 +526,7 @@ export async function approveProjectKnowledgeCandidate(
       signal,
     },
   );
-  return normalizeProjectKnowledgeCandidate(data.candidate);
+  return parseProjectKnowledgeCandidateMutationResponse(data, deliveryId, 'approved');
 }
 
 export async function rejectProjectKnowledgeCandidate(
@@ -267,7 +534,7 @@ export async function rejectProjectKnowledgeCandidate(
   deliveryId: string,
   signal?: AbortSignal,
 ): Promise<ProjectKnowledgeCandidate> {
-  const data = await projectWorkFetch<{ candidate?: ProjectKnowledgeCandidate }>(
+  const data = await projectWorkFetch<unknown>(
     `/api/projects/${encodeURIComponent(projectId)}/knowledge-candidates/${encodeURIComponent(deliveryId)}/reject`,
     {
       method: 'POST',
@@ -275,7 +542,7 @@ export async function rejectProjectKnowledgeCandidate(
       signal,
     },
   );
-  return normalizeProjectKnowledgeCandidate(data.candidate);
+  return parseProjectKnowledgeCandidateMutationResponse(data, deliveryId, 'rejected');
 }
 
 // Older-Hub absent endpoint detection & mutation error classification.
@@ -530,20 +797,6 @@ export function updateKnowledgeCandidateDraft(
   };
 }
 
-export function isKnowledgeCandidateDraftDirty(
-  draft:
-    | Pick<KnowledgeCandidateDraft, 'title' | 'body' | 'templateTitle' | 'templateBody' | 'dirty'>
-    | null
-    | undefined,
-): boolean {
-  if (!draft) return false;
-  return (
-    draft.dirty === true ||
-    draft.title !== draft.templateTitle ||
-    draft.body !== draft.templateBody
-  );
-}
-
 /**
  * Reseeds a draft when switching UI language (or refreshing metadata) ONLY when the
  * draft is still pristine; preserves user-edited `title` and `body` untouched when dirty.
@@ -560,42 +813,7 @@ export function reseedPristineKnowledgeCandidateDraft(
   return createKnowledgeCandidateDraft(candidate, language, options);
 }
 
-// Pagination, state classification, permission predicates, counting & filtering.
-
-export function mergeKnowledgeCandidatesByDeliveryId(
-  existing: ProjectKnowledgeCandidate[],
-  incoming: ProjectKnowledgeCandidate[],
-): ProjectKnowledgeCandidate[] {
-  if (incoming.length === 0) return existing.slice();
-  const result = existing.slice();
-  const indexById = new Map<string, number>();
-  for (let i = 0; i < result.length; i += 1) {
-    indexById.set(result[i].deliveryId, i);
-  }
-  for (const item of incoming) {
-    const idx = indexById.get(item.deliveryId);
-    if (idx !== undefined) {
-      result[idx] = item;
-    } else {
-      indexById.set(item.deliveryId, result.length);
-      result.push(item);
-    }
-  }
-  return result;
-}
-
-export function replaceKnowledgeCandidateByDeliveryId(
-  existing: ProjectKnowledgeCandidate[],
-  updated: ProjectKnowledgeCandidate,
-): ProjectKnowledgeCandidate[] {
-  const idx = existing.findIndex((item) => item.deliveryId === updated.deliveryId);
-  if (idx >= 0) {
-    const next = existing.slice();
-    next[idx] = updated;
-    return next;
-  }
-  return [updated, ...existing];
-}
+// State classification, permission predicates, counting & filtering.
 
 export function classifyKnowledgeCandidateBucket(
   candidate: Pick<ProjectKnowledgeCandidate, 'state' | 'current'>,
@@ -849,24 +1067,6 @@ export function removePendingKnowledgeCandidateAction(
   );
   if (next.length !== existing.length) {
     savePendingKnowledgeCandidateStorage(storage, cleanUserId, next);
-  }
-}
-
-export function clearPendingKnowledgeCandidateStorage(storage: Storage, userId?: string): void {
-  const cleanUserId = userId?.trim();
-  try {
-    if (cleanUserId) {
-      storage.removeItem(PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX + cleanUserId);
-      return;
-    }
-    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
-    for (const key of keys) {
-      if (key?.startsWith(PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX)) {
-        storage.removeItem(key);
-      }
-    }
-  } catch {
-    // Gracefully ignore storage errors during cleanup.
   }
 }
 

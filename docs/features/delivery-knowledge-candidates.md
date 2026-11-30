@@ -20,6 +20,8 @@
 
 批准的标题或正文无效时返回 `400 BAD_KNOWLEDGE`，无效 JSON 请求返回 `400 BAD_REQUEST`。写入归档项目返回 `409 PROJECT_ARCHIVED`，请求其他账号或项目的候选返回 `404 NOT_FOUND`。入口见 `internal/hub/project_knowledge_candidates.go:handleApproveProjectKnowledgeCandidate` 和 `internal/hub/project_knowledge_candidates.go:handleRejectProjectKnowledgeCandidate`。
 
+桌面只在响应验证通过后显示决定。遇到无法核对的成功响应时保留原请求，用户可核对或重试。冲突返回已决定的候选时立即关闭修改入口，返回过期候选时保留同一候选的未保存草稿供查看。后台首屏刷新合并到已加载列表，旧页的草稿与分页位置可以继续使用。
+
 ## 实施步骤
 
 1. 复用项目和交付所有权检查，列出可核对来源。在 SQLite 中原子写入知识版本和决定，支持旧验收记录。

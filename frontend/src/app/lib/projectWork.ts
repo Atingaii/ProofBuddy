@@ -162,15 +162,17 @@ export type ProjectWorkFetchOptions = {
   headers?: Record<string, string>;
 };
 
-export class ProjectWorkApiError extends Error {
+export class ProjectWorkApiError<TPayload = Record<string, unknown>> extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly payload?: TPayload;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, payload?: TPayload) {
     super(message);
     this.name = 'ProjectWorkApiError';
     this.status = status;
     this.code = code;
+    this.payload = payload;
   }
 }
 
@@ -228,7 +230,7 @@ export async function projectWorkFetch<T>(
       (typeof record?.message === 'string' && record.message.trim()) ||
       code ||
       `HTTP ${res.status}`;
-    throw new ProjectWorkApiError(message, res.status, code);
+    throw new ProjectWorkApiError(message, res.status, code, record ?? undefined);
   }
 
   return (body ?? {}) as T;

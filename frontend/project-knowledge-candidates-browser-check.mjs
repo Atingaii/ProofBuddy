@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -396,6 +396,62 @@ function createFixtureBackend() {
       agentId: 'agt_v2',
       cwd: '/workspace/proof-legacy',
       createdAt: now - 7000,
+    },
+    {
+      id: 'prj_conflicts',
+      name: 'Conflict & Legacy Compatibility Project',
+      description: 'Exercises Go 409 authoritative candidate consumption, dirty/pristine stale drafts, and legacy 409 lock.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 7200,
+    },
+    {
+      id: 'prj_strict200',
+      name: 'Strict 200 Guard Project',
+      description: 'Exercises malformed 200 responses on approve, reject, list refresh, and Load more.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 7400,
+    },
+    {
+      id: 'prj_boundary_50',
+      name: 'Exact 50 Boundary Project',
+      description: '50 total candidates + 1 newly arrived delivery on silent refresh.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 7600,
+    },
+    {
+      id: 'prj_boundary_60',
+      name: 'Exact 60 Boundary Project',
+      description: '60 total candidates (50 loaded, cursor = #50) + 1 newly arrived delivery.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 7800,
+    },
+    {
+      id: 'prj_deep_pages',
+      name: 'Deep 13-Page Conflict Project',
+      description: 'Loads 13 pages and triggers Go 409 STALE & DECIDED on pages 12 & 13 with 0 page-walk GETs.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 8000,
+    },
+    {
+      id: 'prj_concurrent_a',
+      name: 'Concurrent Refresh + Load More A',
+      description: 'Silent refresh completes while Load more is held.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 8200,
+    },
+    {
+      id: 'prj_concurrent_b',
+      name: 'Concurrent Refresh + Load More B',
+      description: 'Load more completes while silent refresh with 1 new delivery is held.',
+      agentId: 'agt_v2',
+      cwd: '/workspace/proof-alpha',
+      createdAt: now - 8400,
     },
   ];
 
@@ -1108,6 +1164,100 @@ function createFixtureBackend() {
     ],
   ]);
 
+  function makeCandidate(deliveryId, index, overrides = {}) {
+    const hex = index.toString(16).padStart(4, '0');
+    return {
+      deliveryId,
+      taskId: overrides.taskId || `ptk_gen_${hex}`,
+      taskTitle: overrides.taskTitle || `Generated Task ${deliveryId}`,
+      runId: overrides.runId || 'run_kc_1',
+      promptSeq: overrides.promptSeq ?? index,
+      requirementVersion: overrides.requirementVersion ?? 0,
+      gitHead: overrides.gitHead || `${hex.repeat(10)}`.slice(0, 40),
+      evidenceSeq: overrides.evidenceSeq ?? index + 10,
+      sourceDigest: overrides.sourceDigest || `${hex.repeat(16)}`.slice(0, 64),
+      acceptedAt: overrides.acceptedAt ?? now - index * 10,
+      current: overrides.current ?? true,
+      state: overrides.state ?? 'pending',
+      ...(overrides.requirementId ? { requirementId: overrides.requirementId } : {}),
+      ...(overrides.entryId ? { entryId: overrides.entryId } : {}),
+      ...(overrides.decidedAt ? { decidedAt: overrides.decidedAt } : {}),
+    };
+  }
+
+  candidatesByProject.set('prj_conflicts', [
+    makeCandidate('dlv_c_stale_pristine', 1, { taskTitle: 'Stale Pristine Draft Task' }),
+    makeCandidate('dlv_c_stale_dirty', 2, { taskTitle: 'Stale Dirty Draft Task' }),
+    makeCandidate('dlv_c_refresh_dirty', 3, { taskTitle: 'Silent Refresh Stale Dirty Task' }),
+    makeCandidate('dlv_c_refresh_pristine', 4, { taskTitle: 'Silent Refresh Stale Pristine Task' }),
+    makeCandidate('dlv_c_decided_go', 5, { taskTitle: 'Go 409 Decided Authoritative Task' }),
+    makeCandidate('dlv_c_decided_legacy_held', 6, { taskTitle: 'Legacy 409 Decided Held Fallback Task' }),
+    makeCandidate('dlv_c_decided_legacy_503', 7, { taskTitle: 'Legacy 409 Decided 503 Fallback Task' }),
+  ]);
+
+  candidatesByProject.set('prj_strict200', [
+    makeCandidate('dlv_s200_app_html', 1, { taskTitle: 'Strict 200 Approve HTML Task' }),
+    makeCandidate('dlv_s200_app_empty', 2, { taskTitle: 'Strict 200 Approve Empty Task' }),
+    makeCandidate('dlv_s200_app_wrong_id', 3, { taskTitle: 'Strict 200 Approve Wrong ID Task' }),
+    makeCandidate('dlv_s200_app_wrong_state', 4, { taskTitle: 'Strict 200 Approve Wrong State Task' }),
+    makeCandidate('dlv_s200_rej_wrong_state', 5, { taskTitle: 'Strict 200 Reject Wrong State Task' }),
+    makeCandidate('dlv_s200_rej_html', 6, { taskTitle: 'Strict 200 Reject HTML Task' }),
+    makeCandidate('dlv_s200_keep_storage', 7, { taskTitle: 'Strict 200 Keep Storage Task' }),
+    // Page 2 items (pageSize = 7)
+    makeCandidate('dlv_s200_page2_a', 8, { taskTitle: 'Strict 200 Page 2 Item A' }),
+    makeCandidate('dlv_s200_page2_b', 9, { taskTitle: 'Strict 200 Page 2 Item B' }),
+  ]);
+
+  candidatesByProject.set(
+    'prj_boundary_50',
+    Array.from({ length: 50 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return makeCandidate(`dlv_b50_${num}`, idx + 1, {
+        taskTitle: `Boundary 50 Item #${num}`,
+      });
+    }),
+  );
+
+  candidatesByProject.set(
+    'prj_boundary_60',
+    Array.from({ length: 60 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return makeCandidate(`dlv_b60_${num}`, idx + 1, {
+        taskTitle: `Boundary 60 Item #${num}`,
+      });
+    }),
+  );
+
+  candidatesByProject.set(
+    'prj_deep_pages',
+    Array.from({ length: 39 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return makeCandidate(`dlv_deep_${num}`, idx + 1, {
+        taskTitle: `Deep Page Item #${num}`,
+      });
+    }),
+  );
+
+  candidatesByProject.set(
+    'prj_concurrent_a',
+    Array.from({ length: 8 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return makeCandidate(`dlv_conca_${num}`, idx + 1, {
+        taskTitle: `Concurrent A Item #${num}`,
+      });
+    }),
+  );
+
+  candidatesByProject.set(
+    'prj_concurrent_b',
+    Array.from({ length: 8 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return makeCandidate(`dlv_concb_${num}`, idx + 1, {
+        taskTitle: `Concurrent B Item #${num}`,
+      });
+    }),
+  );
+
   const orchestrationRuns = new Map([
     [
       'run_kc_1',
@@ -1181,12 +1331,33 @@ function createFixtureBackend() {
   };
 
   const faults = {
-    paginateMainAt: 11,
-    paginateSlowAt: 2,
-    paginateArchivedAt: 4,
+    pageSizeByProject: new Map([
+      ['prj_main', 11],
+      ['prj_slow_a', 2],
+      ['prj_archived', 4],
+      ['prj_strict200', 7],
+      ['prj_boundary_50', 50],
+      ['prj_boundary_60', 50],
+      ['prj_deep_pages', 3],
+      ['prj_concurrent_a', 4],
+      ['prj_concurrent_b', 4],
+    ]),
     // Fault triggers by deliveryId:
-    staleConflictDeliveries: new Set(['dlv_stale_runtime']),
-    decidedConflictDeliveries: new Map([['dlv_decided_runtime', 'know_remote_1']]),
+    staleConflictDeliveries: new Set([
+      'dlv_stale_runtime',
+      'dlv_c_stale_pristine',
+      'dlv_c_stale_dirty',
+      'dlv_deep_34',
+    ]),
+    decidedConflictDeliveries: new Map([
+      ['dlv_decided_runtime', 'know_remote_1'],
+      ['dlv_c_decided_go', 'know_go_409_auth'],
+      ['dlv_c_decided_legacy_held', 'know_legacy_held_ok'],
+      ['dlv_c_decided_legacy_503', 'know_legacy_503_ok'],
+      ['dlv_deep_39', 'know_deep_p13_remote'],
+    ]),
+    // Explicit opt-in ONLY for legacy missing-candidate 409 compatibility tests:
+    omitConflictCandidateDeliveries: new Set(),
     archiveConflictDeliveries: new Set(['dlv_arch_conflict_1']),
     fail503ApproveOnce: new Map([
       // Simulates server accepting & committing on first attempt, then returning 503 STORE_ERROR
@@ -1194,6 +1365,10 @@ function createFixtureBackend() {
       ['dlv_retry_approve', { commitBefore503: true, entryId: 'know_idemp_1' }],
     ]),
     fail503RejectOnce: new Set(['dlv_retry_reject']),
+    fail503ListOnce: new Set(),
+    malformed200ApproveOnce: new Map(),
+    malformed200RejectOnce: new Map(),
+    malformed200ListOnce: new Map(),
     holdListGetForProject: null,
     heldListGetResolvers: [],
     holdLoadMoreGetForProject: null,
@@ -1385,6 +1560,59 @@ function createFixtureBackend() {
     }
 
     // --- PB-11 KRV-025.2 Delivery Knowledge Candidates Endpoints ---
+    // Strict Go wire conformance matching internal/hub/project_knowledge_candidates.go
+    // and internal/store/project_knowledge_candidates.go.
+    const conflictJson = (deliveryId, code, message, cand) => {
+      const payload = { code, message };
+      if (!faults.omitConflictCandidateDeliveries.has(deliveryId)) {
+        payload.candidate = structuredClone(cand);
+      }
+      return safeFulfill(route, { status: 409, json: payload });
+    };
+
+    const fulfillMalformed200 = (fault, baseCand) => {
+      if (fault.kind === 'html') {
+        return safeFulfill(route, {
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: '<!doctype html><html><body>Proxy Login Required</body></html>',
+        });
+      }
+      if (fault.kind === 'empty') {
+        return safeFulfill(route, { status: 200, json: {} });
+      }
+      if (fault.kind === 'badCandidate') {
+        return safeFulfill(route, {
+          status: 200,
+          json: { candidates: [{ deliveryId: '', taskId: '' }], nextBeforeId: '' },
+        });
+      }
+      if (fault.kind === 'wrongDeliveryId') {
+        const phantom = {
+          ...structuredClone(baseCand),
+          deliveryId: fault.phantomDeliveryId || 'dlv_phantom_wrong_id',
+          state: fault.phantomState || 'approved',
+          ...(fault.phantomState === 'rejected' ? {} : { entryId: 'know_phantom_1' }),
+          decidedAt: now + seq++,
+        };
+        return safeFulfill(route, { status: 200, json: { candidate: phantom } });
+      }
+      if (fault.kind === 'wrongState') {
+        const wrong = {
+          ...structuredClone(baseCand),
+          state: fault.wrongState || 'rejected',
+          decidedAt: now + seq++,
+        };
+        if (wrong.state === 'approved') {
+          wrong.entryId = 'know_wrong_state_1';
+        } else {
+          delete wrong.entryId;
+        }
+        return safeFulfill(route, { status: 200, json: { candidate: wrong } });
+      }
+      return safeFulfill(route, { status: 200, json: {} });
+    };
+
     const kcListMatch = pathname.match(/^\/api\/projects\/([^/]+)\/knowledge-candidates$/);
     if (kcListMatch && method === 'GET') {
       const projectId = decodeURIComponent(kcListMatch[1]);
@@ -1409,15 +1637,23 @@ function createFixtureBackend() {
         await new Promise((resolve) => faults.heldLoadMoreResolvers.push(resolve));
       }
 
-      const list = candidatesByProject.get(projectId) || [];
-      let pageSize = 50;
-      if (projectId === 'prj_main' && faults.paginateMainAt > 0) {
-        pageSize = faults.paginateMainAt;
-      } else if (projectId === 'prj_slow_a' && faults.paginateSlowAt > 0) {
-        pageSize = faults.paginateSlowAt;
-      } else if (projectId === 'prj_archived' && faults.paginateArchivedAt > 0) {
-        pageSize = faults.paginateArchivedAt;
+      if (faults.fail503ListOnce.has(projectId)) {
+        faults.fail503ListOnce.delete(projectId);
+        return errorJson(503, 'STORE_ERROR', 'simulated transient 503 on candidate list');
       }
+
+      const listMalformed = faults.malformed200ListOnce.get(projectId);
+      if (
+        listMalformed &&
+        (!listMalformed.onlyLoadMore || Boolean(beforeId)) &&
+        (!listMalformed.onlyPage1 || !beforeId)
+      ) {
+        faults.malformed200ListOnce.delete(projectId);
+        return fulfillMalformed200(listMalformed, null);
+      }
+
+      const list = candidatesByProject.get(projectId) || [];
+      const pageSize = faults.pageSizeByProject.get(projectId) || 50;
       const page = paginateCandidates(list, beforeId, pageSize);
       return safeFulfill(route, {
         status: 200,
@@ -1451,6 +1687,14 @@ function createFixtureBackend() {
         body: structuredClone(body),
       });
 
+      // Precedence step 1 (Go handleApproveProjectKnowledgeCandidate): BAD_KNOWLEDGE validation
+      const titleBytes = Buffer.byteLength(body.title, 'utf8');
+      const bodyBytes = Buffer.byteLength(body.body, 'utf8');
+      if (!body.title || titleBytes > 480 || !body.body || bodyBytes > 32768) {
+        return errorJson(400, 'BAD_KNOWLEDGE', 'supply a valid title and knowledge body');
+      }
+
+      // Precedence step 2 (Go activeProject): project 404 / archived 409
       const project = findProject(projectId);
       if (!project) return errorJson(404, 'NOT_FOUND', 'project not found');
 
@@ -1459,58 +1703,82 @@ function createFixtureBackend() {
         project.archivedAt = now - 5;
         return errorJson(409, 'PROJECT_ARCHIVED', 'project is archived');
       }
-
       if (project.archivedAt && project.archivedAt > 0) {
         return errorJson(409, 'PROJECT_ARCHIVED', 'project is archived');
       }
 
+      // Precedence step 3 (Go scanProjectKnowledgeCandidate): candidate 404
       const cand = findCandidate(projectId, deliveryId);
       if (!cand) return errorJson(404, 'NOT_FOUND', 'candidate not found');
 
-      if (faults.staleConflictDeliveries.has(deliveryId)) {
-        faults.staleConflictDeliveries.delete(deliveryId);
-        cand.current = false;
-        return errorJson(
-          409,
-          'KNOWLEDGE_CANDIDATE_STALE',
-          'this delivery belongs to an earlier requirement version',
-        );
+      const malformedApprove = faults.malformed200ApproveOnce.get(deliveryId);
+      if (malformedApprove) {
+        faults.malformed200ApproveOnce.delete(deliveryId);
+        return fulfillMalformed200(malformedApprove, cand);
       }
 
+      // Simulate concurrent remote mutations before applying Go DecideProjectKnowledgeCandidate precedence
       if (faults.decidedConflictDeliveries.has(deliveryId)) {
         const remoteEntryId = faults.decidedConflictDeliveries.get(deliveryId);
         faults.decidedConflictDeliveries.delete(deliveryId);
         cand.state = 'approved';
         cand.entryId = remoteEntryId;
         cand.decidedAt = now + seq++;
-        return errorJson(
-          409,
-          'KNOWLEDGE_CANDIDATE_DECIDED',
-          'knowledge candidate already has a different decision',
-        );
+      }
+      if (faults.staleConflictDeliveries.has(deliveryId)) {
+        faults.staleConflictDeliveries.delete(deliveryId);
+        cand.current = false;
       }
 
-      // Check idempotent replay against committed approval text
+      // Precedence step 4 (Go DecideProjectKnowledgeCandidate): state !== 'pending' idempotent/decided BEFORE !current stale
       const existingApproved = approvedDecisionTextByDelivery.get(deliveryId);
-      if (existingApproved) {
-        if (existingApproved.title === body.title && existingApproved.body === body.body) {
-          cand.state = 'approved';
-          cand.entryId = existingApproved.entryId;
-          cand.decidedAt = existingApproved.decidedAt;
+      if (cand.state !== 'pending') {
+        if (cand.state !== 'approved') {
+          return conflictJson(
+            deliveryId,
+            'KNOWLEDGE_CANDIDATE_DECIDED',
+            'this knowledge candidate already has a different decision',
+            cand,
+          );
+        }
+        if (
+          existingApproved &&
+          existingApproved.title === body.title &&
+          existingApproved.body === body.body
+        ) {
           return safeFulfill(route, { status: 200, json: { candidate: structuredClone(cand) } });
         }
-        return errorJson(
-          409,
+        return conflictJson(
+          deliveryId,
           'KNOWLEDGE_CANDIDATE_DECIDED',
-          'knowledge candidate already approved with different text',
+          'this knowledge candidate already has a different decision',
+          cand,
+        );
+      }
+      // Simulated pre-503 committed approval (test 6 reload scenario where list stayed pending until replay)
+      if (existingApproved) {
+        cand.state = 'approved';
+        cand.entryId = existingApproved.entryId;
+        cand.decidedAt = existingApproved.decidedAt;
+        if (existingApproved.title === body.title && existingApproved.body === body.body) {
+          return safeFulfill(route, { status: 200, json: { candidate: structuredClone(cand) } });
+        }
+        return conflictJson(
+          deliveryId,
+          'KNOWLEDGE_CANDIDATE_DECIDED',
+          'this knowledge candidate already has a different decision',
+          cand,
         );
       }
 
-      if (cand.state !== 'pending') {
-        return errorJson(409, 'KNOWLEDGE_CANDIDATE_DECIDED', 'candidate already decided');
-      }
+      // Precedence step 5 (Go DecideProjectKnowledgeCandidate): !current stale check
       if (!cand.current) {
-        return errorJson(409, 'KNOWLEDGE_CANDIDATE_STALE', 'candidate is stale');
+        return conflictJson(
+          deliveryId,
+          'KNOWLEDGE_CANDIDATE_STALE',
+          'this delivery belongs to an earlier task requirement version',
+          cand,
+        );
       }
 
       const fail503 = faults.fail503ApproveOnce.get(deliveryId);
@@ -1533,6 +1801,7 @@ function createFixtureBackend() {
         return errorJson(503, 'STORE_ERROR', 'simulated transient 503 after commit');
       }
 
+      // Precedence step 6: commit
       const decidedAt = now + seq++;
       const entryId = `know_approved_${seq++}`;
       cand.state = 'approved';
@@ -1563,6 +1832,12 @@ function createFixtureBackend() {
 
       calls.rejectPosts.push({ projectId, deliveryId, rawBody, contentType });
 
+      // Precedence step 1 (Go handleRejectProjectKnowledgeCandidate): exact `{}` validation
+      if (rawBody !== '{}') {
+        return errorJson(400, 'BAD_REQUEST', 'send an empty JSON object');
+      }
+
+      // Precedence step 2 (Go activeProject): project 404 / archived 409
       const project = findProject(projectId);
       if (!project) return errorJson(404, 'NOT_FOUND', 'project not found');
       if (faults.archiveConflictDeliveries.has(deliveryId)) {
@@ -1574,20 +1849,36 @@ function createFixtureBackend() {
         return errorJson(409, 'PROJECT_ARCHIVED', 'project is archived');
       }
 
+      // Precedence step 3 (Go scanProjectKnowledgeCandidate): candidate 404
       const cand = findCandidate(projectId, deliveryId);
       if (!cand) return errorJson(404, 'NOT_FOUND', 'candidate not found');
 
+      const malformedReject = faults.malformed200RejectOnce.get(deliveryId);
+      if (malformedReject) {
+        faults.malformed200RejectOnce.delete(deliveryId);
+        return fulfillMalformed200(malformedReject, cand);
+      }
+
+      // Simulate concurrent remote decision before Go precedence check
       if (faults.decidedConflictDeliveries.has(deliveryId)) {
         const remoteEntryId = faults.decidedConflictDeliveries.get(deliveryId);
         faults.decidedConflictDeliveries.delete(deliveryId);
         cand.state = 'approved';
         cand.entryId = remoteEntryId;
         cand.decidedAt = now + seq++;
-        return errorJson(
-          409,
-          'KNOWLEDGE_CANDIDATE_DECIDED',
-          'knowledge candidate already has a different decision',
-        );
+      }
+
+      // Precedence step 4 (Go DecideProjectKnowledgeCandidate): state !== 'pending' idempotent/decided
+      if (cand.state !== 'pending') {
+        if (cand.state !== 'rejected') {
+          return conflictJson(
+            deliveryId,
+            'KNOWLEDGE_CANDIDATE_DECIDED',
+            'this knowledge candidate already has a different decision',
+            cand,
+          );
+        }
+        return safeFulfill(route, { status: 200, json: { candidate: structuredClone(cand) } });
       }
 
       if (faults.fail503RejectOnce.has(deliveryId)) {
@@ -1595,10 +1886,7 @@ function createFixtureBackend() {
         return errorJson(503, 'STORE_ERROR', 'simulated transient 503 on reject');
       }
 
-      if (cand.state === 'approved') {
-        return errorJson(409, 'KNOWLEDGE_CANDIDATE_DECIDED', 'candidate already approved');
-      }
-
+      // Precedence step 5: commit (rejecting !current stale candidates is explicitly permitted by Go)
       cand.state = 'rejected';
       delete cand.entryId;
       cand.decidedAt = cand.decidedAt || now + seq++;
@@ -1620,11 +1908,69 @@ function createFixtureBackend() {
     DIGEST_APPROVE_1,
     projects,
     candidatesByProject,
+    makeCandidate,
     calls,
     faults,
     handleApi,
     handleWebSocket,
   };
+}
+
+async function assertScratchBundleIsolation(serveDir) {
+  const indexHtml = await readFile(path.join(serveDir, 'index.html'), 'utf8');
+  const htmlEntryFiles = Array.from(
+    indexHtml.matchAll(/\/assets\/(index-[^"']+\.js)/g),
+    (match) => match[1],
+  );
+  const assetsDir = path.join(serveDir, 'assets');
+  const entries = await readdir(assetsDir);
+  const entryJsFiles = htmlEntryFiles.length > 0
+    ? htmlEntryFiles
+    : entries.filter((name) => /^index-.*\.js$/.test(name));
+  assert.ok(
+    entryJsFiles.length > 0,
+    `Expected at least one entry chunk index-*.js under ${assetsDir}, found: ${JSON.stringify(entries)}`,
+  );
+
+  for (const fileName of entryJsFiles) {
+    const content = await readFile(path.join(assetsDir, fileName), 'utf8');
+    for (const forbidden of [
+      'buildKnowledgeCandidateProposalTemplate',
+      'parseProjectKnowledgeCandidateListResponse',
+      'Invalid knowledge candidate response',
+      'Proposal draft (not yet approved project knowledge',
+      'INVALID_CANDIDATE_RESPONSE',
+    ]) {
+      assert.equal(
+        content.includes(forbidden),
+        false,
+        `Entry chunk ${fileName} must NOT bundle projectKnowledgeCandidates symbol/string "${forbidden}"`,
+      );
+    }
+  }
+
+  // Non-vacuous check: verify a lazy chunk (not the entry chunk) actually contains the built KC module.
+  const entrySet = new Set(entryJsFiles);
+  const lazyJsFiles = entries.filter((name) => name.endsWith('.js') && !entrySet.has(name));
+  let foundLazyKcChunk = false;
+  for (const fileName of lazyJsFiles) {
+    const content = await readFile(path.join(assetsDir, fileName), 'utf8');
+    if (
+      content.includes('Invalid knowledge candidate response') &&
+      content.includes('Proposal draft (not yet approved project knowledge')
+    ) {
+      foundLazyKcChunk = true;
+      break;
+    }
+  }
+  assert.equal(
+    foundLazyKcChunk,
+    true,
+    `Expected a lazy chunk (not entry chunk ${entryJsFiles.join(', ')}) under ${assetsDir} to contain the Knowledge Candidates module`,
+  );
+  console.log(
+    `[pass][FIXTURE] 0. Scratch production bundle isolation verified (entry ${entryJsFiles.join(', ')} excludes Knowledge Candidates module; lazy chunk present)`,
+  );
 }
 
 async function main() {
@@ -1655,6 +2001,7 @@ async function main() {
     if (!process.env.TEST_STATIC_DIR) {
       await buildIsolatedFrontendBundle(distDir);
     }
+    await assertScratchBundleIsolation(serveDir);
     staticServer = await startStaticSpaServer(serveDir);
 
     const executablePath = resolveExecutablePath();
@@ -2128,7 +2475,7 @@ async function main() {
     assert.equal(fixture.calls.rejectPosts.at(-1).deliveryId, 'dlv_stale_preloaded');
     assert.equal(fixture.calls.rejectPosts.at(-1).rawBody, '{}');
 
-    // 5b. Runtime 409 KNOWLEDGE_CANDIDATE_STALE with preserved read-only dirty draft
+    // 5b. Runtime Go 409 KNOWLEDGE_CANDIDATE_STALE with authoritative candidate & preserved dirty draft (0 GETs)
     if ((await page.getByTestId('work-kc-editor-dlv_stale_runtime').count()) === 0) {
       await page.getByTestId('work-kc-toggle-editor-dlv_stale_runtime').click();
       await page.getByTestId('work-kc-editor-dlv_stale_runtime').waitFor({ state: 'visible' });
@@ -2138,6 +2485,7 @@ async function main() {
     await page.getByTestId('work-kc-title-input-dlv_stale_runtime').fill(stalePreservedTitle);
     await page.getByTestId('work-kc-body-input-dlv_stale_runtime').fill(stalePreservedBody);
 
+    const getsBefore5bStale = fixture.calls.candidateListGets.length;
     await withExpectedHttpStatuses([409], async () => {
       await page.getByTestId('work-kc-approve-btn-dlv_stale_runtime').click();
       await page
@@ -2153,6 +2501,7 @@ async function main() {
     await page
       .getByTestId('work-kc-stale-banner-dlv_stale_runtime')
       .waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_stale_runtime').count(), 0);
     await page
       .getByTestId('work-kc-preserved-draft-dlv_stale_runtime')
       .waitFor({ state: 'visible' });
@@ -2161,8 +2510,15 @@ async function main() {
       .innerText();
     assert.ok(preservedDraftText.includes(stalePreservedTitle));
     assert.ok(preservedDraftText.includes(stalePreservedBody));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBefore5bStale,
+      'Go 409 KNOWLEDGE_CANDIDATE_STALE with authoritative candidate must issue 0 GET /knowledge-candidates requests',
+    );
 
-    // 5c. Runtime 409 KNOWLEDGE_CANDIDATE_DECIDED -> auto-refreshes to authoritative approved state
+    // 5c. Runtime Go 409 KNOWLEDGE_CANDIDATE_DECIDED -> consumes authoritative approved candidate in place (0 GETs)
+    const getsBefore5cDecided = fixture.calls.candidateListGets.length;
     await withExpectedHttpStatuses([409], async () => {
       await page.getByTestId('work-kc-reject-btn-dlv_decided_runtime').click();
       await page
@@ -2181,6 +2537,12 @@ async function main() {
     assert.equal(
       (await page.getByTestId('work-kc-entry-id-dlv_decided_runtime').innerText()).trim(),
       'know_remote_1',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBefore5cDecided,
+      'Go 409 KNOWLEDGE_CANDIDATE_DECIDED with authoritative candidate must issue 0 GET /knowledge-candidates requests',
     );
 
     // 5d. Runtime 409 PROJECT_ARCHIVED on prj_archive_conflict -> surfaces error & reloads archived read-only
@@ -2359,7 +2721,7 @@ async function main() {
 
     // Verify zero duplicate cards across pages
     const loadedCardIds = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('[data-testid^="work-kc-card-"]')).map((el) =>
+      Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) =>
         el.getAttribute('data-testid'),
       ),
     );
@@ -2404,7 +2766,7 @@ async function main() {
       );
       await pill.click();
       const renderedCards = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('[data-testid^="work-kc-card-"]')).map((el) => ({
+        Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) => ({
           id: el.getAttribute('data-testid'),
           bucket: el.getAttribute('data-candidate-bucket'),
         })),
@@ -2536,10 +2898,651 @@ async function main() {
     );
 
     // =========================================================================
-    // 10. Verifier Regressions: Page-2 Conflict Walk, Manual Refresh 503 Error Clear,
+    // 11. Go 409 Authoritative Consumption, Pristine vs Dirty Stale Draft Scoping,
+    //     & Legacy Missing-Candidate 409 DECIDED Immediate Active-Control Lockdown
+    // =========================================================================
+    await page.getByTestId('work-project-item-prj_conflicts').click();
+    await page.getByTestId('work-kc-card-dlv_c_stale_pristine').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-card-dlv_c_decided_legacy_503').waitFor({ state: 'visible' });
+
+    // 11a. Pristine draft + Go 409 STALE -> 0 GETs, editor closes, NO preserved-draft block rendered
+    if ((await page.getByTestId('work-kc-editor-dlv_c_stale_pristine').count()) === 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_c_stale_pristine').click();
+      await page.getByTestId('work-kc-editor-dlv_c_stale_pristine').waitFor({ state: 'visible' });
+    }
+    const getsBeforePristineStale = fixture.calls.candidateListGets.length;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-approve-btn-dlv_c_stale_pristine').click();
+      await page.getByTestId('work-kc-card-error-dlv_c_stale_pristine').waitFor({ state: 'visible' });
+    });
+    await page.getByTestId('work-kc-stale-banner-dlv_c_stale_pristine').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_c_stale_pristine').count(), 0);
+    assert.equal(
+      await page.getByTestId('work-kc-preserved-draft-dlv_c_stale_pristine').count(),
+      0,
+      'Pristine draft must NOT be rendered as a preserved stale draft after 409 STALE',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBeforePristineStale,
+      'Go 409 STALE with authoritative candidate must issue 0 GET /knowledge-candidates requests',
+    );
+
+    // 11b. Dirty draft + Go 409 STALE -> 0 GETs, dirty draft preserved read-only
+    await page.getByTestId('work-kc-toggle-editor-dlv_c_stale_dirty').click();
+    await page.getByTestId('work-kc-editor-dlv_c_stale_dirty').waitFor({ state: 'visible' });
+    const scopedDirtyTitle = 'Scoped Dirty Stale Title';
+    const scopedDirtyBody = 'Scoped dirty stale body that must NOT leak across project switches.';
+    await page.getByTestId('work-kc-title-input-dlv_c_stale_dirty').fill(scopedDirtyTitle);
+    await page.getByTestId('work-kc-body-input-dlv_c_stale_dirty').fill(scopedDirtyBody);
+
+    const getsBeforeDirtyStale = fixture.calls.candidateListGets.length;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-approve-btn-dlv_c_stale_dirty').click();
+      await page.getByTestId('work-kc-card-error-dlv_c_stale_dirty').waitFor({ state: 'visible' });
+    });
+    await page.getByTestId('work-kc-stale-banner-dlv_c_stale_dirty').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-preserved-draft-dlv_c_stale_dirty').waitFor({ state: 'visible' });
+    const dirtyPreserved11 = await page
+      .getByTestId('work-kc-preserved-draft-dlv_c_stale_dirty')
+      .innerText();
+    assert.ok(dirtyPreserved11.includes(scopedDirtyTitle));
+    assert.ok(dirtyPreserved11.includes(scopedDirtyBody));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(fixture.calls.candidateListGets.length, getsBeforeDirtyStale);
+
+    // 11c. Silent refresh transitioning pending_current -> pending_stale closes editors,
+    //      preserves dirty draft, and drops pristine draft
+    await page.getByTestId('work-kc-toggle-editor-dlv_c_refresh_dirty').click();
+    await page.getByTestId('work-kc-editor-dlv_c_refresh_dirty').waitFor({ state: 'visible' });
+    await page.getByTestId('work-kc-title-input-dlv_c_refresh_dirty').fill('Refresh Dirty Stale Title');
+    await page.getByTestId('work-kc-toggle-editor-dlv_c_refresh_pristine').click();
+    await page.getByTestId('work-kc-editor-dlv_c_refresh_pristine').waitFor({ state: 'visible' });
+
+    const conflictsList = fixture.candidatesByProject.get('prj_conflicts') || [];
+    conflictsList.find((c) => c.deliveryId === 'dlv_c_refresh_dirty').current = false;
+    conflictsList.find((c) => c.deliveryId === 'dlv_c_refresh_pristine').current = false;
+    await page.getByTestId('work-refresh-btn').click();
+    await waitUntil(
+      async () =>
+        (await page
+          .getByTestId('work-kc-card-dlv_c_refresh_dirty')
+          .getAttribute('data-candidate-bucket')) === 'pending_stale' &&
+        (await page
+          .getByTestId('work-kc-card-dlv_c_refresh_pristine')
+          .getAttribute('data-candidate-bucket')) === 'pending_stale',
+      'Silent refresh should transition both candidates to pending_stale',
+    );
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_c_refresh_dirty').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_c_refresh_pristine').count(), 0);
+    await page.getByTestId('work-kc-preserved-draft-dlv_c_refresh_dirty').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-kc-preserved-draft-dlv_c_refresh_pristine').count(),
+      0,
+      'Pristine draft transitioning to pending_stale on silent refresh must NOT render preserved draft',
+    );
+
+    // 11d. Dirty stale draft scoping: cleared on project switch and never bleeds into another project
+    await page.getByTestId('work-project-item-prj_fast_b').click();
+    await page.getByTestId('work-kc-card-dlv_fast_b_1').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('work-kc-preserved-draft-dlv_c_stale_dirty').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-card-dlv_c_stale_dirty').count(), 0);
+
+    await page.getByTestId('work-project-item-prj_conflicts').click();
+    await page.getByTestId('work-kc-card-dlv_c_stale_dirty').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-kc-preserved-draft-dlv_c_stale_dirty').count(),
+      0,
+      'Dirty stale draft must be cleared after switching away and back to the project',
+    );
+
+    // 11e. Go 409 DECIDED consumes authoritative candidate in place with 0 GETs
+    if ((await page.getByTestId('work-kc-editor-dlv_c_decided_go').count()) === 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_c_decided_go').click();
+      await page.getByTestId('work-kc-editor-dlv_c_decided_go').waitFor({ state: 'visible' });
+    }
+    await page.getByTestId('work-kc-title-input-dlv_c_decided_go').fill('Conflicting Local Title');
+    const getsBeforeGoDecided = fixture.calls.candidateListGets.length;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-approve-btn-dlv_c_decided_go').click();
+      await page.getByTestId('work-kc-card-error-dlv_c_decided_go').waitFor({ state: 'visible' });
+    });
+    assert.equal(
+      await page.getByTestId('work-kc-card-error-dlv_c_decided_go').getAttribute('data-error-code'),
+      'KNOWLEDGE_CANDIDATE_DECIDED',
+    );
+    await page.getByTestId('work-kc-approved-banner-dlv_c_decided_go').waitFor({ state: 'visible' });
+    assert.equal(
+      (await page.getByTestId('work-kc-entry-id-dlv_c_decided_go').innerText()).trim(),
+      'know_go_409_auth',
+    );
+    assert.equal(await page.getByTestId('work-kc-approve-btn-dlv_c_decided_go').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-reject-btn-dlv_c_decided_go').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_c_decided_go').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-proposal-banner-dlv_c_decided_go').count(), 0);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBeforeGoDecided,
+      'Go 409 DECIDED with authoritative candidate must issue 0 GET /knowledge-candidates requests',
+    );
+
+    // 11f. Legacy missing-candidate 409 DECIDED stops active controls IMMEDIATELY while fallback GET is held
+    fixture.faults.omitConflictCandidateDeliveries.add('dlv_c_decided_legacy_held');
+    fixture.faults.holdListGetForProject = 'prj_conflicts';
+    if ((await page.getByTestId('work-kc-editor-dlv_c_decided_legacy_held').count()) === 0) {
+      await page.getByTestId('work-kc-toggle-editor-dlv_c_decided_legacy_held').click();
+      await page.getByTestId('work-kc-editor-dlv_c_decided_legacy_held').waitFor({ state: 'visible' });
+    }
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-approve-btn-dlv_c_decided_legacy_held').click();
+      await page
+        .getByTestId('work-kc-card-error-dlv_c_decided_legacy_held')
+        .waitFor({ state: 'visible' });
+      await waitUntil(
+        () => fixture.faults.heldListGetResolvers.length > 0,
+        'Expected fallback GET for legacy missing-candidate 409 DECIDED to be held',
+      );
+    });
+    // While fallback GET is STILL held, active controls MUST already be stopped!
+    assert.equal(await page.getByTestId('work-kc-approve-btn-dlv_c_decided_legacy_held').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-reject-btn-dlv_c_decided_legacy_held').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-proposal-banner-dlv_c_decided_legacy_held').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_c_decided_legacy_held').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-uncertain-banner-dlv_c_decided_legacy_held').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-proposal-badge-dlv_c_decided_legacy_held').count(), 0);
+
+    fixture.faults.holdListGetForProject = null;
+    for (const resolve of fixture.faults.heldListGetResolvers.splice(0)) resolve();
+    await waitUntil(
+      async () =>
+        (await page
+          .getByTestId('work-kc-card-dlv_c_decided_legacy_held')
+          .getAttribute('data-candidate-state')) === 'approved',
+      'Legacy 409 DECIDED should reconcile to approved once fallback GET finishes',
+    );
+    assert.equal(
+      (await page.getByTestId('work-kc-entry-id-dlv_c_decided_legacy_held').innerText()).trim(),
+      'know_legacy_held_ok',
+    );
+
+    // 11g. Legacy missing-candidate 409 DECIDED keeps active controls stopped even when fallback GET returns 503,
+    //      and reconciles cleanly when user clicks conflict Refresh!
+    fixture.faults.omitConflictCandidateDeliveries.add('dlv_c_decided_legacy_503');
+    fixture.faults.fail503ListOnce.add('prj_conflicts');
+    await withExpectedHttpStatuses([409, 503], async () => {
+      await page.getByTestId('work-kc-reject-btn-dlv_c_decided_legacy_503').click();
+      await page
+        .getByTestId('work-kc-card-error-dlv_c_decided_legacy_503')
+        .waitFor({ state: 'visible' });
+      await page.getByTestId('work-kc-error').waitFor({ state: 'visible' });
+    });
+    assert.equal(await page.getByTestId('work-kc-approve-btn-dlv_c_decided_legacy_503').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-reject-btn-dlv_c_decided_legacy_503').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-proposal-banner-dlv_c_decided_legacy_503').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_c_decided_legacy_503').count(), 0);
+
+    await page.getByTestId('work-kc-card-error-retry-dlv_c_decided_legacy_503').click();
+    await waitUntil(
+      async () =>
+        (await page
+          .getByTestId('work-kc-card-dlv_c_decided_legacy_503')
+          .getAttribute('data-candidate-state')) === 'approved',
+      'Legacy 409 DECIDED should reconcile after retrying failed 503 fallback',
+    );
+    assert.equal(
+      (await page.getByTestId('work-kc-entry-id-dlv_c_decided_legacy_503').innerText()).trim(),
+      'know_legacy_503_ok',
+    );
+    console.log(
+      '[pass][FIXTURE] 11. Go 409 authoritative consumption (0 GETs), pristine vs dirty stale draft scoping, & legacy missing-candidate 409 DECIDED lockdown (held + 503 fallback) verified',
+    );
+
+    // =========================================================================
+    // 12. Strict 200 Malformed Responses (HTML, {}, Wrong deliveryId, Wrong state)
+    //     on Approve, Reject, List Refresh, & Load More
+    // =========================================================================
+    await page.getByTestId('work-project-item-prj_strict200').click();
+    await page.getByTestId('work-kc-card-dlv_s200_app_html').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    const approveMalformedCases = [
+      { id: 'dlv_s200_app_html', fault: { kind: 'html' } },
+      { id: 'dlv_s200_app_empty', fault: { kind: 'empty' } },
+      {
+        id: 'dlv_s200_app_wrong_id',
+        fault: { kind: 'wrongDeliveryId', phantomDeliveryId: 'dlv_phantom_wrong_id' },
+      },
+      { id: 'dlv_s200_app_wrong_state', fault: { kind: 'wrongState', wrongState: 'rejected' } },
+    ];
+    for (const tc of approveMalformedCases) {
+      fixture.faults.malformed200ApproveOnce.set(tc.id, tc.fault);
+      if ((await page.getByTestId(`work-kc-editor-${tc.id}`).count()) === 0) {
+        await page.getByTestId(`work-kc-toggle-editor-${tc.id}`).click();
+        await page.getByTestId(`work-kc-editor-${tc.id}`).waitFor({ state: 'visible' });
+      }
+      const expectedTitle = `Strict 200 Title ${tc.id}`;
+      const expectedBody = `Strict 200 verified body for ${tc.id}.`;
+      await page.getByTestId(`work-kc-title-input-${tc.id}`).fill(expectedTitle);
+      await page.getByTestId(`work-kc-body-input-${tc.id}`).fill(expectedBody);
+
+      await page.getByTestId(`work-kc-approve-btn-${tc.id}`).click();
+      await page.getByTestId(`work-kc-card-error-${tc.id}`).waitFor({ state: 'visible' });
+      assert.equal(
+        await page.getByTestId(`work-kc-card-error-${tc.id}`).getAttribute('data-error-code'),
+        'INVALID_CANDIDATE_RESPONSE',
+        `Approve malformed (${tc.fault.kind}) must surface INVALID_CANDIDATE_RESPONSE`,
+      );
+      await page.getByTestId(`work-kc-uncertain-banner-${tc.id}`).waitFor({ state: 'visible' });
+      assert.equal(
+        await page.getByTestId(`work-kc-card-${tc.id}`).getAttribute('data-candidate-state'),
+        'pending',
+      );
+      assert.equal(await page.getByTestId(`work-kc-editor-${tc.id}`).count(), 1);
+      assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+      assert.equal(await page.getByTestId('work-kc-card-dlv_phantom_wrong_id').count(), 0);
+
+      const stored = await page.evaluate(
+        (k) => JSON.parse(window.sessionStorage.getItem(k) || 'null'),
+        PENDING_STORAGE_KEY,
+      );
+      assert.ok(
+        Array.isArray(stored) &&
+          stored.some(
+            (entry) =>
+              entry.deliveryId === tc.id &&
+              entry.kind === 'approve' &&
+              entry.payload?.title === expectedTitle &&
+              entry.payload?.body === expectedBody,
+          ),
+        `Malformed 200 approve (${tc.fault.kind}) must retain sessionStorage retry entry`,
+      );
+
+      // Subsequent retry recovers cleanly
+      await page.getByTestId(`work-kc-retry-approve-${tc.id}`).click();
+      await page.getByTestId(`work-kc-approved-banner-${tc.id}`).waitFor({ state: 'visible' });
+      assert.equal(await page.getByTestId(`work-kc-uncertain-banner-${tc.id}`).count(), 0);
+      assert.equal(await page.getByTestId(`work-kc-card-error-${tc.id}`).count(), 0);
+    }
+
+    // Reject malformed 200 (wrong state & proxy HTML) -> INVALID_CANDIDATE_RESPONSE, storage retained, retry recovers
+    for (const tc of [
+      { id: 'dlv_s200_rej_wrong_state', fault: { kind: 'wrongState', wrongState: 'approved' } },
+      { id: 'dlv_s200_rej_html', fault: { kind: 'html' } },
+    ]) {
+      fixture.faults.malformed200RejectOnce.set(tc.id, tc.fault);
+      await page.getByTestId(`work-kc-reject-btn-${tc.id}`).click();
+      await page.getByTestId(`work-kc-card-error-${tc.id}`).waitFor({ state: 'visible' });
+      assert.equal(
+        await page.getByTestId(`work-kc-card-error-${tc.id}`).getAttribute('data-error-code'),
+        'INVALID_CANDIDATE_RESPONSE',
+      );
+      await page.getByTestId(`work-kc-uncertain-banner-${tc.id}`).waitFor({ state: 'visible' });
+      assert.equal(
+        await page.getByTestId(`work-kc-card-${tc.id}`).getAttribute('data-candidate-state'),
+        'pending',
+      );
+      assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+      const stored = await page.evaluate(
+        (k) => JSON.parse(window.sessionStorage.getItem(k) || 'null'),
+        PENDING_STORAGE_KEY,
+      );
+      assert.ok(
+        Array.isArray(stored) &&
+          stored.some((entry) => entry.deliveryId === tc.id && entry.kind === 'reject'),
+        `Malformed 200 reject (${tc.fault.kind}) must retain sessionStorage retry entry`,
+      );
+      await page.getByTestId(`work-kc-retry-reject-${tc.id}`).click();
+      await page.getByTestId(`work-kc-rejected-banner-${tc.id}`).waitFor({ state: 'visible' });
+      assert.equal(await page.getByTestId(`work-kc-uncertain-banner-${tc.id}`).count(), 0);
+    }
+
+    // Seed a pending reject in sessionStorage on dlv_s200_keep_storage so we prove list/Load more malformed 200s
+    // preserve BOTH the rendered list AND sessionStorage!
+    fixture.faults.fail503RejectOnce.add('dlv_s200_keep_storage');
+    await withExpectedHttpStatuses([503], async () => {
+      await page.getByTestId('work-kc-reject-btn-dlv_s200_keep_storage').click();
+      await page.getByTestId('work-kc-uncertain-banner-dlv_s200_keep_storage').waitFor({ state: 'visible' });
+    });
+
+    // Silent list refresh returning 200 {} -> INVALID_CANDIDATE_RESPONSE, list NOT wiped, storage intact
+    fixture.faults.malformed200ListOnce.set('prj_strict200', { kind: 'empty', onlyPage1: true });
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-error').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-kc-error').getAttribute('data-error-code'),
+      'INVALID_CANDIDATE_RESPONSE',
+    );
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+    assert.ok(
+      (await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY))?.includes(
+        'dlv_s200_keep_storage',
+      ),
+    );
+
+    // Manual list refresh returning 200 HTML -> INVALID_CANDIDATE_RESPONSE, list NOT wiped, storage intact
+    fixture.faults.malformed200ListOnce.set('prj_strict200', { kind: 'html', onlyPage1: true });
+    await page.getByTestId('work-kc-refresh-btn').click();
+    await waitUntil(
+      async () =>
+        (await page.getByTestId('work-kc-error').getAttribute('data-error-code')) ===
+        'INVALID_CANDIDATE_RESPONSE',
+    );
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+    assert.ok(
+      (await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY))?.includes(
+        'dlv_s200_keep_storage',
+      ),
+    );
+
+    // Load more returning 200 malformed candidate -> INVALID_CANDIDATE_RESPONSE, list NOT wiped, cursor kept, retry loads page 2
+    fixture.faults.malformed200ListOnce.set('prj_strict200', {
+      kind: 'badCandidate',
+      onlyLoadMore: true,
+    });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-error').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('work-kc-error').getAttribute('data-error-code'),
+      'INVALID_CANDIDATE_RESPONSE',
+    );
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 7);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 1);
+    assert.ok(
+      (await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY))?.includes(
+        'dlv_s200_keep_storage',
+      ),
+    );
+
+    // Retry Load more -> clean 200 appends page 2 cleanly and clears listError
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_s200_page2_b').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 9);
+    assert.equal(await page.getByTestId('work-kc-error').count(), 0);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    // Cleanly complete pending reject so sessionStorage is empty again
+    await page.getByTestId('work-kc-retry-reject-dlv_s200_keep_storage').click();
+    await page.getByTestId('work-kc-rejected-banner-dlv_s200_keep_storage').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY),
+      null,
+    );
+    console.log(
+      '[pass][FIXTURE] 12. Strict 200 malformed responses (HTML, {}, wrong deliveryId, wrong state) on approve, reject, list refresh, & Load more verified',
+    );
+
+    // =========================================================================
+    // 13. Page-Boundary Silent Refresh with EXACTLY 50 Loaded Candidates
+    // =========================================================================
+    // 13a. 50 total + 1 newly arrived delivery -> preserves open/dirty card #50, 51 loaded, nextBeforeId === ''
+    await page.getByTestId('work-project-item-prj_boundary_50').click();
+    await page.getByTestId('work-kc-card-dlv_b50_50').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 50);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    await page.getByTestId('work-kc-toggle-editor-dlv_b50_50').click();
+    await page.getByTestId('work-kc-editor-dlv_b50_50').waitFor({ state: 'visible' });
+    const b50DirtyTitle = 'Boundary 50 Card #50 Dirty Title';
+    const b50DirtyBody = 'Boundary 50 card #50 dirty draft preserved across 50+1 silent refresh.';
+    await page.getByTestId('work-kc-title-input-dlv_b50_50').fill(b50DirtyTitle);
+    await page.getByTestId('work-kc-body-input-dlv_b50_50').fill(b50DirtyBody);
+
+    fixture.candidatesByProject.get('prj_boundary_50').unshift(
+      fixture.makeCandidate('dlv_b50_new_00', 0, {
+        taskTitle: 'Newly Arrived Boundary 50 Delivery',
+        acceptedAt: fixture.now + 50,
+      }),
+    );
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_b50_new_00').waitFor({ state: 'visible' });
+
+    const b50Ids = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) =>
+        el.getAttribute('data-testid'),
+      ),
+    );
+    assert.equal(b50Ids.length, 51, '50 total + 1 new must preserve all 51 cards');
+    assert.equal(new Set(b50Ids).size, 51, '50 total + 1 new must have 0 duplicate cards');
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_b50_50').inputValue(), b50DirtyTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_b50_50').inputValue(), b50DirtyBody);
+    assert.equal(
+      await page.getByTestId('work-load-more-knowledge-candidates-btn').count(),
+      0,
+      '50 total + 1 new must keep nextBeforeId === "" (no bogus Load more button)',
+    );
+
+    // 13b. 60 total (50 loaded, cursor = card #50) + 1 newly arrived delivery -> preserves card #50,
+    //      51 loaded, Load more sends OBSERVED GET ?beforeId=dlv_b60_50, loads remaining 10 (61 total, 0 dups)
+    await page.getByTestId('work-project-item-prj_boundary_60').click();
+    await page.getByTestId('work-kc-card-dlv_b60_50').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 50);
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    await page.getByTestId('work-kc-toggle-editor-dlv_b60_50').click();
+    await page.getByTestId('work-kc-editor-dlv_b60_50').waitFor({ state: 'visible' });
+    const b60DirtyTitle = 'Boundary 60 Card #50 Dirty Title';
+    const b60DirtyBody = 'Boundary 60 card #50 dirty draft preserved across 60+1 refresh & Load more.';
+    await page.getByTestId('work-kc-title-input-dlv_b60_50').fill(b60DirtyTitle);
+    await page.getByTestId('work-kc-body-input-dlv_b60_50').fill(b60DirtyBody);
+
+    fixture.candidatesByProject.get('prj_boundary_60').unshift(
+      fixture.makeCandidate('dlv_b60_new_00', 0, {
+        taskTitle: 'Newly Arrived Boundary 60 Delivery',
+        acceptedAt: fixture.now + 60,
+      }),
+    );
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_b60_new_00').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 51);
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_b60_50').inputValue(), b60DirtyTitle);
+    assert.equal(await page.getByTestId('work-kc-body-input-dlv_b60_50').inputValue(), b60DirtyBody);
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    const getsBeforeB60LoadMore = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_b60_60').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeB60LoadMore)
+        .some((c) => c.projectId === 'prj_boundary_60' && c.beforeId === 'dlv_b60_50'),
+      'Expected observed GET ?beforeId=dlv_b60_50 after 60+1 silent refresh',
+    );
+    const b60Ids = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) =>
+        el.getAttribute('data-testid'),
+      ),
+    );
+    assert.equal(b60Ids.length, 61, 'Expected all 61 candidates after loading remaining 10 items');
+    assert.equal(new Set(b60Ids).size, 61, 'Expected 0 duplicate cards across 61 items');
+    assert.equal(await page.getByTestId('work-kc-title-input-dlv_b60_50').inputValue(), b60DirtyTitle);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+    console.log(
+      '[pass][FIXTURE] 13. Exact 50-item boundary silent refreshes (50+1 no bogus Load more & 60+1 observed ?beforeId=card_50 -> 61 total) verified',
+    );
+
+    // =========================================================================
+    // 14. Page 12+ Conflicts (13 Pages Loaded, Every beforeId Observed,
+    //     Go 409 STALE & DECIDED on Page 12/13 with 0 GETs)
+    // =========================================================================
+    await page.getByTestId('work-project-item-prj_deep_pages').click();
+    await page.getByTestId('work-kc-card-dlv_deep_03').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 3);
+
+    for (let pageNum = 2; pageNum <= 13; pageNum += 1) {
+      const expectedBeforeId = `dlv_deep_${String((pageNum - 1) * 3).padStart(2, '0')}`;
+      const expectedLastOnPage = `dlv_deep_${String(pageNum * 3).padStart(2, '0')}`;
+      const getsBeforePage = fixture.calls.candidateListGets.length;
+      await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+      await page.getByTestId(`work-kc-card-${expectedLastOnPage}`).waitFor({ state: 'visible' });
+      assert.ok(
+        fixture.calls.candidateListGets
+          .slice(getsBeforePage)
+          .some((c) => c.projectId === 'prj_deep_pages' && c.beforeId === expectedBeforeId),
+        `Expected observed Load more GET ?beforeId=${expectedBeforeId} for page ${pageNum}`,
+      );
+      assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), pageNum * 3);
+    }
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    // Page 12 (dlv_deep_34): dirty draft + Go 409 STALE -> immediate in-place update, preserved dirty draft, 0 GETs
+    await page.getByTestId('work-kc-toggle-editor-dlv_deep_34').click();
+    await page.getByTestId('work-kc-editor-dlv_deep_34').waitFor({ state: 'visible' });
+    const deepStaleTitle = 'Page 12 Dirty Draft Preserved';
+    const deepStaleBody = 'Page 12 dirty body preserved immediately without any page walk.';
+    await page.getByTestId('work-kc-title-input-dlv_deep_34').fill(deepStaleTitle);
+    await page.getByTestId('work-kc-body-input-dlv_deep_34').fill(deepStaleBody);
+
+    const getsBeforeDeepStale = fixture.calls.candidateListGets.length;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-approve-btn-dlv_deep_34').click();
+      await page.getByTestId('work-kc-card-error-dlv_deep_34').waitFor({ state: 'visible' });
+    });
+    assert.equal(
+      await page.getByTestId('work-kc-card-dlv_deep_34').getAttribute('data-candidate-bucket'),
+      'pending_stale',
+    );
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_deep_34').count(), 0);
+    await page.getByTestId('work-kc-preserved-draft-dlv_deep_34').waitFor({ state: 'visible' });
+    const deepPreservedText = await page.getByTestId('work-kc-preserved-draft-dlv_deep_34').innerText();
+    assert.ok(deepPreservedText.includes(deepStaleTitle));
+    assert.ok(deepPreservedText.includes(deepStaleBody));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBeforeDeepStale,
+      'Page-12 Go 409 STALE must trigger 0 GET /knowledge-candidates requests',
+    );
+
+    // Page 13 (dlv_deep_39): Go 409 DECIDED -> immediate in-place approved state, stopped controls, 0 GETs
+    const getsBeforeDeepDecided = fixture.calls.candidateListGets.length;
+    await withExpectedHttpStatuses([409], async () => {
+      await page.getByTestId('work-kc-reject-btn-dlv_deep_39').click();
+      await page.getByTestId('work-kc-card-error-dlv_deep_39').waitFor({ state: 'visible' });
+    });
+    assert.equal(
+      await page.getByTestId('work-kc-card-dlv_deep_39').getAttribute('data-candidate-state'),
+      'approved',
+    );
+    assert.equal(
+      (await page.getByTestId('work-kc-entry-id-dlv_deep_39').innerText()).trim(),
+      'know_deep_p13_remote',
+    );
+    assert.equal(await page.getByTestId('work-kc-approve-btn-dlv_deep_39').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-reject-btn-dlv_deep_39').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-proposal-banner-dlv_deep_39').count(), 0);
+    assert.equal(await page.getByTestId('work-kc-editor-dlv_deep_39').count(), 0);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBeforeDeepDecided,
+      'Page-13 Go 409 DECIDED must trigger 0 GET /knowledge-candidates requests',
+    );
+    console.log(
+      '[pass][FIXTURE] 14. Deep 13-page load (12 observed beforeId requests) + page 12/13 Go 409 STALE & DECIDED (0 GETs) verified',
+    );
+
+    // =========================================================================
+    // 15. Concurrent Silent Refresh + Load More in BOTH Completion Orders
+    // =========================================================================
+    // 15a. Order 1: Silent refresh finishes WHILE Load more is held -> Load more still renders cleanly!
+    await page.getByTestId('work-project-item-prj_concurrent_a').click();
+    await page.getByTestId('work-kc-card-dlv_conca_04').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    fixture.faults.holdLoadMoreGetForProject = 'prj_concurrent_a';
+    const getsBeforeConcALoadMore = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await waitUntil(
+      () => fixture.faults.heldLoadMoreResolvers.length > 0,
+      'Expected Load more GET for prj_concurrent_a to be held',
+    );
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeConcALoadMore)
+        .some((c) => c.projectId === 'prj_concurrent_a' && c.beforeId === 'dlv_conca_04'),
+      'Expected observed GET ?beforeId=dlv_conca_04 for prj_concurrent_a',
+    );
+
+    // Prepend 1 new delivery & run silent refresh while Load more is STILL held
+    fixture.candidatesByProject.get('prj_concurrent_a').unshift(
+      fixture.makeCandidate('dlv_conca_new', 0, {
+        taskTitle: 'Concurrent A New Delivery',
+        acceptedAt: fixture.now + 70,
+      }),
+    );
+    await page.getByTestId('work-refresh-btn').click();
+    await page.getByTestId('work-kc-card-dlv_conca_new').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 5);
+
+    // Now release held Load more -> page 2 MUST NOT be dropped!
+    fixture.faults.holdLoadMoreGetForProject = null;
+    for (const resolve of fixture.faults.heldLoadMoreResolvers.splice(0)) resolve();
+    await page.getByTestId('work-kc-card-dlv_conca_08').waitFor({ state: 'visible' });
+    const concAIds = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) =>
+        el.getAttribute('data-testid'),
+      ),
+    );
+    assert.equal(concAIds.length, 9, 'Order 1: expected 9 cards (1 new + 4 page1 + 4 page2)');
+    assert.equal(new Set(concAIds).size, 9, 'Order 1: expected 0 duplicates');
+    assert.equal(await page.getByTestId('work-kc-card-dlv_conca_new').count(), 1);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    // 15b. Order 2: Load more finishes WHILE silent refresh (with 1 new delivery) is held!
+    await page.getByTestId('work-project-item-prj_concurrent_b').click();
+    await page.getByTestId('work-kc-card-dlv_concb_04').waitFor({ state: 'visible' });
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').waitFor({ state: 'visible' });
+
+    fixture.candidatesByProject.get('prj_concurrent_b').unshift(
+      fixture.makeCandidate('dlv_concb_new', 0, {
+        taskTitle: 'Concurrent B New Delivery',
+        acceptedAt: fixture.now + 80,
+      }),
+    );
+    fixture.faults.holdListGetForProject = 'prj_concurrent_b';
+    await page.getByTestId('work-refresh-btn').click();
+    await waitUntil(
+      () => fixture.faults.heldListGetResolvers.length > 0,
+      'Expected silent refresh GET for prj_concurrent_b to be held',
+    );
+    fixture.faults.holdListGetForProject = null;
+
+    // While silent refresh is held, click Load more -> completes FIRST!
+    const getsBeforeConcBLoadMore = fixture.calls.candidateListGets.length;
+    await page.getByTestId('work-load-more-knowledge-candidates-btn').click();
+    await page.getByTestId('work-kc-card-dlv_concb_08').waitFor({ state: 'visible' });
+    assert.ok(
+      fixture.calls.candidateListGets
+        .slice(getsBeforeConcBLoadMore)
+        .some((c) => c.projectId === 'prj_concurrent_b' && c.beforeId === 'dlv_concb_04'),
+      'Expected observed GET ?beforeId=dlv_concb_04 for prj_concurrent_b',
+    );
+    assert.equal(await page.locator('article[data-testid^="work-kc-card-"]').count(), 8);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+
+    // Now release held silent refresh -> new item arrives AND page 2 stays intact with nextBeforeId === ''!
+    for (const resolve of fixture.faults.heldListGetResolvers.splice(0)) resolve();
+    await page.getByTestId('work-kc-card-dlv_concb_new').waitFor({ state: 'visible' });
+    const concBIds = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('article[data-testid^="work-kc-card-"]')).map((el) =>
+        el.getAttribute('data-testid'),
+      ),
+    );
+    assert.equal(concBIds.length, 9, 'Order 2: expected 9 cards (1 new + 4 page1 + 4 page2)');
+    assert.equal(new Set(concBIds).size, 9, 'Order 2: expected 0 duplicates');
+    assert.equal(await page.getByTestId('work-kc-card-dlv_concb_08').count(), 1);
+    assert.equal(await page.getByTestId('work-load-more-knowledge-candidates-btn').count(), 0);
+    console.log(
+      '[pass][FIXTURE] 15. Concurrent silent refresh + Load more verified in BOTH completion orders (0 dropped pages, 0 duplicates, exact cursor)',
+    );
+
+    // =========================================================================
+    // 10. Verifier Regressions: Page-2 Go 409 In-Place Update (0 GETs), Manual Refresh 503 Error Clear,
     //     Mobile 390x844/390x400 Zero-Clipping, & Logout sessionStorage Purge
     // =========================================================================
-    // 10a. Page-2 409 KNOWLEDGE_CANDIDATE_DECIDED walks page 2 & updates the page-2 card
+    // 10a. Page-2 Go 409 KNOWLEDGE_CANDIDATE_DECIDED updates the page-2 card in place with 0 GETs
     const slowAList = fixture.candidatesByProject.get('prj_slow_a') || [];
     slowAList.push({
       deliveryId: 'dlv_slow_a_page2_decided',
@@ -2564,6 +3567,7 @@ async function main() {
     await page.getByTestId('work-kc-toggle-editor-dlv_slow_a_page2_decided').click();
     await page.getByTestId('work-kc-editor-dlv_slow_a_page2_decided').waitFor({ state: 'visible' });
 
+    const getsBefore10aDecided = fixture.calls.candidateListGets.length;
     await withExpectedHttpStatuses([409], async () => {
       await page.getByTestId('work-kc-approve-btn-dlv_slow_a_page2_decided').click();
       await page.getByTestId('work-kc-card-error-dlv_slow_a_page2_decided').waitFor({ state: 'visible' });
@@ -2576,11 +3580,17 @@ async function main() {
       async () =>
         (await page.getByTestId('work-kc-card-dlv_slow_a_page2_decided').getAttribute('data-candidate-state')) ===
         'approved',
-      'Page-2 409 DECIDED auto-refresh should walk page 2 and transition card to approved',
+      'Page-2 Go 409 DECIDED should immediately update page-2 card to approved',
     );
     assert.equal(
       (await page.getByTestId('work-kc-entry-id-dlv_slow_a_page2_decided').innerText()).trim(),
       'know_page2_remote',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      fixture.calls.candidateListGets.length,
+      getsBefore10aDecided,
+      'Page-2 Go 409 DECIDED with authoritative candidate must issue 0 GET /knowledge-candidates requests',
     );
 
     // 10b. Manual refresh after uncertain 503 commit clears stale red cardError + uncertain banner + editor

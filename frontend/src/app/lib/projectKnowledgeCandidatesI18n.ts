@@ -15,6 +15,7 @@ export type ProjectKnowledgeCandidateErrorKey =
   | 'NOT_FOUND'
   | 'BAD_CURSOR'
   | 'BAD_REQUEST'
+  | 'INVALID_CANDIDATE_RESPONSE'
   | 'STORE_ERROR'
   | 'UNAUTHORIZED'
   | 'NETWORK_ERROR'
@@ -149,6 +150,8 @@ const en = {
     NOT_FOUND: 'The requested project or accepted delivery candidate was not found.',
     BAD_CURSOR: 'The pagination cursor is invalid. Refresh and try again.',
     BAD_REQUEST: 'The request payload was rejected by the server.',
+    INVALID_CANDIDATE_RESPONSE:
+      'Received an invalid or unexpected response from ProofBuddy Hub while loading or updating knowledge candidates. Please refresh or retry.',
     STORE_ERROR: 'The server could not read or save knowledge candidate data right now. Please retry.',
     UNAUTHORIZED: 'Your session is not authenticated. Sign in again to continue.',
     NETWORK_ERROR: 'Unable to reach ProofBuddy Hub. Check your network connection and retry.',
@@ -289,6 +292,8 @@ const zh: ProjectKnowledgeCandidatesText = {
     NOT_FOUND: '未找到对应的项目或已验收交付候选。',
     BAD_CURSOR: '分页游标无效，请刷新页面后重试。',
     BAD_REQUEST: '请求格式无效，无法被服务器解析。',
+    INVALID_CANDIDATE_RESPONSE:
+      '从 ProofBuddy Hub 收到无效或异常的知识候选响应，请刷新列表或稍后重试。',
     STORE_ERROR: '服务端暂时无法读取或保存知识候选数据，请稍后重试。',
     UNAUTHORIZED: '当前登录状态已失效，请重新登录后继续。',
     NETWORK_ERROR: '无法连接到 ProofBuddy Hub，请检查网络后重试。',

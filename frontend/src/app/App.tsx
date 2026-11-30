@@ -5,7 +5,7 @@ import { beginStatsRequest, StatsTimeoutError } from './lib/statsRequest';
 import { clearUserInputStorage } from './lib/userInput';
 import { clearPendingTaskRunStorage } from './lib/projectTaskExecution';
 import { clearPendingScheduleStorage } from './lib/projectSchedules';
-import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidates';
+import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidateStorage';
 import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
 import { clearAccountChatDrafts } from './lib/chatDrafts';
 import {

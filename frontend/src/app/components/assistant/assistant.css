@@ -324,6 +324,23 @@
   box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 8%, transparent);
 }
 
+/* Phone policy strip (< 768px): keep controls & touch targets accessible without crowding chat */
+@media (max-width: 767px) {
+  .assistant-dispatch-policy {
+    padding: 6px 12px;
+    gap: 4px;
+  }
+
+  .assistant-dispatch-policy-scope {
+    display: none;
+  }
+
+  .assistant-main-pane:has([data-testid="assistant-chat-panel"]) .assistant-dispatch-policy:has([role="alert"]) {
+    max-height: 200px;
+    overflow-y: auto;
+  }
+}
+
 /* Short-height protection (covers 844x390 landscape and 390x400 compact viewports even with fine pointer) */
 @media (max-height: 500px) {
   .assistant-topbar {
@@ -370,6 +387,23 @@
 
   .assistant-routes-subtitle {
     display: none;
+  }
+}
+
+/* Short phone compose viewports (390x400, 844x390): keep chat messages & composer completely inside the viewport */
+@media (max-width: 1023px) and (max-height: 500px) {
+  .assistant-main-pane:has([data-testid="assistant-chat-panel"]) .assistant-dispatch-policy:not(:has([role="alert"])),
+  .assistant-main-pane:has([data-testid="assistant-chat-panel"]) .assistant-identity-strip {
+    display: none;
+  }
+
+  .assistant-main-pane:has([data-testid="assistant-chat-panel"]) .assistant-dispatch-policy:has([role="alert"]) {
+    max-height: 88px;
+    overflow-y: auto;
+  }
+
+  .assistant-main-pane:has([data-testid="assistant-chat-panel"]) [data-testid="assistant-chat-panel"] > div:first-child {
+    min-height: 64px;
   }
 }
 

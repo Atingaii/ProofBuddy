@@ -318,6 +318,16 @@ const {
   assert.equal(classifyDispatchPolicyMutationError({ status: Number.NaN }), 'uncertain');
   assert.equal(classifyDispatchPolicyMutationError(null), 'uncertain');
   assert.equal(
+    classifyDispatchPolicyMutationError(
+      new ProjectWorkApiError(
+        'supply paused and the current revision',
+        400,
+        'BAD_PROJECT_DISPATCH_POLICY',
+      ),
+    ),
+    'rejected',
+  );
+  assert.equal(
     classifyDispatchPolicyMutationError(new ProjectWorkApiError('bad', 400, 'BAD_DISPATCH_POLICY')),
     'rejected',
   );
@@ -567,7 +577,11 @@ const {
   assert.equal(canMutateDispatchPolicy(retryConflictReconciled), true);
 
   // Path 3: Mutation rejected (4xx) clears pendingRetry & records rejected error
-  const badErr = new ProjectWorkApiError('bad policy', 400, 'BAD_DISPATCH_POLICY');
+  const badErr = new ProjectWorkApiError(
+    'supply paused and the current revision',
+    400,
+    'BAD_PROJECT_DISPATCH_POLICY',
+  );
   const rejected = resolveDispatchPolicyTransition(retrying, {
     type: 'mutation_rejected',
     raw: badErr,
@@ -575,7 +589,7 @@ const {
   assert.equal(rejected.mutating, false);
   assert.equal(rejected.pendingRetry, null);
   assert.deepEqual(rejected.error, {
-    code: 'BAD_DISPATCH_POLICY',
+    code: 'BAD_PROJECT_DISPATCH_POLICY',
     raw: badErr,
     kind: 'rejected',
   });
@@ -743,14 +757,36 @@ try {
   const sameState = await updateAssistantDispatchPolicy({ paused: true, expectedRevision: 2 });
   assert.deepEqual(sameState, { paused: true, revision: 2 });
 
-  // PATCH 409 PROJECT_DISPATCH_POLICY_CHANGED
+  // PATCH 400 BAD_PROJECT_DISPATCH_POLICY (strict Go serverutil.WriteError { code, message })
+  nextResponse = () => ({
+    ok: false,
+    status: 400,
+    text: async () =>
+      JSON.stringify({
+        code: 'BAD_PROJECT_DISPATCH_POLICY',
+        message: 'supply paused and the current revision',
+      }),
+  });
+  await assert.rejects(
+    () => updateAssistantDispatchPolicy({ paused: true, expectedRevision: 0 }),
+    (err) => {
+      assert.ok(err instanceof ProjectWorkApiError);
+      assert.equal(err.status, 400);
+      assert.equal(err.code, 'BAD_PROJECT_DISPATCH_POLICY');
+      assert.equal(err.message, 'supply paused and the current revision');
+      assert.equal(classifyDispatchPolicyMutationError(err), 'rejected');
+      return true;
+    },
+  );
+
+  // PATCH 409 PROJECT_DISPATCH_POLICY_CHANGED (strict Go serverutil.WriteError { code, message })
   nextResponse = () => ({
     ok: false,
     status: 409,
     text: async () =>
       JSON.stringify({
         code: 'PROJECT_DISPATCH_POLICY_CHANGED',
-        message: 'dispatch policy revision changed',
+        message: 'reload the dispatch policy before changing it',
       }),
   });
   await assert.rejects(
@@ -759,6 +795,7 @@ try {
       assert.ok(err instanceof ProjectWorkApiError);
       assert.equal(err.status, 409);
       assert.equal(err.code, 'PROJECT_DISPATCH_POLICY_CHANGED');
+      assert.equal(err.message, 'reload the dispatch policy before changing it');
       assert.equal(classifyDispatchPolicyMutationError(err), 'conflict');
       return true;
     },
@@ -871,6 +908,17 @@ try {
     assert.equal(
       describeDispatchPolicyError(new ProjectWorkApiError('HTTP 501', 501), copy),
       copy.unavailableDescription,
+    );
+    assert.equal(
+      describeDispatchPolicyError(
+        new ProjectWorkApiError(
+          'supply paused and the current revision',
+          400,
+          'BAD_PROJECT_DISPATCH_POLICY',
+        ),
+        copy,
+      ),
+      copy.errors.BAD_PROJECT_DISPATCH_POLICY,
     );
     assert.equal(
       describeDispatchPolicyError(new ProjectWorkApiError('not found', 404, 'NOT_FOUND'), copy),

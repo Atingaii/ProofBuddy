@@ -10,24 +10,29 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 
-// FIXTURE SUITE — Comprehensive PB-10 Supervisor Project-Dispatch Policy desktop browser QA:
+// FIXTURE SUITE — Comprehensive PB-10 Supervisor Project-Dispatch Policy browser QA:
 // - Builds Vite production bundle into an isolated os.tmpdir() directory (NEVER touches internal/web/static/)
 //   or serves TEST_STATIC_DIR if explicitly provided.
-// - Covers all 7 verification groups:
+// - Covers all 8 verification groups:
 //   1. Desktop layout & bilingual (EN/ZH) + theme (Light/Dark) checks at 1440x900 & 1024x768,
 //      exact 5-surface topbar nav (.asst-surface-switcher), zero overflow, zero clipped controls.
 //   2. Independence from Assistant binding (unbound assistant null + failed GET /api/assistant 500).
 //   3. Pause/Resume, strict 2-key PATCH payload { paused, expectedRevision } (Go DisallowUnknownFields),
-//      non-changing no-bump response, distinct policy rev vs schedule rev, CAS 409 conflict
-//      (auto-refetch success with zero auto-retry PATCH + auto-refetch 503 failure & recovery).
-//   4. Transport retry (503 dropped before server + non-changing no-bump, and 503 after server commit
+//      Go 400 BAD_PROJECT_DISPATCH_POLICY & strict { code, message } errors, same-state no-bump 200,
+//      distinct policy rev vs schedule rev, CAS 409 conflict (auto-refetch success with zero auto-retry PATCH +
+//      auto-refetch 503 failure & recovery).
+//   4. Transport retry (503 dropped before server + same-state no-bump, and 503 after server commit
 //      reconciling cleanly via 409 PROJECT_DISPATCH_POLICY_CHANGED + auto-refetch).
 //   5. Stale GET response protection on both AssistantDispatchPolicyControl and ProjectSchedulesPanel.
 //   6. Guarded unknown / malformed 200 {} / 500 / refresh-failure after ready / older-Hub plain 404/405/501
 //      unavailable vs domain JSON 404 { code: 'NOT_FOUND' }.
-//   7. Project Schedules pause notice + 409 PROJECT_DISPATCH_PAUSED + interrupted run-now retry +
+//   7. Project Schedules pause notice + Go 409 run-now precedence (stale revision / disabled schedule /
+//      archived project before PROJECT_DISPATCH_PAUSED) + interrupted run-now retry +
 //      plan history (accepted run link + #promptSeq, deferred reason, cancel pending) + schedule editing +
 //      manual task run + normal Assistant chat over WS while paused + Resume + Account-switch isolation.
+//   8. Phone & short-height compose viewport regressions (390x844, 390x400, 844x390) verifying composer
+//      reachability within viewport, >= 48px touch targets on 390x844, policy alert & unbound behavior, and
+//      zero horizontal overflow.
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -538,7 +543,7 @@ function createFixtureBackend() {
     assistantGetMode: 'normal', // 'normal' | '500'
     policyGetMode: 'normal', // 'normal' | 'legacy_404' | 'legacy_405' | 'legacy_501' | 'domain_404'
     policyGetQueue: [], // one-shot handlers: { type: 'hold' | 'malformed_200' | '500' | '503', snapshot? }
-    policyPatchQueue: [], // one-shot handlers: { type: '503_before_commit' | '503_after_commit' | 'no_bump_200', responsePolicy? }
+    policyPatchQueue: [], // one-shot handlers: { type: '503_before_commit' | '503_after_commit' | 'bad_policy_400' }
     heldPolicyGets: [], // Array<{ release: () => void, userId: string }>
     runNowDropAfterCommitOnce: false,
   };
@@ -550,8 +555,9 @@ function createFixtureBackend() {
     const pathname = url.pathname;
     const rawBody = req.postData();
 
+    // Strict Go serverutil.WriteError JSON shape: { code, message } (never includes extra "error" key).
     const errorJson = (status, code, message) =>
-      route.fulfill({ status, json: { error: message, code, message } });
+      route.fulfill({ status, json: { code, message } });
 
     if (pathname === '/api/auth/config' && method === 'GET') {
       return route.fulfill({ json: { registrationEnabled: false, turnstileSiteKey: '' } });
@@ -623,17 +629,56 @@ function createFixtureBackend() {
     }
 
     if (pathname === '/api/assistant/dispatch-policy' && method === 'PATCH') {
-      const body = req.postDataJSON();
-      assertExactKeys(body, ['paused', 'expectedRevision'], 'PATCH /api/assistant/dispatch-policy');
-      assert.equal(typeof body.paused, 'boolean', 'PATCH paused must be boolean');
-      assert.ok(
-        Number.isInteger(body.expectedRevision) && body.expectedRevision >= 1,
-        `PATCH expectedRevision must be positive int, got ${body.expectedRevision}`,
-      );
+      let body;
+      try {
+        body = req.postDataJSON();
+      } catch {
+        return errorJson(400, 'BAD_REQUEST', 'invalid project payload');
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return errorJson(400, 'BAD_REQUEST', 'invalid project payload');
+      }
+      const allowedKeys = new Set(['paused', 'expectedRevision']);
+      for (const key of Object.keys(body)) {
+        if (!allowedKeys.has(key)) {
+          return errorJson(400, 'BAD_REQUEST', 'invalid project payload');
+        }
+      }
+      // Strict Go JSON decode check (internal/hub/project_work.go:184-192):
+      // wrong JSON field types fail json.Decoder.Decode -> 400 BAD_REQUEST before semantic validation.
+      if (
+        (body.paused !== undefined && body.paused !== null && typeof body.paused !== 'boolean') ||
+        (body.expectedRevision !== undefined &&
+          body.expectedRevision !== null &&
+          (typeof body.expectedRevision !== 'number' || !Number.isSafeInteger(body.expectedRevision)))
+      ) {
+        return errorJson(400, 'BAD_REQUEST', 'invalid project payload');
+      }
       calls.policyPatches.push({ userId: acct.user.id, body: structuredClone(body) });
+
+      // Strict Go semantic validation (internal/hub/project_dispatch_policy.go:28-31):
+      // input.Paused == nil || input.ExpectedRevision < 1 -> 400 BAD_PROJECT_DISPATCH_POLICY.
+      const decodedExpectedRevision =
+        body.expectedRevision === undefined || body.expectedRevision === null
+          ? 0
+          : body.expectedRevision;
+      if (body.paused === undefined || body.paused === null || decodedExpectedRevision < 1) {
+        return errorJson(
+          400,
+          'BAD_PROJECT_DISPATCH_POLICY',
+          'supply paused and the current revision',
+        );
+      }
 
       if (faults.policyPatchQueue.length > 0) {
         const next = faults.policyPatchQueue.shift();
+        if (next.type === 'bad_policy_400') {
+          return errorJson(
+            400,
+            'BAD_PROJECT_DISPATCH_POLICY',
+            'supply paused and the current revision',
+          );
+        }
         if (next.type === '503_before_commit') {
           return errorJson(503, 'STORE_ERROR', 'simulated 503 before commit');
         }
@@ -643,28 +688,22 @@ function createFixtureBackend() {
           }
           return errorJson(503, 'STORE_ERROR', 'simulated 503 after server commit');
         }
-        if (next.type === 'no_bump_200') {
-          const responsePolicy = next.responsePolicy
-            ? structuredClone(next.responsePolicy)
-            : { paused: body.paused, revision: body.expectedRevision };
-          acct.policy = structuredClone(responsePolicy);
-          return route.fulfill({ status: 200, json: { policy: responsePolicy } });
-        }
       }
 
       if (body.expectedRevision !== acct.policy.revision) {
         return errorJson(
           409,
           'PROJECT_DISPATCH_POLICY_CHANGED',
-          'the project dispatch policy has changed',
+          'reload the dispatch policy before changing it',
         );
       }
 
-      // Non-changing state with current revision returns the same revision with no bump.
+      // Go SetProjectDispatchPolicy: no-bump 200 ONLY when paused already matches current state.
       if (acct.policy.paused === body.paused) {
         return route.fulfill({ status: 200, json: { policy: structuredClone(acct.policy) } });
       }
 
+      // State change always increments revision by 1.
       acct.policy = {
         paused: body.paused,
         revision: acct.policy.revision + 1,
@@ -917,14 +956,18 @@ function createFixtureBackend() {
       assertExactKeys(body, ['requestId', 'expectedRevision'], `POST ${pathname}`);
       calls.runNowPosts.push({ userId: acct.user.id, projectId, scheduleId, body: structuredClone(body) });
 
+      const project = acct.projects.find((p) => p.id === projectId);
       const sched = (acct.schedulesByProject.get(projectId) || []).find((s) => s.id === scheduleId);
-      if (!sched) return errorJson(404, 'NOT_FOUND', 'schedule not found');
+      if (!project || !sched) {
+        return errorJson(404, 'NOT_FOUND', 'project, requirement, task or machine was not found');
+      }
 
-      // Exact idempotent replay succeeds with 200 EVEN WHEN workspace dispatch policy is paused!
+      // Strict Go precedence (internal/store/project_schedules.go:343-377):
+      // 1) Existing manual_request_id lookup -> revision mismatch 409 or idempotent 200 { occurrence }
       const regKey = `${scheduleId}:${body.requestId}`;
       const existing = acct.runNowRequestRegistry.get(regKey);
       if (existing) {
-        if (existing.expectedRevision !== body.expectedRevision) {
+        if (existing.occurrence.scheduleRevision !== body.expectedRevision) {
           return errorJson(409, 'PROJECT_SCHEDULE_REVISION_CHANGED', 'the schedule has changed');
         }
         return route.fulfill({
@@ -933,20 +976,28 @@ function createFixtureBackend() {
         });
       }
 
-      // New run-now requests return 409 PROJECT_DISPATCH_PAUSED while workspace policy is paused!
+      // 2) Schedule revision check
+      if (sched.revision !== body.expectedRevision) {
+        return errorJson(409, 'PROJECT_SCHEDULE_REVISION_CHANGED', 'the schedule has changed');
+      }
+
+      // 3) Schedule enabled check
+      if (!sched.enabled) {
+        return errorJson(409, 'PROJECT_SCHEDULE_PAUSED', 'the schedule is paused');
+      }
+
+      // 4) Project archived check
+      if (project.archivedAt && project.archivedAt > 0) {
+        return errorJson(409, 'PROJECT_ARCHIVED', 'project is archived');
+      }
+
+      // 5) Workspace project dispatch policy paused check
       if (acct.policy.paused) {
         return errorJson(
           409,
           'PROJECT_DISPATCH_PAUSED',
-          'project dispatch is paused in Assistant',
+          'workspace project dispatch is paused',
         );
-      }
-
-      if (sched.revision !== body.expectedRevision) {
-        return errorJson(409, 'PROJECT_SCHEDULE_REVISION_CHANGED', 'the schedule has changed');
-      }
-      if (!sched.enabled) {
-        return errorJson(409, 'PROJECT_SCHEDULE_PAUSED', 'the schedule is paused');
       }
 
       const occ = {
@@ -1320,33 +1371,150 @@ async function main() {
       expectedRevision: 2,
     });
 
-    // 3b. Non-changing / no-bump revision response handled cleanly
-    fixture.faults.policyPatchQueue.push({
-      type: 'no_bump_200',
-      responsePolicy: { paused: true, revision: 3 },
+    // 3b. Strict Go 400 BAD_PROJECT_DISPATCH_POLICY, { code, message } shape, & same-state no-bump 200
+    await withExpectedHttpStatuses([400], async () => {
+      const badChecks = await page.evaluate(async () => {
+        const send = async (payload) => {
+          const res = await fetch('/api/assistant/dispatch-policy', {
+            method: 'PATCH',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          return { status: res.status, body: await res.json() };
+        };
+        return {
+          missingPaused: await send({ expectedRevision: 3 }),
+          nullPaused: await send({ paused: null, expectedRevision: 3 }),
+          zeroRevision: await send({ paused: true, expectedRevision: 0 }),
+          missingRevision: await send({ paused: true }),
+          stringPaused: await send({ paused: 'true', expectedRevision: 3 }),
+          floatRevision: await send({ paused: true, expectedRevision: 1.5 }),
+          unknownField: await send({ paused: true, expectedRevision: 3, extra: true }),
+        };
+      });
+      for (const [name, res] of [
+        ['missingPaused', badChecks.missingPaused],
+        ['nullPaused', badChecks.nullPaused],
+        ['zeroRevision', badChecks.zeroRevision],
+        ['missingRevision', badChecks.missingRevision],
+      ]) {
+        assert.equal(res.status, 400, `${name}: expected HTTP 400`);
+        assertExactKeys(res.body, ['code', 'message'], `400 ${name} error shape`);
+        assert.deepEqual(res.body, {
+          code: 'BAD_PROJECT_DISPATCH_POLICY',
+          message: 'supply paused and the current revision',
+        });
+      }
+      for (const [name, res] of [
+        ['stringPaused', badChecks.stringPaused],
+        ['floatRevision', badChecks.floatRevision],
+        ['unknownField', badChecks.unknownField],
+      ]) {
+        assert.equal(res.status, 400, `${name}: expected HTTP 400`);
+        assertExactKeys(res.body, ['code', 'message'], `400 ${name} error shape`);
+        assert.deepEqual(res.body, {
+          code: 'BAD_REQUEST',
+          message: 'invalid project payload',
+        });
+      }
+
+      // UI handling of 400 BAD_PROJECT_DISPATCH_POLICY (one-shot fault) -> rejected alert, policy intact & recoverable
+      fixture.faults.policyPatchQueue.push({ type: 'bad_policy_400' });
+      await page.getByTestId('assistant-dispatch-policy-toggle-btn').click();
+      await page.getByTestId('assistant-dispatch-policy-error').waitFor({ state: 'visible' });
     });
+    assert.equal(
+      await page.getByTestId('assistant-dispatch-policy-error').getAttribute('data-error-code'),
+      'BAD_PROJECT_DISPATCH_POLICY',
+    );
+    assert.ok(
+      /Invalid dispatch policy request/i.test(
+        await page.getByTestId('assistant-dispatch-policy-error').innerText(),
+      ),
+      'expected localized BAD_PROJECT_DISPATCH_POLICY copy',
+    );
+    assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-paused'), 'false');
+    assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision'), '3');
+    assert.equal(await page.getByTestId('assistant-dispatch-policy-toggle-btn').isEnabled(), true);
+
+    // Go same-state PATCH (paused: false when already false @ rev 3) returns 200 with NO revision bump
+    const sameStateFalse = await page.evaluate(async () => {
+      const res = await fetch('/api/assistant/dispatch-policy', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: false, expectedRevision: 3 }),
+      });
+      return { status: res.status, body: await res.json() };
+    });
+    assert.equal(sameStateFalse.status, 200);
+    assert.deepEqual(sameStateFalse.body, { policy: { paused: false, revision: 3 } });
+
+    // Real state change false/rev3 -> true/rev4 bumps revision and clears prior 400 error
+    const patchBeforeStateChange = fixture.calls.policyPatches.length;
     await page.getByTestId('assistant-dispatch-policy-toggle-btn').click();
     await waitUntil(
       async () =>
         (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-paused')) === 'true' &&
-        (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '3' &&
+        (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '4' &&
         (await page.getByTestId('assistant-dispatch-policy-toggle-btn').isEnabled()),
-      'non-bumped revision response was not handled cleanly',
+      'Pause false/3 -> true/4 after 400 error failed',
     );
     assert.equal(await page.getByTestId('assistant-dispatch-policy-error').count(), 0);
-    // Resume true/rev3 -> false/rev4
+    assertExactKeys(
+      fixture.calls.policyPatches[patchBeforeStateChange].body,
+      ['paused', 'expectedRevision'],
+      'UI PATCH false/3 -> true/4',
+    );
+    assert.deepEqual(fixture.calls.policyPatches[patchBeforeStateChange].body, {
+      paused: true,
+      expectedRevision: 3,
+    });
+
+    // Go same-state PATCH (paused: true when already true @ rev 4) returns 200 with NO revision bump
+    const sameStateTrue = await page.evaluate(async () => {
+      const res = await fetch('/api/assistant/dispatch-policy', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: true, expectedRevision: 4 }),
+      });
+      return { status: res.status, body: await res.json() };
+    });
+    assert.equal(sameStateTrue.status, 200);
+    assert.deepEqual(sameStateTrue.body, { policy: { paused: true, revision: 4 } });
+
+    // Resume true/rev4 -> false/rev5
     await page.getByTestId('assistant-dispatch-policy-toggle-btn').click();
     await waitUntil(
       async () =>
         (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-paused')) === 'false' &&
-        (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '4',
-      'Resume true/3 -> false/4 failed',
+        (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '5',
+      'Resume true/4 -> false/5 failed',
     );
 
     // 3c. CAS conflict (auto-refetch succeeds, ZERO auto-retry PATCH)
     acctA.policy = { paused: true, revision: 7 };
     const patchCountBeforeCas = fixture.calls.policyPatches.length;
     await withExpectedHttpStatuses([409], async () => {
+      // Verify strict Go 409 error shape { code, message } directly before UI toggle
+      const directCas = await page.evaluate(async () => {
+        const res = await fetch('/api/assistant/dispatch-policy', {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paused: true, expectedRevision: 5 }),
+        });
+        return { status: res.status, body: await res.json() };
+      });
+      assert.equal(directCas.status, 409);
+      assertExactKeys(directCas.body, ['code', 'message'], '409 policy conflict error shape');
+      assert.deepEqual(directCas.body, {
+        code: 'PROJECT_DISPATCH_POLICY_CHANGED',
+        message: 'reload the dispatch policy before changing it',
+      });
+
       await page.getByTestId('assistant-dispatch-policy-toggle-btn').click();
       await page.getByTestId('assistant-dispatch-policy-conflict').waitFor({ state: 'visible' });
     });
@@ -1363,12 +1531,12 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(
       fixture.calls.policyPatches.length,
-      patchCountBeforeCas + 1,
+      patchCountBeforeCas + 2,
       '409 CAS conflict must NEVER auto-retry PATCH',
     );
-    assert.deepEqual(fixture.calls.policyPatches[patchCountBeforeCas].body, {
+    assert.deepEqual(fixture.calls.policyPatches[patchCountBeforeCas + 1].body, {
       paused: true,
-      expectedRevision: 4,
+      expectedRevision: 5,
     });
 
     // Dismiss conflict notice, then explicit user click sends PATCH with new expectedRevision=7 and succeeds
@@ -1381,7 +1549,7 @@ async function main() {
         (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '8',
       'explicit post-conflict Resume failed',
     );
-    assert.deepEqual(fixture.calls.policyPatches[patchCountBeforeCas + 1].body, {
+    assert.deepEqual(fixture.calls.policyPatches[patchCountBeforeCas + 2].body, {
       paused: false,
       expectedRevision: 7,
     });
@@ -1468,13 +1636,9 @@ async function main() {
       expectedRevision: 1,
     });
 
-    // Also cover non-changing no-bump 200 on transport retry replay
+    // Resume true/2 -> false/3 after 503 dropped before server: retry replays exact payload & bumps rev 2 -> 3
     fixture.faults.policyPatchQueue.push({ type: '503_before_commit' });
-    fixture.faults.policyPatchQueue.push({
-      type: 'no_bump_200',
-      responsePolicy: { paused: false, revision: 2 },
-    });
-    const patchBeforeNoBump = fixture.calls.policyPatches.length;
+    const patchBeforeResumeRetry = fixture.calls.policyPatches.length;
     await withExpectedHttpStatuses([503], async () => {
       await page.getByTestId('assistant-dispatch-policy-toggle-btn').click();
       await page.getByTestId('assistant-dispatch-policy-uncertain').waitFor({ state: 'visible' });
@@ -1483,21 +1647,34 @@ async function main() {
     await waitUntil(
       async () =>
         (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-paused')) === 'false' &&
-        (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '2' &&
+        (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '3' &&
         (await page.getByTestId('assistant-dispatch-policy-uncertain').count()) === 0,
-      'transport retry no-bump response did not settle cleanly',
+      'transport retry Resume true/2 -> false/3 did not settle cleanly',
     );
-    assert.deepEqual(fixture.calls.policyPatches[patchBeforeNoBump].body, {
+    assert.deepEqual(fixture.calls.policyPatches[patchBeforeResumeRetry].body, {
       paused: false,
       expectedRevision: 2,
     });
-    assert.deepEqual(fixture.calls.policyPatches[patchBeforeNoBump + 1].body, {
+    assert.deepEqual(fixture.calls.policyPatches[patchBeforeResumeRetry + 1].body, {
       paused: false,
       expectedRevision: 2,
     });
 
-    // 4b. Outcome B: server applied first PATCH (rev 2 -> 3) BEFORE response dropped with 503
-    // Retry replays exact { paused: true, expectedRevision: 2 } -> receives 409 -> auto-refetches -> reconciles to true/3!
+    // Same-state PATCH after rev 3 confirms no-bump 200 strictly on same-state
+    const sameStateAfterRetry = await page.evaluate(async () => {
+      const res = await fetch('/api/assistant/dispatch-policy', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: false, expectedRevision: 3 }),
+      });
+      return { status: res.status, body: await res.json() };
+    });
+    assert.equal(sameStateAfterRetry.status, 200);
+    assert.deepEqual(sameStateAfterRetry.body, { policy: { paused: false, revision: 3 } });
+
+    // 4b. Outcome B: server applied first PATCH (rev 3 -> 4) BEFORE response dropped with 503
+    // Retry replays exact { paused: true, expectedRevision: 3 } -> receives 409 -> auto-refetches -> reconciles to true/4!
     fixture.faults.policyPatchQueue.push({ type: '503_after_commit' });
     const patchBeforeRetryB = fixture.calls.policyPatches.length;
     await withExpectedHttpStatuses([503], async () => {
@@ -1511,22 +1688,22 @@ async function main() {
     assert.equal(await page.getByTestId('assistant-dispatch-policy-uncertain').count(), 0);
     assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-status'), 'ready');
     assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-paused'), 'true');
-    assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision'), '3');
+    assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision'), '4');
     assert.equal(
       await page.getByTestId('assistant-dispatch-policy-conflict').getAttribute('data-error-code'),
       'PROJECT_DISPATCH_POLICY_CHANGED',
     );
     assert.deepEqual(fixture.calls.policyPatches[patchBeforeRetryB].body, {
       paused: true,
-      expectedRevision: 2,
+      expectedRevision: 3,
     });
     assert.deepEqual(fixture.calls.policyPatches[patchBeforeRetryB + 1].body, {
       paused: true,
-      expectedRevision: 2,
+      expectedRevision: 3,
     });
     assert.equal(fixture.calls.policyPatches.length, patchBeforeRetryB + 2, 'must not auto-retry after 409 reconciliation');
     assertCleanRuntime('Group 4');
-    console.log('[pass][FIXTURE] 4. Transport retry Outcome A (dropped + no-bump) & Outcome B (committed before 503 -> 409 reconcile) verified');
+    console.log('[pass][FIXTURE] 4. Transport retry Outcome A (dropped + same-state no-bump) & Outcome B (committed before 503 -> 409 reconcile) verified');
 
     // =========================================================================
     // 5. Stale response protection (AssistantDispatchPolicyControl & ProjectSchedulesPanel)
@@ -1827,8 +2004,106 @@ async function main() {
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // Step 7c: Click new Run now on enabled psc_main -> 409 PROJECT_DISPATCH_PAUSED
+    // Step 7c: Verify strict Go 409 precedence on run-now while dispatch is paused
+    // (stale revision > disabled schedule > archived project > PROJECT_DISPATCH_PAUSED)
+    // followed by UI click on enabled psc_main -> 409 PROJECT_DISPATCH_PAUSED
     await withExpectedHttpStatuses([409], async () => {
+      const postRunNow = (scheduleId, requestId, expectedRevision) =>
+        page.evaluate(
+          async ({ sid, rid, rev }) => {
+            const res = await fetch(`/api/projects/prj_main/schedules/${sid}/run-now`, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ requestId: rid, expectedRevision: rev }),
+            });
+            return { status: res.status, body: await res.json() };
+          },
+          { sid: scheduleId, rid: requestId, rev: expectedRevision },
+        );
+
+      const mainSched = (acctA.schedulesByProject.get('prj_main') || []).find((s) => s.id === 'psc_main');
+      const retrySched = (acctA.schedulesByProject.get('prj_main') || []).find((s) => s.id === 'psc_retry');
+      const mainProj = acctA.projects.find((p) => p.id === 'prj_main');
+      assert.ok(mainSched && retrySched && mainProj);
+
+      // 0) Existing requestId replay check runs FIRST (even when disabled + archived + dispatch paused):
+      //    mismatched expectedRevision -> 409 PROJECT_SCHEDULE_REVISION_CHANGED; exact match -> 200 replay!
+      retrySched.enabled = false;
+      mainProj.archivedAt = 1764599990;
+      try {
+        const replayMismatchRes = await postRunNow(
+          'psc_retry',
+          interruptedRequestId,
+          retrySched.revision - 1,
+        );
+        assert.equal(replayMismatchRes.status, 409);
+        assertExactKeys(
+          replayMismatchRes.body,
+          ['code', 'message'],
+          'run-now replay revision mismatch 409 shape',
+        );
+        assert.deepEqual(replayMismatchRes.body, {
+          code: 'PROJECT_SCHEDULE_REVISION_CHANGED',
+          message: 'the schedule has changed',
+        });
+
+        const replayMatchRes = await postRunNow(
+          'psc_retry',
+          interruptedRequestId,
+          retrySched.revision,
+        );
+        assert.equal(replayMatchRes.status, 200);
+        assert.equal(replayMatchRes.body.occurrence.scheduleId, 'psc_retry');
+      } finally {
+        retrySched.enabled = true;
+        delete mainProj.archivedAt;
+      }
+
+      // 1) Stale revision takes precedence over stacked disabled + archived + PROJECT_DISPATCH_PAUSED
+      mainSched.enabled = false;
+      mainProj.archivedAt = 1764599990;
+      try {
+        const staleRes = await postRunNow('psc_main', 'psrn_prec_stale', mainSched.revision - 1);
+        assert.equal(staleRes.status, 409);
+        assertExactKeys(staleRes.body, ['code', 'message'], 'run-now stale revision 409 shape');
+        assert.deepEqual(staleRes.body, {
+          code: 'PROJECT_SCHEDULE_REVISION_CHANGED',
+          message: 'the schedule has changed',
+        });
+
+        // 2) Disabled schedule takes precedence over stacked archived + PROJECT_DISPATCH_PAUSED
+        const disabledRes = await postRunNow('psc_main', 'psrn_prec_disabled', mainSched.revision);
+        assert.equal(disabledRes.status, 409);
+        assertExactKeys(disabledRes.body, ['code', 'message'], 'run-now disabled schedule 409 shape');
+        assert.deepEqual(disabledRes.body, {
+          code: 'PROJECT_SCHEDULE_PAUSED',
+          message: 'the schedule is paused',
+        });
+
+        // 3) Archived project takes precedence over PROJECT_DISPATCH_PAUSED (once enabled + revision match)
+        mainSched.enabled = true;
+        const archivedRes = await postRunNow('psc_main', 'psrn_prec_archived', mainSched.revision);
+        assert.equal(archivedRes.status, 409);
+        assertExactKeys(archivedRes.body, ['code', 'message'], 'run-now archived project 409 shape');
+        assert.deepEqual(archivedRes.body, {
+          code: 'PROJECT_ARCHIVED',
+          message: 'project is archived',
+        });
+      } finally {
+        mainSched.enabled = true;
+        delete mainProj.archivedAt;
+      }
+
+      // 4) Enabled schedule + current revision + non-archived project -> 409 PROJECT_DISPATCH_PAUSED
+      const pausedRes = await postRunNow('psc_main', 'psrn_prec_dispatch_paused', mainSched.revision);
+      assert.equal(pausedRes.status, 409);
+      assertExactKeys(pausedRes.body, ['code', 'message'], 'run-now dispatch paused 409 shape');
+      assert.deepEqual(pausedRes.body, {
+        code: 'PROJECT_DISPATCH_PAUSED',
+        message: 'workspace project dispatch is paused',
+      });
+
       await page.getByTestId('work-schedule-run-now-psc_main').click();
       await page.getByTestId('work-schedule-error-psc_main').waitFor({ state: 'visible' });
     });
@@ -2043,12 +2318,220 @@ async function main() {
 
     assertCleanRuntime('Group 7');
     console.log(
-      '[pass][FIXTURE] 7. Project Schedules notice, 409 PROJECT_DISPATCH_PAUSED, interrupted run-now retry, plan history, editing, manual task run, Assistant chat, Resume & account-switch isolation verified',
+      '[pass][FIXTURE] 7. Project Schedules notice, Go 409 precedence, interrupted run-now retry, plan history, editing, manual task run, Assistant chat, Resume & account-switch isolation verified',
+    );
+
+    // =========================================================================
+    // 8. Phone & short-height compose viewport regressions (390x844, 390x400, 844x390)
+    // =========================================================================
+    fixture.currentUserId = 'usr_a';
+    acctA.policy = { paused: false, revision: 1 };
+    acctA.assistant = structuredClone(acctA.savedAssistant);
+    fixture.faults.assistantGetMode = 'normal';
+    fixture.faults.policyGetMode = 'normal';
+    fixture.faults.policyGetQueue.length = 0;
+    fixture.faults.policyPatchQueue.length = 0;
+
+    const createViewportPage = async ({ width, height, isMobile, hasTouch }) => {
+      const vpContext = await browser.newContext({
+        viewport: { width, height },
+        isMobile,
+        hasTouch,
+      });
+      const vpPage = await vpContext.newPage();
+      vpPage.setDefaultTimeout(20000);
+      vpPage.on('pageerror', (err) => pageErrors.push(`[${width}x${height}] ${err.message}`));
+      vpPage.on('console', (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text();
+        const match = text.match(/Failed to load resource: the server responded with a status of (\d{3})\b/);
+        if (match && expectedStatuses.has(Number(match[1]))) return;
+        unexpectedConsoleErrors.push(`[${width}x${height}] ${text}`);
+      });
+      await vpPage.addInitScript(() => {
+        if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+        localStorage.setItem('codexBridge.language', 'en');
+        localStorage.setItem('codexBridge.theme', 'light');
+      });
+      await vpPage.route('**/api/**', (route) => fixture.handleApi(route));
+      await vpPage.routeWebSocket('**/ws/**', (ws) => fixture.handleWebSocket(ws));
+      return { vpContext, vpPage };
+    };
+
+    const assertComposerInViewport = async (vpPage, label) => {
+      await assertNoHorizontalOverflow(vpPage, label);
+      const report = await vpPage.evaluate(() => {
+        const readRect = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const cs = window.getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return { hidden: true };
+          const r = el.getBoundingClientRect();
+          return {
+            top: Math.round(r.top),
+            bottom: Math.round(r.bottom),
+            left: Math.round(r.left),
+            right: Math.round(r.right),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          };
+        };
+        return {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          policy: readRect('.assistant-dispatch-policy'),
+          policyScope: readRect('.assistant-dispatch-policy-scope'),
+          policyRefreshBtn: readRect('[data-testid="assistant-dispatch-policy-refresh-btn"]'),
+          policyToggleBtn: readRect('[data-testid="assistant-dispatch-policy-toggle-btn"]'),
+          identity: readRect('.assistant-identity-strip'),
+          messagesWrap: readRect('[data-testid="assistant-chat-panel"] > div:first-child'),
+          textarea: readRect('[data-testid="assistant-chat-input"]'),
+          sendBtn: readRect('[data-testid="assistant-chat-send-btn"]'),
+        };
+      });
+
+      assert.ok(report.textarea && !report.textarea.hidden, `${label}: assistant-chat-input not visible`);
+      assert.ok(report.sendBtn && !report.sendBtn.hidden, `${label}: assistant-chat-send-btn not visible`);
+      assert.ok(
+        report.textarea.top >= 0 && report.textarea.bottom <= report.innerHeight + 1,
+        `${label}: assistant-chat-input outside viewport 0..${report.innerHeight}: ${JSON.stringify(report.textarea)}`,
+      );
+      assert.ok(
+        report.sendBtn.top >= 0 && report.sendBtn.bottom <= report.innerHeight + 1,
+        `${label}: assistant-chat-send-btn outside viewport 0..${report.innerHeight}: ${JSON.stringify(report.sendBtn)}`,
+      );
+      assert.ok(
+        report.messagesWrap && !report.messagesWrap.hidden && report.messagesWrap.height >= 64,
+        `${label}: chat messages wrap compressed below 64px: ${JSON.stringify(report.messagesWrap)}`,
+      );
+      return report;
+    };
+
+    // 8a. 390x844 phone portrait (mobile=true): compact policy strip (scope hidden), >= 48px touch targets,
+    //     composer completely inside viewport in both ready and alert states
+    {
+      const { vpContext, vpPage } = await createViewportPage({
+        width: 390,
+        height: 844,
+        isMobile: true,
+        hasTouch: true,
+      });
+      try {
+        await vpPage.goto(`${staticServer.url}/workspace`, { waitUntil: 'networkidle' });
+        await vpPage.getByTestId('assistant-chat-input').waitFor({ state: 'visible' });
+        await waitUntil(
+          async () =>
+            (await vpPage.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-status')) === 'ready',
+          '390x844 policy did not reach ready state',
+        );
+        const readyMetrics = await assertComposerInViewport(vpPage, '390x844 mobile=true ready');
+        assert.deepEqual(readyMetrics.policyScope, { hidden: true }, '390x844 should hide policy scope prose');
+        assert.ok(readyMetrics.policy && !readyMetrics.policy.hidden, '390x844 should keep policy strip visible');
+        assert.ok(
+          readyMetrics.policyRefreshBtn.height >= 48 && readyMetrics.policyToggleBtn.height >= 48,
+          `390x844 policy buttons must keep >= 48px touch targets: ${JSON.stringify({
+            refresh: readyMetrics.policyRefreshBtn,
+            toggle: readyMetrics.policyToggleBtn,
+          })}`,
+        );
+        await assertContainerControlsNotClipped(
+          vpPage,
+          '[data-testid="assistant-dispatch-policy-control"]',
+          '390x844 mobile=true policy strip',
+        );
+
+        // Policy alert on 390x844 must not push composer off bottom
+        fixture.faults.policyGetQueue.push({ type: '500' });
+        await withExpectedHttpStatuses([500], async () => {
+          await vpPage.reload({ waitUntil: 'networkidle' });
+          await vpPage.getByTestId('assistant-dispatch-policy-error').waitFor({ state: 'visible' });
+        });
+        await assertComposerInViewport(vpPage, '390x844 mobile=true policy alert');
+      } finally {
+        await vpContext.close();
+      }
+    }
+
+    // 8b. 390x400 short phone compose (both mobile=true and mobile=false) + alert + unbound screen
+    for (const isMobile of [true, false]) {
+      const { vpContext, vpPage } = await createViewportPage({
+        width: 390,
+        height: 400,
+        isMobile,
+        hasTouch: isMobile,
+      });
+      try {
+        await vpPage.goto(`${staticServer.url}/workspace`, { waitUntil: 'networkidle' });
+        await vpPage.getByTestId('assistant-chat-input').waitFor({ state: 'visible' });
+        const label = `390x400 mobile=${isMobile} ready`;
+        const metrics = await assertComposerInViewport(vpPage, label);
+        assert.deepEqual(metrics.policy, { hidden: true }, `${label}: policy strip should hide during short compose`);
+        assert.deepEqual(metrics.identity, { hidden: true }, `${label}: identity strip should hide during short compose`);
+
+        if (isMobile) {
+          // Alert state: policy strip stays visible (role="alert") AND composer stays inside 0..400
+          fixture.faults.policyGetQueue.push({ type: '500' });
+          await withExpectedHttpStatuses([500], async () => {
+            await vpPage.reload({ waitUntil: 'networkidle' });
+            await vpPage.getByTestId('assistant-dispatch-policy-error').waitFor({ state: 'visible' });
+          });
+          const alertMetrics = await assertComposerInViewport(vpPage, '390x400 mobile=true policy alert');
+          assert.ok(alertMetrics.policy && !alertMetrics.policy.hidden, '390x400 alert must keep policy alert visible');
+
+          // Unbound screen (no assistant-chat-panel): policy strip remains visible
+          acctA.assistant = null;
+          try {
+            await vpPage.reload({ waitUntil: 'networkidle' });
+            await vpPage.getByTestId('assistant-setup-card').waitFor({ state: 'visible' });
+            await vpPage.getByTestId('assistant-dispatch-policy-toggle-btn').waitFor({ state: 'visible' });
+            await assertNoHorizontalOverflow(vpPage, '390x400 mobile=true unbound');
+          } finally {
+            acctA.assistant = structuredClone(acctA.savedAssistant);
+          }
+        }
+      } finally {
+        await vpContext.close();
+      }
+    }
+
+    // 8c. 844x390 landscape phone compose (both mobile=true and mobile=false) + alert
+    for (const isMobile of [true, false]) {
+      const { vpContext, vpPage } = await createViewportPage({
+        width: 844,
+        height: 390,
+        isMobile,
+        hasTouch: isMobile,
+      });
+      try {
+        await vpPage.goto(`${staticServer.url}/workspace`, { waitUntil: 'networkidle' });
+        await vpPage.getByTestId('assistant-chat-input').waitFor({ state: 'visible' });
+        const label = `844x390 mobile=${isMobile} ready`;
+        const metrics = await assertComposerInViewport(vpPage, label);
+        assert.deepEqual(metrics.policy, { hidden: true }, `${label}: policy strip should hide during short landscape compose`);
+        assert.deepEqual(metrics.identity, { hidden: true }, `${label}: identity strip should hide during short landscape compose`);
+
+        if (isMobile) {
+          fixture.faults.policyGetQueue.push({ type: '500' });
+          await withExpectedHttpStatuses([500], async () => {
+            await vpPage.reload({ waitUntil: 'networkidle' });
+            await vpPage.getByTestId('assistant-dispatch-policy-error').waitFor({ state: 'visible' });
+          });
+          const alertMetrics = await assertComposerInViewport(vpPage, '844x390 mobile=true policy alert');
+          assert.ok(alertMetrics.policy && !alertMetrics.policy.hidden, '844x390 alert must keep policy alert visible');
+        }
+      } finally {
+        await vpContext.close();
+      }
+    }
+
+    assertCleanRuntime('Group 8');
+    console.log(
+      '[pass][FIXTURE] 8. Phone & short-height compose regressions (390x844, 390x400, 844x390; ready, alert, unbound, >=48px targets, zero overflow) verified',
     );
 
     assertCleanRuntime('Final');
     await context.close();
-    console.log('[PASS] PB-10 Assistant Project-Dispatch Policy desktop browser suite passed (7/7 groups, 0 pageerrors, 0 unexpected console errors).');
+    console.log('[PASS] PB-10 Assistant Project-Dispatch Policy browser suite passed (8/8 groups, 0 pageerrors, 0 unexpected console errors).');
   } finally {
     if (browser) await browser.close();
     if (staticServer) await staticServer.stop();

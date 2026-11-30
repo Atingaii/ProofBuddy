@@ -15,14 +15,30 @@ const projectTaskExecutionCode = compile('./src/app/lib/projectTaskExecution.ts'
   JSON.stringify(projectWorkUrl),
 );
 const projectTaskExecutionUrl = dataURL(projectTaskExecutionCode);
+const projectKnowledgeCandidateStorageUrl = dataURL(
+  compile('./src/app/lib/projectKnowledgeCandidateStorage.ts'),
+);
+const projectKnowledgeCandidateStateUrl = dataURL(
+  compile('./src/app/lib/projectKnowledgeCandidateState.ts'),
+);
 const projectKnowledgeCandidatesCode = compile('./src/app/lib/projectKnowledgeCandidates.ts')
   .replace(/['"]\.\/projectWork['"]/g, JSON.stringify(projectWorkUrl))
-  .replace(/['"]\.\/projectTaskExecution['"]/g, JSON.stringify(projectTaskExecutionUrl));
+  .replace(/['"]\.\/projectTaskExecution['"]/g, JSON.stringify(projectTaskExecutionUrl))
+  .replace(
+    /['"]\.\/projectKnowledgeCandidateStorage['"]/g,
+    JSON.stringify(projectKnowledgeCandidateStorageUrl),
+  )
+  .replace(
+    /['"]\.\/projectKnowledgeCandidateState['"]/g,
+    JSON.stringify(projectKnowledgeCandidateStateUrl),
+  );
 const projectKnowledgeCandidatesUrl = dataURL(projectKnowledgeCandidatesCode);
 const projectKnowledgeCandidatesI18nCode = compile(
   './src/app/lib/projectKnowledgeCandidatesI18n.ts',
 ).replace(/['"]\.\/projectKnowledgeCandidates['"]/g, JSON.stringify(projectKnowledgeCandidatesUrl));
 
+const storageMod = await import(projectKnowledgeCandidateStorageUrl);
+const stateMod = await import(projectKnowledgeCandidateStateUrl);
 const kc = await import(projectKnowledgeCandidatesUrl);
 const i18n = await import(dataURL(projectKnowledgeCandidatesI18nCode));
 
@@ -31,6 +47,7 @@ const {
   KNOWLEDGE_CANDIDATE_BODY_MAX_BYTES,
   PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
   PROJECT_KNOWLEDGE_CANDIDATE_PENDING_MAX_ENTRIES,
+  INVALID_CANDIDATE_RESPONSE_CODE,
   PROJECT_KNOWLEDGE_CANDIDATE_STATES,
   PROJECT_KNOWLEDGE_CANDIDATE_BUCKETS,
   ProjectWorkApiError,
@@ -38,6 +55,10 @@ const {
   orchestrationRunPath,
   utf8ByteLength,
   normalizeProjectKnowledgeCandidate,
+  parseProjectKnowledgeCandidateStrict,
+  parseProjectKnowledgeCandidateListResponse,
+  parseProjectKnowledgeCandidateMutationResponse,
+  extractAuthoritativeCandidateFromConflictError,
   buildApproveProjectKnowledgeCandidatePayload,
   buildRejectProjectKnowledgeCandidatePayload,
   validateApproveProjectKnowledgeCandidateInput,
@@ -55,6 +76,12 @@ const {
   reseedPristineKnowledgeCandidateDraft,
   mergeKnowledgeCandidatesByDeliveryId,
   replaceKnowledgeCandidateByDeliveryId,
+  reconcileKnowledgeCandidatePage1,
+  reconcileKnowledgeCandidateLoadMore,
+  applyAuthoritativeKnowledgeCandidate,
+  candidateScopeKey,
+  shouldPreserveDirtyStaleDraft,
+  pruneDraftOnCandidateTransition,
   classifyKnowledgeCandidateBucket,
   canApproveKnowledgeCandidate,
   canRejectKnowledgeCandidate,
@@ -110,7 +137,7 @@ function createMemoryStorage(options = {}) {
 const SAMPLE_SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const SAMPLE_DIGEST = 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
 
-// 1. Constants & re-exports
+// 1. Constants, re-exports, zero-dependency storage module & App.tsx import boundary
 assert.equal(KNOWLEDGE_CANDIDATE_TITLE_MAX_BYTES, 480);
 assert.equal(KNOWLEDGE_CANDIDATE_BODY_MAX_BYTES, 32768);
 assert.equal(
@@ -118,6 +145,7 @@ assert.equal(
   'codexBridge.projectKnowledgeCandidatePending.v1:',
 );
 assert.equal(PROJECT_KNOWLEDGE_CANDIDATE_PENDING_MAX_ENTRIES, 64);
+assert.equal(INVALID_CANDIDATE_RESPONSE_CODE, 'INVALID_CANDIDATE_RESPONSE');
 assert.deepEqual(PROJECT_KNOWLEDGE_CANDIDATE_STATES, ['pending', 'approved', 'rejected']);
 assert.deepEqual(PROJECT_KNOWLEDGE_CANDIDATE_BUCKETS, [
   'pending_current',
@@ -128,6 +156,57 @@ assert.deepEqual(PROJECT_KNOWLEDGE_CANDIDATE_BUCKETS, [
 assert.equal(orchestrationRunPath('run_77'), '/orchestrate/runs/run_77');
 assert.ok(formatWorkTimestamp(1735689600, 'en').length > 0);
 assert.equal(utf8ByteLength('中'), 3);
+
+{
+  const storageSource = readFileSync(
+    new URL('./src/app/lib/projectKnowledgeCandidateStorage.ts', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    /^\s*import\b/m.test(storageSource),
+    false,
+    'projectKnowledgeCandidateStorage.ts must have zero imports',
+  );
+  assert.equal(
+    /\bimport\s*\(/.test(storageSource),
+    false,
+    'projectKnowledgeCandidateStorage.ts must have zero dynamic imports',
+  );
+  assert.deepEqual(Object.keys(storageMod).sort(), [
+    'PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX',
+    'clearPendingKnowledgeCandidateStorage',
+  ]);
+  assert.equal(
+    storageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
+    PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX,
+  );
+  assert.equal(
+    storageMod.clearPendingKnowledgeCandidateStorage,
+    clearPendingKnowledgeCandidateStorage,
+  );
+  assert.equal(stateMod.reconcileKnowledgeCandidatePage1, reconcileKnowledgeCandidatePage1);
+  assert.equal(stateMod.reconcileKnowledgeCandidateLoadMore, reconcileKnowledgeCandidateLoadMore);
+  assert.equal(
+    stateMod.applyAuthoritativeKnowledgeCandidate,
+    applyAuthoritativeKnowledgeCandidate,
+  );
+  assert.equal(stateMod.candidateScopeKey, candidateScopeKey);
+  assert.equal(stateMod.shouldPreserveDirtyStaleDraft, shouldPreserveDirtyStaleDraft);
+  assert.equal(stateMod.pruneDraftOnCandidateTransition, pruneDraftOnCandidateTransition);
+
+  const appSource = readFileSync(new URL('./src/app/App.tsx', import.meta.url), 'utf8');
+  assert.ok(
+    appSource.includes(
+      "import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidateStorage';",
+    ),
+    'App.tsx must import clearPendingKnowledgeCandidateStorage from ./lib/projectKnowledgeCandidateStorage',
+  );
+  assert.equal(
+    appSource.includes('./lib/projectKnowledgeCandidates'),
+    false,
+    'App.tsx must not import ./lib/projectKnowledgeCandidates',
+  );
+}
 
 // 2. Normalizer (all 15 Go fields, optional omission, standalone v0, defensive fallbacks)
 {
@@ -1028,7 +1107,22 @@ try {
   assert.equal('entryId' in rejected, false);
   assert.equal(rejected.decidedAt, 1735690600);
 
-  // (d) Structured error extraction & classification (409 stale, 409 decided, older-Hub 404 vs JSON 404)
+  // (d) Structured error extraction, payload attachment, authoritative conflict extraction & classification
+  const staleCandidateWire = {
+    deliveryId: 'dlv_stale',
+    taskId: 'ptk_1',
+    taskTitle: 'Check setup',
+    runId: 'run_1',
+    promptSeq: 2,
+    requirementId: 'req_1',
+    requirementVersion: 1,
+    gitHead: SAMPLE_SHA,
+    evidenceSeq: 7,
+    sourceDigest: SAMPLE_DIGEST,
+    acceptedAt: 1735689600,
+    current: false,
+    state: 'pending',
+  };
   nextResponse = () => ({
     ok: false,
     status: 409,
@@ -1036,6 +1130,7 @@ try {
       JSON.stringify({
         code: 'KNOWLEDGE_CANDIDATE_STALE',
         message: 'this delivery belongs to an earlier task requirement version',
+        candidate: staleCandidateWire,
       }),
   });
   await assert.rejects(
@@ -1044,11 +1139,66 @@ try {
       assert.ok(err instanceof ProjectWorkApiError);
       assert.equal(err.status, 409);
       assert.equal(err.code, 'KNOWLEDGE_CANDIDATE_STALE');
+      assert.deepEqual(err.payload, {
+        code: 'KNOWLEDGE_CANDIDATE_STALE',
+        message: 'this delivery belongs to an earlier task requirement version',
+        candidate: staleCandidateWire,
+      });
       assert.equal(classifyKnowledgeCandidateMutationError(err), 'stale');
       assert.equal(
         describeProjectKnowledgeCandidateError(err, projectKnowledgeCandidatesText.en),
         projectKnowledgeCandidatesText.en.errors.KNOWLEDGE_CANDIDATE_STALE,
       );
+      const authoritative = extractAuthoritativeCandidateFromConflictError(
+        err,
+        'dlv_stale',
+        'stale',
+      );
+      assert.deepEqual(authoritative, staleCandidateWire);
+      return true;
+    },
+  );
+
+  const decidedCandidateWire = {
+    deliveryId: 'dlv_decided',
+    taskId: 'ptk_1',
+    taskTitle: 'Check setup',
+    runId: 'run_1',
+    promptSeq: 2,
+    requirementId: 'req_1',
+    requirementVersion: 2,
+    gitHead: SAMPLE_SHA,
+    evidenceSeq: 8,
+    sourceDigest: SAMPLE_DIGEST,
+    acceptedAt: 1735689600,
+    current: true,
+    state: 'approved',
+    entryId: 'pkn_99',
+    decidedAt: 1735690900,
+  };
+  nextResponse = () => ({
+    ok: false,
+    status: 409,
+    text: async () =>
+      JSON.stringify({
+        code: 'KNOWLEDGE_CANDIDATE_DECIDED',
+        message: 'this knowledge candidate already has a different decision',
+        candidate: decidedCandidateWire,
+      }),
+  });
+  await assert.rejects(
+    () => rejectProjectKnowledgeCandidate('prj_1', 'dlv_decided'),
+    (err) => {
+      assert.ok(err instanceof ProjectWorkApiError);
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'KNOWLEDGE_CANDIDATE_DECIDED');
+      assert.equal(classifyKnowledgeCandidateMutationError(err), 'decided');
+      const authoritative = extractAuthoritativeCandidateFromConflictError(
+        err,
+        'dlv_decided',
+        'decided',
+      );
+      assert.deepEqual(authoritative, decidedCandidateWire);
       return true;
     },
   );
@@ -1061,6 +1211,8 @@ try {
   await assert.rejects(
     () => listProjectKnowledgeCandidates('prj_1'),
     (err) => {
+      assert.ok(err instanceof ProjectWorkApiError);
+      assert.equal(err.payload, undefined, 'plain-text 404 must leave ProjectWorkApiError.payload undefined');
       assert.equal(isProjectKnowledgeCandidatesUnsupportedError(err), true);
       assert.equal(
         describeProjectKnowledgeCandidateError(err, projectKnowledgeCandidatesText.en),
@@ -1086,6 +1238,11 @@ try {
   await assert.rejects(
     () => listProjectKnowledgeCandidates('prj_missing'),
     (err) => {
+      assert.ok(err instanceof ProjectWorkApiError);
+      assert.deepEqual(err.payload, {
+        code: 'NOT_FOUND',
+        message: 'project, requirement, task or machine was not found',
+      });
       assert.equal(isProjectKnowledgeCandidatesUnsupportedError(err), false);
       assert.equal(
         describeProjectKnowledgeCandidateError(err, projectKnowledgeCandidatesText.en),
@@ -1094,8 +1251,575 @@ try {
       return true;
     },
   );
+
+  // (e) Strict 200 list & mutation validation (proxy HTML, empty {}, malformed items, wrong ID/state, missing entryId)
+  const assertInvalidCandidateResponse = (err) => {
+    assert.ok(err instanceof ProjectWorkApiError);
+    assert.equal(err.status, 502);
+    assert.equal(err.code, INVALID_CANDIDATE_RESPONSE_CODE);
+    assert.equal(classifyKnowledgeCandidateMutationError(err), 'uncertain');
+    assert.equal(
+      describeProjectKnowledgeCandidateError(err, projectKnowledgeCandidatesText.en),
+      projectKnowledgeCandidatesText.en.errors.INVALID_CANDIDATE_RESPONSE,
+    );
+    assert.equal(
+      describeProjectKnowledgeCandidateError(err, projectKnowledgeCandidatesText.zh),
+      projectKnowledgeCandidatesText.zh.errors.INVALID_CANDIDATE_RESPONSE,
+    );
+    return true;
+  };
+
+  const validBaseWire = {
+    deliveryId: 'dlv_valid',
+    taskId: 'ptk_1',
+    taskTitle: 'Valid task',
+    runId: 'run_1',
+    promptSeq: 1,
+    requirementVersion: 0,
+    gitHead: SAMPLE_SHA,
+    evidenceSeq: 2,
+    sourceDigest: SAMPLE_DIGEST,
+    acceptedAt: 1735689600,
+    current: true,
+    state: 'pending',
+  };
+
+  for (const badListBody of [
+    '<!doctype html><html><body>Proxy Login</body></html>',
+    '{}',
+    JSON.stringify({ candidates: null, nextBeforeId: '' }),
+    JSON.stringify({ candidates: [], nextBeforeId: 123 }),
+    JSON.stringify({ candidates: [{ ...validBaseWire, current: 1 }], nextBeforeId: '' }),
+    JSON.stringify({ candidates: [{ ...validBaseWire, acceptedAt: 0 }], nextBeforeId: '' }),
+    JSON.stringify({
+      candidates: [{ ...validBaseWire, state: 'approved', entryId: '   ' }],
+      nextBeforeId: '',
+    }),
+    JSON.stringify({
+      candidates: [validBaseWire, { ...validBaseWire }],
+      nextBeforeId: '',
+    }),
+  ]) {
+    nextResponse = () => ({ ok: true, status: 200, text: async () => badListBody });
+    await assert.rejects(
+      () => listProjectKnowledgeCandidates('prj_1'),
+      assertInvalidCandidateResponse,
+    );
+  }
+
+  for (const badApproveBody of [
+    '<html><body>Gateway OK</body></html>',
+    '{}',
+    JSON.stringify({ candidate: null }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_other', state: 'approved', entryId: 'pkn_1' },
+    }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_target', state: 'pending' },
+    }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_target', state: 'rejected', decidedAt: 1735690000 },
+    }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_target', state: 'approved' },
+    }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_target', state: 'approved', entryId: '   ' },
+    }),
+  ]) {
+    nextResponse = () => ({ ok: true, status: 200, text: async () => badApproveBody });
+    await assert.rejects(
+      () => approveProjectKnowledgeCandidate('prj_1', 'dlv_target', { title: 'T', body: 'B' }),
+      assertInvalidCandidateResponse,
+    );
+  }
+
+  for (const badRejectBody of [
+    '<html><body>Gateway OK</body></html>',
+    '{}',
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_other', state: 'rejected' },
+    }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_target', state: 'pending' },
+    }),
+    JSON.stringify({
+      candidate: { ...validBaseWire, deliveryId: 'dlv_target', state: 'approved', entryId: 'pkn_1' },
+    }),
+  ]) {
+    nextResponse = () => ({ ok: true, status: 200, text: async () => badRejectBody });
+    await assert.rejects(
+      () => rejectProjectKnowledgeCandidate('prj_1', 'dlv_target'),
+      assertInvalidCandidateResponse,
+    );
+  }
 } finally {
   globalThis.fetch = originalFetch;
+}
+
+// 9b. Direct strict parser & authoritative conflict extraction edge cases
+{
+  const baseValid = {
+    deliveryId: 'dlv_edge',
+    taskId: 'ptk_edge',
+    taskTitle: 'Edge checks',
+    runId: 'run_edge',
+    promptSeq: 0,
+    requirementVersion: 0,
+    gitHead: SAMPLE_SHA,
+    evidenceSeq: 0,
+    sourceDigest: '',
+    acceptedAt: 1735689600,
+    current: true,
+    state: 'pending',
+  };
+
+  assert.equal(parseProjectKnowledgeCandidateStrict(baseValid).deliveryId, 'dlv_edge');
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict(new Date()),
+    (err) => err instanceof ProjectWorkApiError && err.status === 502 && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, deliveryId: '   ' }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, taskId: '' }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, promptSeq: -1 }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, requirementVersion: 1.5 }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, requirementId: null }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, decidedAt: -5 }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateStrict({ ...baseValid, entryId: 123 }),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateListResponse([]),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+  assert.throws(
+    () => parseProjectKnowledgeCandidateMutationResponse({}, 'dlv_edge', 'approved'),
+    (err) => err instanceof ProjectWorkApiError && err.code === INVALID_CANDIDATE_RESPONSE_CODE,
+  );
+
+  // Authoritative conflict extraction: valid Go 409 STALE/DECIDED, direct candidate, legacy missing, mismatch, contradictory
+  const staleValid = { ...baseValid, current: false, state: 'pending' };
+  const decidedApproved = {
+    ...baseValid,
+    state: 'approved',
+    entryId: 'pkn_1',
+    decidedAt: 1735690100,
+  };
+  const decidedRejected = {
+    ...baseValid,
+    current: false,
+    state: 'rejected',
+    decidedAt: 1735690200,
+  };
+
+  assert.deepEqual(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('stale', 409, 'KNOWLEDGE_CANDIDATE_STALE', {
+        code: 'KNOWLEDGE_CANDIDATE_STALE',
+        candidate: staleValid,
+      }),
+      'dlv_edge',
+      'stale',
+    ),
+    staleValid,
+  );
+  assert.deepEqual(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('decided', 409, 'KNOWLEDGE_CANDIDATE_DECIDED', {
+        code: 'KNOWLEDGE_CANDIDATE_DECIDED',
+        candidate: decidedApproved,
+      }),
+      'dlv_edge',
+      'decided',
+    ),
+    decidedApproved,
+  );
+  assert.deepEqual(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('decided', 409, 'KNOWLEDGE_CANDIDATE_DECIDED', {
+        code: 'KNOWLEDGE_CANDIDATE_DECIDED',
+        candidate: decidedRejected,
+      }),
+      'dlv_edge',
+      'decided',
+    ),
+    decidedRejected,
+  );
+  // Direct `.candidate` shape without `.payload`
+  assert.deepEqual(
+    extractAuthoritativeCandidateFromConflictError(
+      { candidate: decidedRejected },
+      'dlv_edge',
+      'decided',
+    ),
+    decidedRejected,
+  );
+  // Legacy 409 without candidate
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('stale', 409, 'KNOWLEDGE_CANDIDATE_STALE', {
+        code: 'KNOWLEDGE_CANDIDATE_STALE',
+      }),
+      'dlv_edge',
+      'stale',
+    ),
+    null,
+  );
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('stale', 409, 'KNOWLEDGE_CANDIDATE_STALE'),
+      'dlv_edge',
+      'stale',
+    ),
+    null,
+  );
+  // Mismatched deliveryId
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('stale', 409, 'KNOWLEDGE_CANDIDATE_STALE', {
+        candidate: { ...staleValid, deliveryId: 'dlv_other' },
+      }),
+      'dlv_edge',
+      'stale',
+    ),
+    null,
+  );
+  // Contradictory: decided with state === 'pending'
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('decided', 409, 'KNOWLEDGE_CANDIDATE_DECIDED', {
+        candidate: baseValid,
+      }),
+      'dlv_edge',
+      'decided',
+    ),
+    null,
+  );
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('decided', 409, 'KNOWLEDGE_CANDIDATE_DECIDED', {
+        candidate: baseValid,
+      }),
+      'dlv_edge',
+    ),
+    null,
+  );
+  // Contradictory: stale with state === 'pending' && current === true
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('stale', 409, 'KNOWLEDGE_CANDIDATE_STALE', {
+        candidate: baseValid,
+      }),
+      'dlv_edge',
+      'stale',
+    ),
+    null,
+  );
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('stale', 409, 'KNOWLEDGE_CANDIDATE_STALE', {
+        candidate: baseValid,
+      }),
+      'dlv_edge',
+    ),
+    null,
+  );
+  // Approved without entryId inside conflict error is invalid -> null
+  assert.equal(
+    extractAuthoritativeCandidateFromConflictError(
+      new ProjectWorkApiError('decided', 409, 'KNOWLEDGE_CANDIDATE_DECIDED', {
+        candidate: { ...baseValid, state: 'approved' },
+      }),
+      'dlv_edge',
+      'decided',
+    ),
+    null,
+  );
+}
+
+// 9c. Pure state reconciliation (exact 50-item boundaries, open/dirty preservation, concurrent refresh + load-more, scope key & draft transitions)
+{
+  const makeCandidate = (num, overrides = {}) =>
+    normalizeProjectKnowledgeCandidate({
+      deliveryId: `dlv_${num}`,
+      taskId: `ptk_${num}`,
+      taskTitle: `Task ${num}`,
+      runId: `run_${num}`,
+      promptSeq: 1,
+      requirementId: 'req_1',
+      requirementVersion: 1,
+      gitHead: SAMPLE_SHA,
+      evidenceSeq: num,
+      sourceDigest: SAMPLE_DIGEST,
+      acceptedAt: 1735689600 + num,
+      current: true,
+      state: 'pending',
+      ...overrides,
+    });
+
+  const makeRangeDesc = (high, low) => {
+    const out = [];
+    for (let n = high; n >= low; n -= 1) out.push(makeCandidate(n));
+    return out;
+  };
+
+  // !preservePagination replaces completely
+  {
+    const prev = { candidates: makeRangeDesc(60, 11), nextBeforeId: 'dlv_11' };
+    const incoming = { candidates: makeRangeDesc(61, 12), nextBeforeId: 'dlv_12' };
+    const next = reconcileKnowledgeCandidatePage1(prev, incoming, { preservePagination: false });
+    assert.equal(next.candidates.length, 50);
+    assert.equal(next.candidates[0].deliveryId, 'dlv_61');
+    assert.equal(next.candidates[49].deliveryId, 'dlv_12');
+    assert.equal(next.nextBeforeId, 'dlv_12');
+  }
+
+  // Empty incoming with nextBeforeId === '' clears; non-empty nextBeforeId keeps prev
+  {
+    const prev = { candidates: makeRangeDesc(5, 1), nextBeforeId: '' };
+    assert.deepEqual(
+      reconcileKnowledgeCandidatePage1(
+        prev,
+        { candidates: [], nextBeforeId: '' },
+        { preservePagination: true },
+      ),
+      { candidates: [], nextBeforeId: '' },
+    );
+    assert.deepEqual(
+      reconcileKnowledgeCandidatePage1(
+        prev,
+        { candidates: [], nextBeforeId: 'dlv_keep' },
+        { preservePagination: true },
+      ),
+      prev,
+    );
+  }
+
+  // Exact 50-item boundary with prevCursor '' (50 total on server): 0, 1, 5, and 55 new items
+  {
+    const prev50EmptyCursor = { candidates: makeRangeDesc(50, 1), nextBeforeId: '' };
+
+    // 0 new items (with in-place state update on dlv_50)
+    const incoming0 = {
+      candidates: [
+        makeCandidate(50, { state: 'approved', entryId: 'pkn_50', decidedAt: 1735699999 }),
+        ...makeRangeDesc(49, 1),
+      ],
+      nextBeforeId: '',
+    };
+    const res0 = reconcileKnowledgeCandidatePage1(prev50EmptyCursor, incoming0, {
+      preservePagination: true,
+    });
+    assert.equal(res0.candidates.length, 50);
+    assert.equal(res0.candidates[0].state, 'approved');
+    assert.equal(res0.candidates[0].entryId, 'pkn_50');
+    assert.equal(res0.nextBeforeId, '');
+
+    // 1 new item (51 total on server): page 1 returns dlv_51..dlv_2 with nextBeforeId 'dlv_2'
+    const incoming1 = { candidates: makeRangeDesc(51, 2), nextBeforeId: 'dlv_2' };
+    const res1 = reconcileKnowledgeCandidatePage1(prev50EmptyCursor, incoming1, {
+      preservePagination: true,
+    });
+    assert.equal(res1.candidates.length, 51);
+    assert.equal(res1.candidates[0].deliveryId, 'dlv_51');
+    assert.equal(res1.candidates[50].deliveryId, 'dlv_1');
+    assert.equal(res1.nextBeforeId, '', '50 total + 1 new must keep prev empty cursor');
+
+    // 5 new items (55 total on server): page 1 returns dlv_55..dlv_6 with nextBeforeId 'dlv_6'
+    const incoming5 = { candidates: makeRangeDesc(55, 6), nextBeforeId: 'dlv_6' };
+    const res5 = reconcileKnowledgeCandidatePage1(prev50EmptyCursor, incoming5, {
+      preservePagination: true,
+    });
+    assert.equal(res5.candidates.length, 55);
+    assert.equal(res5.candidates[0].deliveryId, 'dlv_55');
+    assert.equal(res5.candidates[54].deliveryId, 'dlv_1');
+    assert.equal(res5.nextBeforeId, '', '50 total + 5 new must keep prev empty cursor');
+
+    // 55 new items (105 total on server, NO overlap): page 1 returns dlv_105..dlv_56, nextBeforeId 'dlv_56'
+    const incoming55 = { candidates: makeRangeDesc(105, 56), nextBeforeId: 'dlv_56' };
+    const res55NoPreserve = reconcileKnowledgeCandidatePage1(prev50EmptyCursor, incoming55, {
+      preservePagination: true,
+    });
+    assert.equal(res55NoPreserve.candidates.length, 50);
+    assert.equal(res55NoPreserve.candidates[0].deliveryId, 'dlv_105');
+    assert.equal(res55NoPreserve.candidates[49].deliveryId, 'dlv_56');
+    assert.equal(res55NoPreserve.nextBeforeId, 'dlv_56');
+
+    // With preservedDeliveryIds (open/dirty editor or pending uncertain action)
+    const res55Preserved = reconcileKnowledgeCandidatePage1(prev50EmptyCursor, incoming55, {
+      preservePagination: true,
+      preservedDeliveryIds: new Set(['dlv_40', 'dlv_2']),
+    });
+    assert.equal(res55Preserved.candidates.length, 52);
+    assert.equal(res55Preserved.candidates[0].deliveryId, 'dlv_105');
+    assert.equal(res55Preserved.candidates[49].deliveryId, 'dlv_56');
+    assert.equal(res55Preserved.candidates[50].deliveryId, 'dlv_40');
+    assert.equal(res55Preserved.candidates[51].deliveryId, 'dlv_2');
+    assert.equal(
+      res55Preserved.nextBeforeId,
+      'dlv_56',
+      'no-overlap refresh must set nextBeforeId to incoming.nextBeforeId so Load more fetches the gap',
+    );
+  }
+
+  // Exact 50-item boundary with prevCursor 'dlv_11' (60 total on server, 50 loaded): 0, 1, 5, 55 new items
+  {
+    const prev50Cursor11 = { candidates: makeRangeDesc(60, 11), nextBeforeId: 'dlv_11' };
+
+    const res0 = reconcileKnowledgeCandidatePage1(
+      prev50Cursor11,
+      { candidates: makeRangeDesc(60, 11), nextBeforeId: 'dlv_11' },
+      { preservePagination: true },
+    );
+    assert.equal(res0.candidates.length, 50);
+    assert.equal(res0.nextBeforeId, 'dlv_11');
+
+    const res1 = reconcileKnowledgeCandidatePage1(
+      prev50Cursor11,
+      { candidates: makeRangeDesc(61, 12), nextBeforeId: 'dlv_12' },
+      { preservePagination: true },
+    );
+    assert.equal(res1.candidates.length, 51);
+    assert.equal(res1.candidates[0].deliveryId, 'dlv_61');
+    assert.equal(res1.candidates[50].deliveryId, 'dlv_11');
+    assert.equal(res1.nextBeforeId, 'dlv_11', '60 total with 50 loaded + 1 new must keep dlv_11 cursor');
+
+    const res5 = reconcileKnowledgeCandidatePage1(
+      prev50Cursor11,
+      { candidates: makeRangeDesc(65, 16), nextBeforeId: 'dlv_16' },
+      { preservePagination: true },
+    );
+    assert.equal(res5.candidates.length, 55);
+    assert.equal(res5.candidates[0].deliveryId, 'dlv_65');
+    assert.equal(res5.candidates[54].deliveryId, 'dlv_11');
+    assert.equal(res5.nextBeforeId, 'dlv_11', '60 total with 50 loaded + 5 new must keep dlv_11 cursor');
+
+    const res55 = reconcileKnowledgeCandidatePage1(
+      prev50Cursor11,
+      { candidates: makeRangeDesc(115, 66), nextBeforeId: 'dlv_66' },
+      { preservePagination: true, preservedDeliveryIds: new Set(['dlv_15']) },
+    );
+    assert.equal(res55.candidates.length, 51);
+    assert.equal(res55.candidates[50].deliveryId, 'dlv_15');
+    assert.equal(res55.nextBeforeId, 'dlv_66');
+  }
+
+  // Concurrent refresh + load-more in BOTH orders converge to the exact same state
+  {
+    const initial = { candidates: makeRangeDesc(100, 51), nextBeforeId: 'dlv_51' };
+    const page2 = { candidates: makeRangeDesc(50, 1), nextBeforeId: '' };
+    const page1Refresh = {
+      candidates: [
+        makeCandidate(101),
+        makeCandidate(100, { state: 'rejected', decidedAt: 1735699100 }),
+        ...makeRangeDesc(99, 52),
+      ],
+      nextBeforeId: 'dlv_52',
+    };
+
+    // Order A: Load more finishes first, then Page 1 refresh finishes
+    const afterLoadMoreFirst = reconcileKnowledgeCandidateLoadMore(initial, page2);
+    assert.equal(afterLoadMoreFirst.candidates.length, 100);
+    assert.equal(afterLoadMoreFirst.nextBeforeId, '');
+    const orderA = reconcileKnowledgeCandidatePage1(afterLoadMoreFirst, page1Refresh, {
+      preservePagination: true,
+    });
+
+    // Order B: Page 1 refresh finishes first, then in-flight Load more finishes
+    const afterRefreshFirst = reconcileKnowledgeCandidatePage1(initial, page1Refresh, {
+      preservePagination: true,
+    });
+    assert.equal(afterRefreshFirst.candidates.length, 51);
+    assert.equal(afterRefreshFirst.nextBeforeId, 'dlv_51');
+    const orderB = reconcileKnowledgeCandidateLoadMore(afterRefreshFirst, page2);
+
+    assert.deepEqual(orderA, orderB);
+    assert.equal(orderA.candidates.length, 101);
+    assert.equal(orderA.candidates[0].deliveryId, 'dlv_101');
+    assert.equal(orderA.candidates[1].deliveryId, 'dlv_100');
+    assert.equal(orderA.candidates[1].state, 'rejected');
+    assert.equal(orderA.candidates[100].deliveryId, 'dlv_1');
+    assert.equal(orderA.nextBeforeId, '');
+  }
+
+  // applyAuthoritativeKnowledgeCandidate updates page-2+ items in place and prepends absent items
+  {
+    const loaded100 = makeRangeDesc(100, 1);
+    const updatedPage2 = makeCandidate(12, {
+      state: 'approved',
+      entryId: 'pkn_12',
+      decidedAt: 1735699200,
+    });
+    const replaced = applyAuthoritativeKnowledgeCandidate(loaded100, updatedPage2);
+    assert.equal(replaced.length, 100);
+    assert.equal(replaced[88].deliveryId, 'dlv_12');
+    assert.equal(replaced[88].state, 'approved');
+    assert.equal(replaced[88].entryId, 'pkn_12');
+
+    const unseen = makeCandidate(105, { state: 'rejected', decidedAt: 1735699300 });
+    const prepended = applyAuthoritativeKnowledgeCandidate(loaded100, unseen);
+    assert.equal(prepended.length, 101);
+    assert.equal(prepended[0].deliveryId, 'dlv_105');
+  }
+
+  // candidateScopeKey
+  {
+    assert.equal(candidateScopeKey('usr_1', 'prj_1'), candidateScopeKey(' usr_1 ', ' prj_1 '));
+    assert.notEqual(candidateScopeKey('usr_1', 'prj_1'), candidateScopeKey('usr_2', 'prj_1'));
+    assert.notEqual(candidateScopeKey('usr_1', 'prj_1'), candidateScopeKey('usr_1', 'prj_2'));
+    assert.notEqual(candidateScopeKey('a::b', 'c'), candidateScopeKey('a', 'b::c'));
+  }
+
+  // shouldPreserveDirtyStaleDraft & pruneDraftOnCandidateTransition
+  {
+    const c = makeCandidate(1);
+    const pristine = createKnowledgeCandidateDraft(c, 'en');
+    const dirty = updateKnowledgeCandidateDraft(pristine, { body: 'Owner edited text' });
+
+    assert.equal(shouldPreserveDirtyStaleDraft(dirty, 'pending_stale'), true);
+    assert.equal(shouldPreserveDirtyStaleDraft(pristine, 'pending_stale'), false);
+    assert.equal(shouldPreserveDirtyStaleDraft(dirty, 'pending_current'), false);
+    assert.equal(shouldPreserveDirtyStaleDraft(dirty, 'approved'), false);
+    assert.equal(shouldPreserveDirtyStaleDraft(dirty, 'rejected'), false);
+    assert.equal(shouldPreserveDirtyStaleDraft(null, 'pending_stale'), false);
+    assert.equal(shouldPreserveDirtyStaleDraft(undefined, 'pending_stale'), false);
+
+    const drafts = { dlv_1: pristine, dlv_2: dirty };
+    // Missing deliveryId returns same reference
+    assert.equal(pruneDraftOnCandidateTransition(drafts, 'dlv_missing', 'approved'), drafts);
+    // Transition to pending (e.g., became stale): drops pristine, preserves dirty
+    const prunedPristinePending = pruneDraftOnCandidateTransition(drafts, 'dlv_1', 'pending');
+    assert.equal('dlv_1' in prunedPristinePending, false);
+    assert.equal(prunedPristinePending.dlv_2, dirty);
+    const keptDirtyPending = pruneDraftOnCandidateTransition(drafts, 'dlv_2', 'pending');
+    assert.equal(keptDirtyPending, drafts);
+    // Transition to approved or rejected: deletes even dirty drafts
+    const prunedDirtyApproved = pruneDraftOnCandidateTransition(drafts, 'dlv_2', 'approved');
+    assert.equal('dlv_2' in prunedDirtyApproved, false);
+    assert.equal(prunedDirtyApproved.dlv_1, pristine);
+    const prunedDirtyRejected = pruneDraftOnCandidateTransition(drafts, 'dlv_2', 'rejected');
+    assert.equal('dlv_2' in prunedDirtyRejected, false);
+    assert.equal(prunedDirtyRejected.dlv_1, pristine);
+  }
 }
 
 // 10. Complete EN/ZH i18n parity, zero "Agent"/"Agents" terminology guard, and exhaustive describers
@@ -1162,6 +1886,7 @@ try {
     'NOT_FOUND',
     'BAD_CURSOR',
     'BAD_REQUEST',
+    'INVALID_CANDIDATE_RESPONSE',
     'STORE_ERROR',
     'UNAUTHORIZED',
     'NETWORK_ERROR',
