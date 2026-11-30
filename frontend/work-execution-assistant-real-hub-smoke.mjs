@@ -1662,22 +1662,86 @@ async function main() {
     page.off('websocket', recordOffListWs);
     console.log(`[pass][REAL HUB+SQLITE] 10b. Real GET /api/sessions/{sid} continuity: missing SID stayed safe unresolved (0 WS + Clear link), off-list owned SID beyond top-100 cap (${olderOffListSid}) resolved with stored remoteThreadId & history`);
 
+    const expectChatReconnect = async (action, expectedSid, reason) => {
+      const opened = [];
+      const record = (ws) => {
+        if (ws.url().includes('/ws/chat')) opened.push(new URL(ws.url()).searchParams.get('sid'));
+      };
+      page.on('websocket', record);
+      try {
+        await action();
+        await waitUntil(() => opened.length > 0, `${reason} did not reconnect`);
+        assert.ok(opened.every((sid) => sid === expectedSid), `${reason} opened a different session: ${opened.join(', ')}`);
+        if (expectedSid === olderOffListSid) {
+          await page.getByText('Live assistant verified: Persist remote thread on off-list proof session').waitFor({ state: 'visible' });
+        }
+      } finally {
+        page.off('websocket', record);
+      }
+    };
+
     await page.goto(`${baseURL}/work`, { waitUntil: 'networkidle' });
     await addNewerSessions('return');
     const beforeReturn = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions');
     assert.equal(beforeReturn.json.sessions.some((session) => session.id === olderOffListSid), false);
-    const restoredChatWs = [];
-    const recordRestoredChat = (ws) => {
-      if (ws.url().includes('/ws/chat')) restoredChatWs.push(new URL(ws.url()).searchParams.get('sid'));
-    };
-    page.on('websocket', recordRestoredChat);
-    await page.getByTestId('work-surface-chat').click();
-    await waitUntil(() => restoredChatWs.length > 0, 'returning to Chat did not reconnect');
-    assert.equal(restoredChatWs[0], olderOffListSid, 'returning to Chat must restore the saved session outside the list cap');
-    await page.getByText('Live assistant verified: Persist remote thread on off-list proof session').waitFor({ state: 'visible' });
-    assert.ok(restoredChatWs.every((sid) => sid === olderOffListSid), 'Chat opened a different session during restoration');
-    page.off('websocket', recordRestoredChat);
+    const returnToChat = () => page.getByTestId('work-surface-chat').click();
+    await expectChatReconnect(returnToChat, olderOffListSid, 'returning to Chat with an off-list session');
     console.log('[pass][REAL HUB+SQLITE] 10c. Returning from Work restored the same off-list chat and transcript');
+
+    const secondMachineSession = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions', {
+      method: 'POST',
+      body: { agentId: bridgeB.agentId, title: 'Continuity on the second machine' },
+    });
+    assert.equal(secondMachineSession.status, 201);
+    const secondMachineSid = secondMachineSession.json.session.id;
+    await expectChatReconnect(
+      () => page.goto(`${baseURL}/?sid=${encodeURIComponent(secondMachineSid)}`),
+      secondMachineSid,
+      'opening the second machine chat',
+    );
+    await page.goto(`${baseURL}/work`, { waitUntil: 'networkidle' });
+    await addNewerSessions('switch');
+    await expectChatReconnect(returnToChat, secondMachineSid, 'returning to the second machine chat');
+    const machinePicker = page.locator('select:visible').filter({
+      has: page.locator(`option[value="${bridgeA.agentId}"]`),
+    }).first();
+    await expectChatReconnect(() => machinePicker.selectOption(bridgeA.agentId), olderOffListSid, 'switching to the first machine');
+
+    await page.goto(`${baseURL}/work`, { waitUntil: 'networkidle' });
+    await addNewerSessions('clear');
+    await withExpectedHttpStatuses([404], async () => {
+      await page.goto(`${baseURL}/?sid=${encodeURIComponent(assistantSid)}`);
+      await page.getByTestId('chat-deeplink-unresolved').waitFor({ state: 'visible' });
+    });
+    await expectChatReconnect(
+      () => page.getByTestId('chat-deeplink-clear-btn').click(),
+      olderOffListSid,
+      'clearing a deleted link while the saved chat is off-list',
+    );
+    assert.equal(new URL(page.url()).searchParams.has('sid'), false);
+    console.log('[pass][REAL HUB+SQLITE] 10d. Switching machines and clearing an invalid link recovered the exact remembered chat outside the list cap');
+
+    await page.goto(`${baseURL}/work`, { waitUntil: 'networkidle' });
+    await addNewerSessions('retry');
+    const savedDetailRoute = `**/api/sessions/${encodeURIComponent(olderOffListSid)}`;
+    await page.route(savedDetailRoute, (route) => route.fulfill({
+      status: 503,
+      json: { code: 'STORE_ERROR', message: 'Temporary session detail failure' },
+    }));
+    await withExpectedHttpStatuses([503], async () => {
+      await returnToChat();
+      await page.getByTestId('chat-deeplink-unresolved').waitFor({ state: 'visible' });
+    });
+    assert.equal(new URL(page.url()).searchParams.get('sid'), olderOffListSid);
+    assert.equal(await page.locator('textarea:visible').first().isDisabled(), true);
+    await expectChatReconnect(
+      () => page.getByTestId('chat-deeplink-clear-btn').click(),
+      secondMachineSid,
+      'explicitly leaving an unavailable remembered chat',
+    );
+    assert.equal(new URL(page.url()).searchParams.has('sid'), false);
+    await page.unroute(savedDetailRoute);
+    console.log('[pass][REAL HUB+SQLITE] 10e. An unavailable remembered SID blocks composing and can be explicitly cleared');
 
     // 11. Cross-account isolation check (qaother gets 404/empty on qaowner's sessions, assistant, routes, tasks, deliveries)
     const otherSessionDetail = await apiJson(hub.hubURL, otherAuth.cookie, `/api/sessions/${encodeURIComponent(olderOffListSid)}`);
@@ -1717,6 +1781,7 @@ async function main() {
       if (item.status === 401 && item.method === 'GET' && item.pathname === '/api/me') return false;
       if (item.status === 409 && item.method === 'GET' && /\/cli-config\/presets$/.test(item.pathname)) return false;
       if (item.status === 503 && item.method === 'POST' && item.pathname === `/api/projects/${projectAId}/tasks/${task1.id}/runs`) return false;
+      if (item.status === 503 && item.method === 'GET' && item.pathname === `/api/sessions/${olderOffListSid}`) return false;
       if (item.status === 409 && item.method === 'POST' && item.pathname === `/api/assistant/routes/${staleRouteId}/accept`) return false;
       if (item.status === 404 && item.method === 'GET' && item.pathname === `/api/sessions/${assistantSid}`) return false;
       return true;

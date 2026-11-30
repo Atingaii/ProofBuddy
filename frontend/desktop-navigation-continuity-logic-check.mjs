@@ -467,7 +467,6 @@ function createMockContainer({
   const recovered = nav.pickRecoveredChatSession('user-a', sessions, agents);
   assert.equal(recovered.session?.id, 'sess-valid-2');
   assert.equal(recovered.agentId, 'agent-2');
-  assert.deepEqual(recovered.prunedSessionIds, ['sess-deleted-1', 'sess-foreign', 'sess-deleted-3']);
 
   // Session whose agent is missing from owned agents is skipped
   const recoveredMissingAgent = nav.pickRecoveredChatSession(

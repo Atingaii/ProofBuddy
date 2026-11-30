@@ -567,10 +567,10 @@ export function pickRecoveredChatSession<
   sessions: T[],
   agents: Array<{ id: string; userId?: string }>,
   preferredAgentId?: string,
-): { session: T | null; agentId: string; prunedSessionIds: string[] } {
+): { session: T | null; agentId: string } {
   const normalizedUserId = normalizeId(userId);
   if (!normalizedUserId) {
-    return { session: null, agentId: '', prunedSessionIds: [] };
+    return { session: null, agentId: '' };
   }
 
   const ownedSessions = sessions.filter((session) => isOwnedByAccount(session, normalizedUserId));
@@ -585,40 +585,16 @@ export function pickRecoveredChatSession<
   const hasOwnedAgents = ownedAgentIds.size > 0;
 
   const continuity = readChatContinuity(normalizedUserId);
-  const prunedSessionIds: string[] = [];
-  const prunedSet = new Set<string>();
-  const recordPruned = (id: string) => {
-    if (id && !prunedSet.has(id)) {
-      prunedSet.add(id);
-      prunedSessionIds.push(id);
-    }
-  };
-
   if (continuity.mode === 'session') {
     const candidates = dedupeIds(
       [continuity.sessionId, ...continuity.recentSessionIds],
       NAV_CONTINUITY_MAX_RECENT_IDS + 1,
     );
-    let matchedSession: T | null = null;
     for (const candidateId of candidates) {
       const candidate = sessionById.get(candidateId);
-      if (!candidate) {
-        recordPruned(candidateId);
-        continue;
+      if (candidate && (!hasOwnedAgents || ownedAgentIds.has(candidate.agentId))) {
+        return { session: candidate, agentId: candidate.agentId };
       }
-      if (hasOwnedAgents && !ownedAgentIds.has(candidate.agentId)) {
-        continue;
-      }
-      if (!matchedSession) {
-        matchedSession = candidate;
-      }
-    }
-    if (matchedSession) {
-      return {
-        session: matchedSession,
-        agentId: matchedSession.agentId,
-        prunedSessionIds,
-      };
     }
   }
 
@@ -637,7 +613,7 @@ export function pickRecoveredChatSession<
   }
 
   if (!resolvedAgentId) {
-    return { session: null, agentId: '', prunedSessionIds };
+    return { session: null, agentId: '' };
   }
 
   const scopedSessions = ownedSessions.filter((session) => session.agentId === resolvedAgentId);
@@ -645,21 +621,13 @@ export function pickRecoveredChatSession<
   if (rememberedForAgent) {
     const matchedForAgent = scopedSessions.find((session) => session.id === rememberedForAgent);
     if (matchedForAgent) {
-      return {
-        session: matchedForAgent,
-        agentId: resolvedAgentId,
-        prunedSessionIds,
-      };
-    }
-    if (!sessionById.has(rememberedForAgent)) {
-      recordPruned(rememberedForAgent);
+      return { session: matchedForAgent, agentId: resolvedAgentId };
     }
   }
 
   return {
     session: scopedSessions[0] ?? null,
     agentId: resolvedAgentId,
-    prunedSessionIds,
   };
 }
 

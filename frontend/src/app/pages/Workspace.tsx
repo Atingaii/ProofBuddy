@@ -1274,6 +1274,12 @@ export function Workspace({
     await selectLoadedSession(session);
   }, [clearActiveChat, exitDeepLink, selectLoadedSession, updateDeepLinkState, user.id]);
 
+  const openRememberedSessionLink = useCallback((sid: string) => {
+    const query = new URLSearchParams(currentSearchRef.current);
+    query.set('sid', sid);
+    navigate(`/?${query}`, { replace: true });
+  }, [navigate]);
+
   const switchAgentSession = useCallback(async (agentId: string, availableSessions?: Session[]) => {
     const selectionEpoch = agentSelectionEpochRef.current;
     const isCurrentSelection = () => selectionEpoch === agentSelectionEpochRef.current && selectedAgentIdRef.current === agentId;
@@ -1290,7 +1296,8 @@ export function Workspace({
     const continuity = readChatContinuity(user.id);
     const remembered = continuity.sessionByAgent[agentId];
     if (remembered && !list.some((session) => session.id === remembered)) {
-      forgetChatSession(user.id, remembered, agentId);
+      openRememberedSessionLink(remembered);
+      return;
     }
     const next = scoped.find((session) => session.id === remembered) || scoped[0];
     if (!isCurrentSelection()) return;
@@ -1305,38 +1312,7 @@ export function Workspace({
         rememberChatAgentSelection(user.id, agentId, { clearActiveSession: true });
       }
     }
-  }, [clearActiveChat, selectLoadedSession, user.id]);
-
-  const clearDeepLink = useCallback(() => {
-    exitDeepLink();
-    if (!agentsLoadedRef.current || !sessionsLoadedRef.current) return;
-    const loadedAgents = agentsRef.current;
-    const loadedSessions = sessionsRef.current;
-    const savedAgentId = readInitialChatAgentId(user.id) || selectedAgentIdRef.current;
-    const preferredSavedAgentId = loadedAgents.length
-      ? preferredAgentID(loadedAgents, savedAgentId)
-      : savedAgentId;
-    const recovered = pickRecoveredChatSession(user.id, loadedSessions, loadedAgents, preferredSavedAgentId);
-    for (const prunedId of recovered.prunedSessionIds) {
-      forgetChatSession(user.id, prunedId);
-    }
-    if (recovered.session) {
-      if (recovered.agentId && recovered.agentId !== selectedAgentIdRef.current) {
-        agentSelectionEpochRef.current += 1;
-        selectedAgentIdRef.current = recovered.agentId;
-        setSelectedAgentId(recovered.agentId);
-      }
-      selectLoadedSession(recovered.session).catch((err) => appendSystem(err.message));
-      return;
-    }
-    const agentId = preferredAgentID(loadedAgents, recovered.agentId || savedAgentId);
-    if (agentId !== selectedAgentIdRef.current) {
-      agentSelectionEpochRef.current += 1;
-      selectedAgentIdRef.current = agentId;
-      setSelectedAgentId(agentId);
-    }
-    switchAgentSession(agentId, loadedSessions).catch((err) => appendSystem(err.message));
-  }, [appendSystem, exitDeepLink, selectLoadedSession, switchAgentSession, user.id]);
+  }, [clearActiveChat, openRememberedSessionLink, selectLoadedSession, user.id]);
 
   const refreshAll = useCallback(async () => {
     if (refreshAllInFlightRef.current) return refreshAllInFlightRef.current;
@@ -1369,13 +1345,12 @@ export function Workspace({
           : savedAgentId;
         if (!userChangedAgent && !userChangedSession) {
           const remembered = readChatContinuity(user.id);
+          const rememberedSid = remembered.mode === 'session'
+            ? remembered.sessionId
+            : remembered.sessionByAgent[preferredSavedAgentId];
           let offListSession: Session | undefined;
-          if (
-            remembered.mode === 'session' &&
-            remembered.sessionId &&
-            !loadedSessions.some((session) => session.id === remembered.sessionId)
-          ) {
-            const detail = await fetchSessionDetail(remembered.sessionId);
+          if (rememberedSid && !loadedSessions.some((session) => session.id === rememberedSid)) {
+            const detail = await fetchSessionDetail(rememberedSid);
             if (
               agentSelectionEpochRef.current !== startAgentEpoch ||
               sessionLoadSeqRef.current !== startSessionSeq ||
@@ -1388,25 +1363,21 @@ export function Workspace({
               pinnedLinkedSessionRef.current = offListSession;
               sessionsRef.current = upsertSessionInList(sessionsRef.current, offListSession);
               setSessions(sessionsRef.current);
-            } else if (detail.kind !== 'not_found') {
-              // Use the existing linked-session retry when the bounded list cannot verify the saved chat.
-              const query = new URLSearchParams(currentSearchRef.current);
-              query.set('sid', remembered.sessionId);
-              navigate(`/?${query}`, { replace: true });
+            } else if (detail.kind === 'not_found') {
+              if (rememberedSid === activeSessionIdRef.current) {
+                cancelPendingScrollSave();
+                lastCapturedScrollRef.current = null;
+                hydratedScrollSessionIdRef.current = '';
+              }
+              forgetChatSession(user.id, rememberedSid);
+            } else {
+              openRememberedSessionLink(rememberedSid);
               return;
             }
           }
           const recovered = offListSession
-            ? { session: offListSession, agentId: offListSession.agentId, prunedSessionIds: [] }
+            ? { session: offListSession, agentId: offListSession.agentId }
             : pickRecoveredChatSession(user.id, loadedSessions, loadedAgents, preferredSavedAgentId);
-          for (const prunedId of recovered.prunedSessionIds) {
-            if (prunedId === activeSessionIdRef.current) {
-              cancelPendingScrollSave();
-              lastCapturedScrollRef.current = null;
-              hydratedScrollSessionIdRef.current = '';
-            }
-            forgetChatSession(user.id, prunedId);
-          }
           if (recovered.session) {
             if (recovered.agentId && recovered.agentId !== selectedAgentIdRef.current) {
               selectedAgentIdRef.current = recovered.agentId;
@@ -1455,7 +1426,14 @@ export function Workspace({
     refreshAllInFlightRef.current = task;
     await task;
     if (switchTask) await switchTask;
-  }, [cancelPendingScrollSave, fetchSessionDetail, loadAgents, loadSessions, navigate, resolveDeepLink, selectLoadedSession, switchAgentSession, user.id]);
+  }, [cancelPendingScrollSave, fetchSessionDetail, loadAgents, loadSessions, openRememberedSessionLink, resolveDeepLink, selectLoadedSession, switchAgentSession, user.id]);
+
+  const clearDeepLink = useCallback(() => {
+    const clearedSid = requestedSidRef.current;
+    if (clearedSid) forgetChatSession(user.id, clearedSid);
+    exitDeepLink();
+    refreshAll().catch((err) => appendSystem(err.message));
+  }, [appendSystem, exitDeepLink, refreshAll, user.id]);
 
   useEffect(() => {
     refreshAll().catch((err) => appendSystem(err.message));
