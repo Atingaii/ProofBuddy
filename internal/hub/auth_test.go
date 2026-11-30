@@ -277,6 +277,26 @@ func TestRegistrationWithoutTurnstileCreatesSignedInUser(t *testing.T) {
 	}
 }
 
+func TestPublicRegistrationReservesAdministratorNames(t *testing.T) {
+	t.Parallel()
+	s, st := newAuthTestServer(t)
+	s.cfg.Auth.Registration.Enabled = true
+	s.cfg.Auth.Registration.RequireTurnstile = false
+	s.cfg.Auth.BootstrapUsername = "bootstrap-operator"
+	s.cfg.Auth.AdminUsernames = []string{" Additional-Operator "}
+
+	for _, username := range []string{"bootstrap-operator", "additional-operator"} {
+		body := register(t, s, map[string]string{"username": username, "password": "long-password"}, http.StatusConflict)
+		if body["code"] != "USERNAME_TAKEN" {
+			t.Fatalf("registration error for %q = %#v", username, body)
+		}
+		if _, err := st.UserByUsername(context.Background(), username); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("reserved name %q must remain unprovisioned: %v", username, err)
+		}
+	}
+	register(t, s, map[string]string{"username": "member", "password": "long-password"}, http.StatusCreated)
+}
+
 func TestAuthenticatedChatRoutesAreUserIsolated(t *testing.T) {
 	t.Parallel()
 

@@ -14,6 +14,8 @@
   orchestrations, and share-management operations scoped to their `users.id`.
 - Keep normal registration disabled and fail closed when Turnstile is required
   but incomplete or unavailable.
+- Reserve configured administrator names for operator provisioning. Public
+  registration treats a reserved name as unavailable even before it exists.
 
 ## Non-Goals
 
@@ -46,6 +48,9 @@
   required by default and can be overridden by `REGISTRATION_ENABLED`,
   `REGISTRATION_REQUIRE_TURNSTILE`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET`,
   and `TURNSTILE_HOSTNAME`. The secret remains server-only.
+- The Hub rejects shipped signing key placeholders before opening the
+  database. The development key is available only with the `dev` profile and
+  a numeric loopback listen address. Other deployments supply a private key.
 - Chat HTTP endpoints and `/ws/chat` move from administrator-only middleware to
   authenticated middleware. Their existing store calls continue to require the
   JWT `uid`, and session creation first verifies that the selected agent is
@@ -87,6 +92,9 @@ be used by the primary deployment.
 6. Add backend tests for disabled/misconfigured registration, validation,
    Siteverify success/failure/hostname/action, rate limiting, duplicates,
    automatic login, and cross-user HTTP/WebSocket access denial.
+7. Verify production startup rejects missing private overrides and that
+   public registration cannot create bootstrap or allowlisted administrator
+   accounts. Existing administrator logins use the same name comparison.
 
 ## Exit Gates
 

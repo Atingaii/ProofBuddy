@@ -62,9 +62,11 @@ returns enabled keys in `user.features`; browser code never determines rollout
 membership itself. See [ADR-010](adr/010-user-feature-rollouts.md).
 
 Administrator authorization, user metadata, and administrator rollout membership
-share `internal/hub/server.go:isAdminUser`: the bootstrap administrator plus the
+share `internal/hub/server.go:isAdminUsername`: the bootstrap administrator plus the
 optional `auth.admin_usernames` allowlist. See
 [ADR-018](adr/018-additional-administrator-usernames.md).
+Public registration uses the same predicate to reserve these names for
+operator provisioning.
 
 The Hub owns the reviewed, CLI-scoped model reasoning and Claude-context policy
 in `internal/hub/model_catalog.go`; it resolves immutable saved-preset and

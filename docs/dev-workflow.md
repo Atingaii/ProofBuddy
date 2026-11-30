@@ -55,8 +55,9 @@ to additional existing accounts, set the YAML-only `auth.admin_usernames` list
 in the Hub configuration, for example `admin_usernames: [operator]` under
 `auth`, then restart the Hub. The default is `[]`. Entries are trimmed and
 matched case-insensitively by exact username; empty entries are ignored.
-Only list intended existing accounts: the name also authorizes a future account
-created with that username. Remove an entry and restart to revoke its additional
+Provision intended administrator accounts through the operator CLI. Public
+registration reserves the configured administrator names. Remove an entry and
+restart to revoke its additional
 grant. Existing sessions use the new policy immediately; refresh the browser to
 reload administrator navigation. No password reset or Bridge upgrade is needed.
 
@@ -91,7 +92,7 @@ should list names and point here for detail.
 | `HUB_COOKIE_SECURE` | Force secure auth cookie | config `hub.cookie_secure` |
 | `HUB_BRIDGE_DOWNLOAD_URL` | Optional external CLI binary URL; `{os}` + `{arch}` select linux/darwin and amd64/arm64; legacy `{arch}`-only URLs stay Linux-only and literals Linux amd64-only; empty uses Hub downloads | config `hub.bridge_download_url` |
 | `HUB_BROWSER_LEASE_TTL` | How long Hub keeps a chat `sid` leased after the last browser WebSocket closes | config `hub.browser_lease_ttl` |
-| `JWT_SECRET` | JWT signing secret, 32+ bytes | config `auth.jwt_secret` |
+| `JWT_SECRET` | Private JWT signing secret, 32+ bytes. The shipped development key is accepted only in `dev` on a numeric loopback address | config `auth.jwt_secret` |
 | `HUB_USERNAME` | Bootstrap/default username | config `auth.bootstrap_username` |
 | `HUB_PASSWORD` | Bootstrap/default password | config `auth.bootstrap_password` |
 | `REGISTRATION_ENABLED` | Enable self-service registration; Turnstile remains required by default | config `auth.registration.enabled` |

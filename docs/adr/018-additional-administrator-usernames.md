@@ -5,8 +5,8 @@ Status: Accepted
 ## Context and goals
 
 An existing account must be granted administrator access without removing the
-bootstrap administrator. Previously `internal/hub/server.go:isAdminUser` only
-recognized `auth.bootstrap_username`.
+bootstrap administrator. The original Hub predicate only recognized
+`auth.bootstrap_username`.
 
 ## Decision
 
@@ -21,8 +21,10 @@ Configuration changes take effect after restarting the Hub.
 No new role-management API, account creation, password changes, database
 migration, JWT claims, Bridge protocol, or frontend changes. Existing ownership
 rules and the administrator's read-only cross-user capabilities remain intact.
-Operators should only list existing accounts; a listed username also grants
-access to a future account registered with that name.
+Operators provision listed identities before granting access. Public
+registration reserves both the bootstrap name and every configured additional
+administrator name. Adding a name to the allowlist grants access to an
+existing account with that name.
 
 ## Implementation and exit gates
 

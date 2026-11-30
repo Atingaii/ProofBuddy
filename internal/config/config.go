@@ -209,7 +209,7 @@ func Default() Config {
 			},
 		},
 		Auth: AuthConfig{
-			JWTSecret:         "dev-only-change-me-32-byte-minimum-secret",
+			JWTSecret:         developmentJWTSecret,
 			AccessTokenTTL:    Duration{Duration: 24 * 60 * 60 * 1_000_000_000},
 			BootstrapUsername: "admin",
 			Registration: RegistrationConfig{

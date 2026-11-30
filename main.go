@@ -313,8 +313,8 @@ func isBoolConnectFlag(arg string) bool {
 }
 
 func runHub(cfg *config.Config) error {
-	if len(cfg.Auth.JWTSecret) < 32 {
-		return errors.New("auth.jwt_secret must be at least 32 bytes")
+	if err := cfg.ValidateHubJWTSecret(); err != nil {
+		return err
 	}
 	st, err := store.Open(cfg.Hub.DBPath)
 	if err != nil {

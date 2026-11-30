@@ -1236,7 +1236,7 @@ func (s *Server) withAdmin(next func(http.ResponseWriter, *http.Request, string)
 			writeAuthUserReadError(w, r, err)
 			return
 		}
-		if !s.isAdminUser(user) {
+		if !s.isAdminUsername(user.Username) {
 			serverutil.WriteError(w, http.StatusForbidden, "ADMIN_ONLY", "admin account required")
 			return
 		}
@@ -1257,17 +1257,17 @@ func writeAuthUserReadError(w http.ResponseWriter, r *http.Request, err error) {
 	serverutil.WriteError(w, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "session verification temporarily unavailable; please retry")
 }
 
-func (s *Server) isAdminUser(user store.User) bool {
+func (s *Server) isAdminUsername(username string) bool {
 	admin := strings.TrimSpace(s.cfg.Auth.BootstrapUsername)
 	if admin == "" {
 		admin = "admin"
 	}
-	if strings.EqualFold(user.Username, admin) {
+	if strings.EqualFold(username, admin) {
 		return true
 	}
-	for _, username := range s.cfg.Auth.AdminUsernames {
-		username = strings.TrimSpace(username)
-		if username != "" && strings.EqualFold(user.Username, username) {
+	for _, configuredName := range s.cfg.Auth.AdminUsernames {
+		configuredName = strings.TrimSpace(configuredName)
+		if configuredName != "" && strings.EqualFold(username, configuredName) {
 			return true
 		}
 	}
@@ -1278,12 +1278,12 @@ func (s *Server) featureEnabled(feature string, user store.User) bool {
 	return s.rollouts.Enabled(feature, rollout.Subject{
 		ID:       user.ID,
 		Username: user.Username,
-		Admin:    s.isAdminUser(user),
+		Admin:    s.isAdminUsername(user.Username),
 	})
 }
 
 func (s *Server) decorateUser(user store.User) store.User {
-	user.IsAdmin = s.isAdminUser(user)
+	user.IsAdmin = s.isAdminUsername(user.Username)
 	user.Features = s.rollouts.EnabledFeatures(rollout.RegisteredFeatures(), rollout.Subject{
 		ID:       user.ID,
 		Username: user.Username,

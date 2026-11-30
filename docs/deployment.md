@@ -325,7 +325,9 @@ Set these in `/opt/codex-bridge/configs/prod.yaml` for production:
 - `gateway.host: 127.0.0.1`
 - `gateway.port: 8088`
 - `hub.cookie_secure: true`
-- `auth.jwt_secret`: a fresh 32+ byte secret
+- `auth.jwt_secret`: a fresh 32+ byte private secret. The Hub rejects the
+  shipped placeholders at startup. Supply the existing private secret when
+  upgrading a configured deployment to preserve its encrypted credentials.
 - `auth.registration.enabled: false` unless a production Turnstile Managed
   widget has been created and all registration fields are configured
 - `bridge.hub_url: https://<your-domain>`

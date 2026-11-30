@@ -15,8 +15,9 @@ Linux/macOS endpoint downloads: `internal/hub/server.go:handleInstallScript`,
 select, validate (ELF/Mach-O), and build matching amd64/arm64 artifacts.
 
 Administrator membership: `internal/config/config.go:AuthConfig` and
-`internal/hub/server.go:isAdminUser` share the bootstrap and additional username
-allowlist across authorization, user metadata, and rollout evaluation.
+`internal/hub/server.go:isAdminUsername` share the bootstrap and additional
+username allowlist across authorization, user metadata, rollout evaluation,
+and public registration name reservation.
 
 | Area | Files |
 | --- | --- |
