@@ -128,3 +128,17 @@ agy Neon XHigh 对 `382905e` 的独立评测确认常态续接并复现退出后
 刷新或切换入口后恢复原会话。统一导航、常驻工作区和按任务隔离的工作树仍按路线图单独验收。
 [T3 Code](https://github.com/pingdotgg/t3code) · [Multica](https://github.com/multica-ai/multica) ·
 [Orca](https://orca.dev/docs/model/session-restore) · [Eta](https://github.com/0xfe-project/eta)
+
+## 发布候选的安全收尾与兼容性回归
+
+- `9677cb6` 通过全量 Go 测试和定向 `-race`。隔离 Go Hub 直接提供嵌入的静态包，
+  `test:work-execution-assistant-real-hub` 验证原会话续接、任务交付、知识批准重放和
+  退出后的账号隔离。项目计划和 Work 的嵌入包烟测在同一静态资源及相同派发契约上通过。
+- 用 `9e53806` 构建旧 Hub 和 Echo Bridge，隔离 SQLite 对 `cd35abf` 执行升级、回退和
+  再升级。旧 Bridge 在升级后的 Hub 继续原聊天。旧 Hub 仍可打开迁移后的数据库，
+  新记录再次升级后可读。迁移前备份也可用旧版直接打开。
+- 严格工作区定向回归验证默认绑定根目录、子目录上传、聊天目录失效后的文件准备、
+  TAR/TAR.GZ 导入以及保留原文件权限。Codex 异步提问夹具覆盖收到原轮结束通知前后
+  的两种答复时序，并连续执行 30 次答复与归档的专项用例。
+- 浏览器烟测使用受控反向 WebSocket Bridge。Echo 实机兼容演练使用临时账号与临时库。
+  Bridge 端文件约束随端点二进制生效。网站发布范围见[部署文档](../deployment.md#default-deployment-scope)。

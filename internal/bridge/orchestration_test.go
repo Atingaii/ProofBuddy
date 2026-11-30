@@ -3225,6 +3225,9 @@ func TestFormalProofWorkspaceExtractsTarAndPreservesExistingMode(t *testing.T) {
 			if err := os.WriteFile(entry, []byte("old"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(entry, 0o775); err != nil {
+				t.Fatal(err)
+			}
 			var raw bytes.Buffer
 			var writer io.Writer = &raw
 			name := "project.tar"
@@ -3266,7 +3269,7 @@ func TestFormalProofWorkspaceExtractsTarAndPreservesExistingMode(t *testing.T) {
 				t.Fatalf("imported file = %q (%v)", body, err)
 			}
 			info, err := os.Stat(entry)
-			if err != nil || info.Mode().Perm() != 0o700 {
+			if err != nil || info.Mode().Perm() != 0o775 {
 				t.Fatalf("original file mode was lost: %v (%v)", info, err)
 			}
 		})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func (w *asyncFrameWriter) Write(frame []byte) (int, error) {
 
 func (*asyncFrameWriter) Close() error { return nil }
 
-func readAsyncNativeRPC(t *testing.T, frames <-chan []byte, method string) map[string]any {
+func readAsyncNativeRPC(t *testing.T, frames <-chan []byte, methods ...string) map[string]any {
 	t.Helper()
 	select {
 	case frame := <-frames:
@@ -29,12 +30,12 @@ func readAsyncNativeRPC(t *testing.T, frames <-chan []byte, method string) map[s
 		if err := json.Unmarshal(frame, &rpc); err != nil {
 			t.Fatal(err)
 		}
-		if rpc["method"] != method {
-			t.Fatalf("native RPC = %#v, want %s", rpc, method)
+		if method, _ := rpc["method"].(string); !slices.Contains(methods, method) {
+			t.Fatalf("native RPC = %#v, want one of %v", rpc, methods)
 		}
 		return rpc
 	case <-time.After(3 * time.Second):
-		t.Fatalf("missing %s native RPC", method)
+		t.Fatalf("missing native RPC (%v)", methods)
 		return nil
 	}
 }
@@ -92,7 +93,11 @@ func TestCodexAsyncQuestionsKeepRunAndNativeThreadUntilAllAnswered(t *testing.T)
 	go func() {
 		firstAccepted <- manager.UserInputResponse(protocol.UserInputResponsePayload{RunID: "run-1", RequestID: first.RequestID, SubmissionID: "answer-1", Answers: map[string]protocol.UserInputAnswer{first.Questions[0].ID: {OptionIDs: []string{"A"}}}})
 	}()
-	start := readAsyncNativeRPC(t, writer.frames, "turn/start")
+	start := readAsyncNativeRPC(t, writer.frames, "turn/start", "turn/steer")
+	if start["method"] == "turn/steer" {
+		replyAsyncNativeRPC(t, client, start, "", errors.New("no active turn to steer"))
+		start = readAsyncNativeRPC(t, writer.frames, "turn/start")
+	}
 	params := start["params"].(map[string]any)
 	if params["model"] != "official-a" || params["effort"] != "high" {
 		t.Fatalf("async answer lost official parameters: %#v", params)

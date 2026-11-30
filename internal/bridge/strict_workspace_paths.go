@@ -398,12 +398,15 @@ func copyRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode
 		return err
 	}
 	name := filepath.Join(dir, ".codex-bridge-"+rand.Text())
-	tmp, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	tmp, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer root.Remove(name)
 	if _, err = io.Copy(tmp, source); err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
 		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err == nil {
