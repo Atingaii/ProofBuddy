@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -22,10 +23,28 @@ func (m *SessionManager) preparePromptContent(sid, content string, attachments [
 	if baseDir == "" {
 		baseDir = "."
 	}
-	uploadDir := filepath.Join(expandHome(baseDir), ".codex-bridge", "uploads", sid)
-	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+	if !filepath.IsLocal(sid) || sid == "." || filepath.Base(sid) != sid {
+		return "", func() {}, errors.New("invalid attachment session")
+	}
+	workspace, err := filepath.Abs(expandHome(baseDir))
+	if err != nil {
+		return "", func() {}, err
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return "", func() {}, fmt.Errorf("open attachment workspace: %w", err)
+	}
+	defer root.Close()
+	uploadDir := filepath.Join(".codex-bridge", "uploads", sid, rand.Text())
+	if err := root.MkdirAll(uploadDir, 0o700); err != nil {
 		return "", func() {}, fmt.Errorf("create upload directory: %w", err)
 	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = root.RemoveAll(uploadDir)
+		}
+	}()
 
 	var paths []string
 	for i, attachment := range attachments {
@@ -51,14 +70,10 @@ func (m *SessionManager) preparePromptContent(sid, content string, attachments [
 			name = fmt.Sprintf("image-%d%s", i+1, extensionForMime(attachment.MimeType))
 		}
 		path := filepath.Join(uploadDir, fmt.Sprintf("%s-%s", attachmentID(i), name))
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
+		if err := root.WriteFile(path, raw, 0o600); err != nil {
 			return "", func() {}, fmt.Errorf("write image %q: %w", attachment.Name, err)
 		}
-		abs, err := filepath.Abs(path)
-		if err == nil {
-			path = abs
-		}
-		paths = append(paths, path)
+		paths = append(paths, filepath.Join(workspace, path))
 	}
 
 	var b strings.Builder
@@ -71,6 +86,7 @@ func (m *SessionManager) preparePromptContent(sid, content string, attachments [
 	}
 	b.WriteString("\nUse the uploaded image file paths above when the user asks about the images.")
 
+	complete = true
 	return b.String(), func() {}, nil
 }
 

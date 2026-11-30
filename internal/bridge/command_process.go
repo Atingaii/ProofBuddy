@@ -54,9 +54,6 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd stri
 	// that exact directory, rather than falling back to the shared CLI state.
 	profileEnv := commandEnvValues(cmd, "CODEX_HOME", "CLAUDE_CONFIG_DIR")
 	runtimeDir := filepath.Join(strictWorkspaceRuntimeBase(), strictWorkspaceID(workspace))
-	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
-		return fmt.Errorf("create strict workspace runtime: %w", err)
-	}
 	privateStateHome, err := prepareStrictWorkspaceHome(runtimeDir)
 	if err != nil {
 		return err

@@ -70,6 +70,12 @@ continue to work. A requested run directory must resolve inside the configured
 workspace root. Symlinks do not expand the allowlist because Landlock checks
 the resolved filesystem object.
 
+The Bridge anchors its own writes before it starts the sandboxed child.
+Runtime state refresh opens the private runtime root and creates or replaces
+configuration files beneath it. Attachment staging opens the configured
+workspace root and uses a fresh directory for each prompt. Escaping a root
+through filesystem indirection fails before a native command starts.
+
 The Bridge deliberately uses one filesystem boundary in this profile. Codex is
 started with its `dangerFullAccess`/bypass sandbox setting only *inside* the
 already restricted Landlock process tree. This prevents Codex from nesting a

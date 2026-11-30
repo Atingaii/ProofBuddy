@@ -248,7 +248,12 @@ func TestStrictCodexExternalFilesSupportRelativeProfileReferences(t *testing.T) 
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := localizeStrictCodexExternalFiles(configPath, privateConfig); err != nil {
+	runtimeRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtimeRoot.Close()
+	if err := localizeStrictCodexExternalFiles(configPath, runtimeRoot, filepath.Join("private", "config.toml")); err != nil {
 		t.Fatal(err)
 	}
 	document := readTOMLDocument(t, privateConfig)
@@ -266,17 +271,22 @@ func TestStrictCodexExternalFilesSupportRelativeProfileReferences(t *testing.T) 
 func TestStrictCodexExternalFilesFailClosed(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "source", "config.toml")
-	privateConfig := filepath.Join(root, "private", "config.toml")
+	privateConfig := filepath.Join("private", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	runtimeRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtimeRoot.Close()
 
 	t.Run("missing", func(t *testing.T) {
 		missing := filepath.Join(root, "missing.md")
 		if err := os.WriteFile(configPath, []byte("model_instructions_file = "+tomlTestQuote(missing)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := localizeStrictCodexExternalFiles(configPath, privateConfig)
+		err := localizeStrictCodexExternalFiles(configPath, runtimeRoot, privateConfig)
 		if err == nil || !strings.Contains(err.Error(), "model_instructions_file") || !strings.Contains(err.Error(), "no such file") {
 			t.Fatalf("missing reference error = %v", err)
 		}
@@ -294,11 +304,33 @@ func TestStrictCodexExternalFilesFailClosed(t *testing.T) {
 		if err := os.WriteFile(configPath, []byte("model_instructions_file = "+tomlTestQuote(link)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := localizeStrictCodexExternalFiles(configPath, privateConfig)
+		err := localizeStrictCodexExternalFiles(configPath, runtimeRoot, privateConfig)
 		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("symlink reference error = %v", err)
 		}
 	})
+}
+
+func TestStrictRuntimeWriterRequiresAnAnchoredDestination(t *testing.T) {
+	privateRuntime := t.TempDir()
+	root, err := os.OpenRoot(privateRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := writeStrictRootFile(root, "home/config", []byte("saved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustReadFile(t, filepath.Join(privateRuntime, "home", "config"))); got != "saved" {
+		t.Fatalf("private config = %q", got)
+	}
+	externalConfig := filepath.Join(t.TempDir(), "config")
+	if err := writeStrictRootFile(root, externalConfig, []byte("saved"), 0o600); err == nil {
+		t.Fatal("runtime write accepted an absolute destination")
+	}
+	if _, err := os.Stat(externalConfig); !os.IsNotExist(err) {
+		t.Fatalf("unexpected external file: %v", err)
+	}
 }
 
 func TestLandlockStrictWorkspaceReadsHiddenHomeEntriesReadOnly(t *testing.T) {
