@@ -4,6 +4,7 @@ import { api, ApiError } from './lib/api';
 import { beginStatsRequest, StatsTimeoutError } from './lib/statsRequest';
 import { clearUserInputStorage } from './lib/userInput';
 import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
+import { clearAccountChatDrafts } from './lib/chatDrafts';
 import type { UserAccount } from './lib/types';
 import { initialLanguage, uiText, type Language } from './lib/i18n';
 
@@ -161,6 +162,7 @@ export default function App() {
     if (user && user.id !== account.id) {
       try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
+      clearAccountChatDrafts(user.id);
     }
     setAuthError('');
     setUser(account);
@@ -175,6 +177,7 @@ export default function App() {
     if (user) {
       try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
       clearAccountOrchestrationDrafts(user.id);
+      clearAccountChatDrafts(user.id);
     }
     setNativeUserInputProtocolVersion(0);
     setUser(null);
@@ -232,7 +235,7 @@ export default function App() {
       page = <OrchestrationWorkspace key={user.id} user={user} nativeUserInputProtocolVersion={nativeUserInputProtocolVersion} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} canOpenMain path={path} navigate={navigate} />;
     }
   } else {
-    page = <Workspace user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} />;
+    page = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} />;
   }
   return <Suspense fallback={<PageLoading />}>{page}</Suspense>;
 }

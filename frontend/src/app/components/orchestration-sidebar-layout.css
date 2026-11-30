@@ -17,6 +17,16 @@
   border-left-width: 1px;
 }
 
+/* Compact desktop (1024-1279px) non-squish guard if both rails are open simultaneously. */
+.orchestration-workspace[data-desktop-layout="true"][data-compact-desktop="true"][data-both-sidebars-open="true"] .orchestration-history-sidebar {
+  flex-basis: min(var(--orchestration-history-width, 280px), 224px);
+  width: min(var(--orchestration-history-width, 280px), 224px);
+}
+
+.orchestration-workspace[data-desktop-layout="true"][data-compact-desktop="true"][data-both-sidebars-open="true"] .orchestration-configuration-sidebar {
+  width: min(var(--orchestration-configuration-width, 360px), 272px);
+}
+
 .orchestration-workspace[data-desktop-layout="true"] .phone-history-actions {
   flex-wrap: wrap;
 }

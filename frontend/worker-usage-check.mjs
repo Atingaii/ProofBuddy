@@ -3,7 +3,16 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
 const code = ts.transpileModule(readFileSync(new URL('./src/app/lib/workerUsage.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { workerChartRows, workerKey, workerLabel } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const {
+  participantUsageTotals,
+  roundParticipantUsage,
+  runtimeDisplayName,
+  workerChartRows,
+  workerKey,
+  workerLabel,
+  workerMetric,
+  workerUsageCompleteness,
+} = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 const a = { cli: 'codex', workerSlot: 'codex-a', model: 'same-model', inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, cacheWriteTokens: 0, costKnown: true, estimatedCostUsd: 0.1 };
 const b = { ...a, workerSlot: 'codex-b', inputTokens: 200, costKnown: false };
 assert.notEqual(workerKey(a), workerKey(b));
@@ -69,3 +78,193 @@ assert.equal(JSON.stringify(modelRounds), originalRows);
 assert.equal(modelUsageTotals(detailedRoundModelUsage([{ round: 1, totalTokens: 440, byWorker: [a, b] }]))[0].costKnown, false);
 assert.deepEqual(modelUsageTotals([]), []);
 console.log('Model totals: cross-round/worker merging, original quotes, legacy remainder, partial costs and immutable input passed.');
+
+// Antigravity labels, unknown model/cost, completeness states, and participant summaries.
+assert.equal(runtimeDisplayName('codex'), 'Codex');
+assert.equal(runtimeDisplayName('claude'), 'Claude');
+assert.equal(runtimeDisplayName('antigravity'), 'Antigravity');
+assert.equal(runtimeDisplayName(''), '');
+assert.equal(runtimeDisplayName(undefined), '');
+assert.equal(runtimeDisplayName('custom-cli'), 'custom-cli');
+
+const agPartial = {
+  cli: 'antigravity',
+  workerSlot: 'antigravity',
+  model: '',
+  inputTokens: 800,
+  outputTokens: 200,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 75,
+  estimatedCostUsd: 0,
+  costKnown: false,
+  costSource: 'unavailable',
+  native: true,
+  estimated: true,
+  callCount: 1,
+};
+const agMeasuredZero = {
+  cli: 'antigravity',
+  workerSlot: 'antigravity',
+  model: '',
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
+  estimatedCostUsd: 0,
+  costKnown: false,
+  costSource: 'unavailable',
+  native: true,
+  estimated: false,
+  callCount: 1,
+};
+const agVerifierUnreported = {
+  cli: 'antigravity',
+  workerSlot: 'verifier:antigravity',
+  model: '',
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0,
+  estimatedCostUsd: 0,
+  costKnown: false,
+  costSource: 'unavailable',
+  native: false,
+  estimated: true,
+  callCount: 0,
+};
+const agMissingSlot = { ...agPartial, workerSlot: '' };
+
+assert.equal(workerLabel(agPartial, 'unknown'), 'Antigravity');
+assert.equal(workerLabel(agVerifierUnreported, 'unknown'), 'Antigravity · verifier');
+assert.equal(workerLabel(agMissingSlot, 'unknown'), 'Antigravity · unknown');
+assert.equal(workerLabel({ cli: 'antigravity', workerSlot: 'unknown' }, 'unknown'), 'Antigravity · unknown');
+assert.equal(workerLabel({ cli: 'antigravity', workerSlot: 'verifier' }, 'unknown'), 'Antigravity · verifier');
+
+assert.equal(workerMetric(agPartial, 'totalTokens'), 1000); // reasoningTokens (75) is subset of outputTokens, never double-counted
+assert.equal(workerMetric(agPartial, 'estimatedCostUsd'), null);
+assert.deepEqual(
+  workerChartRows([{ round: 1, byWorker: [a, agPartial] }], [a, agPartial], 'estimatedCostUsd', false),
+  [{ round: 1, worker0: 0.1, worker1: null }],
+);
+assert.deepEqual(
+  workerChartRows([{ round: 1, byWorker: [a, agPartial] }], [a, agPartial], 'estimatedCostUsd', true),
+  [{ round: 1, worker0: 0.1, worker1: null }],
+);
+
+assert.equal(workerUsageCompleteness(agMeasuredZero), 'measured');
+assert.equal(workerUsageCompleteness(agPartial), 'partial');
+assert.equal(workerUsageCompleteness({ ...agVerifierUnreported, callCount: 1 }), 'estimated');
+assert.equal(workerUsageCompleteness(agVerifierUnreported), 'unknown');
+assert.equal(workerUsageCompleteness(null), 'unknown');
+
+// Genuine measured all-zero native Antigravity usage is preserved in roundModelUsage & modelUsageTotals.
+const measuredZeroModelRows = detailedRoundModelUsage([{ round: 1, totalTokens: 0, byWorker: [agMeasuredZero] }]);
+assert.deepEqual(measuredZeroModelRows, [
+  { round: 1, model: '', inputTokens: 0, outputTokens: 0, cacheTokens: 0, totalTokens: 0, estimatedCostUsd: 0, costKnown: false },
+]);
+assert.deepEqual(modelUsageTotals(measuredZeroModelRows), [
+  { model: '', inputTokens: 0, outputTokens: 0, cacheTokens: 0, totalTokens: 0, estimatedCostUsd: 0, costKnown: false },
+]);
+// Unreported zero row does not fabricate a 0-token model row.
+assert.deepEqual(detailedRoundModelUsage([{ round: 1, totalTokens: 0, byWorker: [agVerifierUnreported] }]), []);
+
+const claudeRow = {
+  cli: 'claude',
+  workerSlot: 'claude',
+  model: 'claude-sonnet-4-5',
+  inputTokens: 500,
+  outputTokens: 120,
+  cacheReadTokens: 200,
+  cacheWriteTokens: 50,
+  reasoningTokens: 0,
+  estimatedCostUsd: 0.02,
+  costKnown: true,
+  costSource: 'catalog',
+  native: true,
+  estimated: false,
+  callCount: 1,
+};
+const codexRow = {
+  cli: 'codex',
+  workerSlot: 'codex',
+  model: 'gpt-5.4',
+  inputTokens: 400,
+  outputTokens: 150,
+  cacheReadTokens: 100,
+  cacheWriteTokens: 0,
+  reasoningTokens: 45,
+  estimatedCostUsd: 0.015,
+  costKnown: true,
+  costSource: 'catalog',
+  native: true,
+  estimated: false,
+  callCount: 1,
+};
+const threeRuntimeRounds = [
+  { round: 2, totalTokens: 0, byWorker: [agMeasuredZero, agVerifierUnreported] },
+  { round: 1, totalTokens: 2520, byWorker: [claudeRow, codexRow, agPartial] },
+];
+const threeRuntimeSnapshot = JSON.stringify(threeRuntimeRounds);
+const perRoundParticipants = roundParticipantUsage(threeRuntimeRounds);
+assert.equal(JSON.stringify(threeRuntimeRounds), threeRuntimeSnapshot);
+assert.deepEqual(
+  perRoundParticipants.map((row) => ({
+    round: row.round,
+    workerSlot: row.workerSlot,
+    cli: row.cli,
+    model: row.model,
+    cacheTokens: row.cacheTokens,
+    reasoningTokens: row.reasoningTokens,
+    totalTokens: row.totalTokens,
+    costKnown: row.costKnown,
+    completeness: row.completeness,
+    callCount: row.callCount,
+  })),
+  [
+    { round: 1, workerSlot: 'claude', cli: 'claude', model: 'claude-sonnet-4-5', cacheTokens: 250, reasoningTokens: 0, totalTokens: 870, costKnown: true, completeness: 'measured', callCount: 1 },
+    { round: 1, workerSlot: 'codex', cli: 'codex', model: 'gpt-5.4', cacheTokens: 100, reasoningTokens: 45, totalTokens: 650, costKnown: true, completeness: 'measured', callCount: 1 },
+    { round: 1, workerSlot: 'antigravity', cli: 'antigravity', model: '', cacheTokens: 0, reasoningTokens: 75, totalTokens: 1000, costKnown: false, completeness: 'partial', callCount: 1 },
+    { round: 2, workerSlot: 'antigravity', cli: 'antigravity', model: '', cacheTokens: 0, reasoningTokens: 0, totalTokens: 0, costKnown: false, completeness: 'measured', callCount: 1 },
+    { round: 2, workerSlot: 'verifier:antigravity', cli: 'antigravity', model: '', cacheTokens: 0, reasoningTokens: 0, totalTokens: 0, costKnown: false, completeness: 'unknown', callCount: 0 },
+  ],
+);
+
+const foldedFromRounds = participantUsageTotals([], threeRuntimeRounds);
+assert.deepEqual(
+  foldedFromRounds.map((row) => ({
+    workerSlot: row.workerSlot,
+    cli: row.cli,
+    model: row.model,
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    cacheReadTokens: row.cacheReadTokens,
+    cacheWriteTokens: row.cacheWriteTokens,
+    cacheTokens: row.cacheTokens,
+    reasoningTokens: row.reasoningTokens,
+    totalTokens: row.totalTokens,
+    estimatedCostUsd: row.estimatedCostUsd,
+    costKnown: row.costKnown,
+    costSource: row.costSource,
+    native: row.native,
+    estimated: row.estimated,
+    completeness: row.completeness,
+    callCount: row.callCount,
+  })),
+  [
+    { workerSlot: 'claude', cli: 'claude', model: 'claude-sonnet-4-5', inputTokens: 500, outputTokens: 120, cacheReadTokens: 200, cacheWriteTokens: 50, cacheTokens: 250, reasoningTokens: 0, totalTokens: 870, estimatedCostUsd: 0.02, costKnown: true, costSource: 'catalog', native: true, estimated: false, completeness: 'measured', callCount: 1 },
+    { workerSlot: 'codex', cli: 'codex', model: 'gpt-5.4', inputTokens: 400, outputTokens: 150, cacheReadTokens: 100, cacheWriteTokens: 0, cacheTokens: 100, reasoningTokens: 45, totalTokens: 650, estimatedCostUsd: 0.015, costKnown: true, costSource: 'catalog', native: true, estimated: false, completeness: 'measured', callCount: 1 },
+    { workerSlot: 'antigravity', cli: 'antigravity', model: '', inputTokens: 800, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, cacheTokens: 0, reasoningTokens: 75, totalTokens: 1000, estimatedCostUsd: 0, costKnown: false, costSource: 'unavailable', native: true, estimated: true, completeness: 'partial', callCount: 2 },
+    { workerSlot: 'verifier:antigravity', cli: 'antigravity', model: '', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cacheTokens: 0, reasoningTokens: 0, totalTokens: 0, estimatedCostUsd: 0, costKnown: false, costSource: 'unavailable', native: false, estimated: true, completeness: 'unknown', callCount: 0 },
+  ],
+);
+
+const fromByWorker = participantUsageTotals([agMeasuredZero, agVerifierUnreported], []);
+assert.equal(fromByWorker.length, 2);
+assert.equal(fromByWorker[0].completeness, 'measured');
+assert.equal(fromByWorker[0].model, '');
+assert.equal(fromByWorker[0].costKnown, false);
+assert.equal(fromByWorker[1].completeness, 'unknown');
+console.log('Antigravity usage: labels, unknown model/cost, measured-zero/partial/unreported completeness and participant summaries passed.');

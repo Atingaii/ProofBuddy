@@ -104,10 +104,14 @@ function verificationStatusLabel(status: string | undefined, t: UIText) {
   }
 }
 
-export function CapabilityMatrix({ agent, t }: { agent: Agent | null; t: UIText }) {
-  const rows: Array<{ cli: 'claude' | 'codex'; label: string; cap?: BridgeCLICapability }> = [
+export function CapabilityMatrix({ agent, t, showAntigravity = false }: { agent: Agent | null; t: UIText; showAntigravity?: boolean }) {
+  const antigravityCap = orchestrationCapability(agent, 'antigravity');
+  const rows: Array<{ cli: 'claude' | 'codex' | 'antigravity'; label: string; cap?: BridgeCLICapability }> = [
     { cli: 'claude', label: 'Claude', cap: orchestrationCapability(agent, 'claude') },
     { cli: 'codex', label: 'Codex', cap: orchestrationCapability(agent, 'codex') },
+    ...(showAntigravity || antigravityCap
+      ? [{ cli: 'antigravity' as const, label: t.antigravityRuntime || 'Antigravity', cap: antigravityCap }]
+      : []),
   ];
   const approvalMode = orchestrationApprovalMode(agent);
   const auto = approvalMode === 'auto-execute' || approvalMode === 'strict-workspace';
@@ -122,7 +126,12 @@ export function CapabilityMatrix({ agent, t }: { agent: Agent | null; t: UIText 
       </div>
       <div className="space-y-1.5">
         {rows.map((row) => {
-          const ok = Boolean(row.cap?.available && (auto || row.cap.browserApproval));
+          const ok = row.cli === 'antigravity'
+            ? Boolean(row.cap?.available && row.cap.browserApproval && row.cap.approvalMode === 'review-required')
+            : Boolean(row.cap?.available && (auto || row.cap.browserApproval));
+          const statusBadge = row.cli === 'antigravity'
+            ? (ok ? t.browserApproval : t.notAvailable)
+            : (ok ? (auto ? modeLabel : t.browserApproval) : t.notAvailable);
           return (
             <div key={row.cli} className="grid grid-cols-[96px_minmax(0,1fr)_auto] items-center gap-2 text-xs">
               <span className="font-medium">{row.label}</span>
@@ -132,7 +141,7 @@ export function CapabilityMatrix({ agent, t }: { agent: Agent | null; t: UIText 
                 ok ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-destructive/20 bg-destructive/10 text-destructive"
               )}>
                 {ok ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
-                {ok ? (auto ? modeLabel : t.browserApproval) : t.notAvailable}
+                {statusBadge}
               </span>
             </div>
           );
@@ -166,7 +175,10 @@ export function OrchestrationEventItem({ item, t, inTurn = false }: {
 	const preset = item.turnStartData?.presetName || (typeof item.data?.presetName === 'string' ? item.data.presetName : '');
 
   return (
-    <div className={cn(
+    <div
+      data-worker-slot={item.workerSlot || undefined}
+      data-cli={item.cli || undefined}
+      className={cn(
       'group mx-auto flex w-full min-w-0 max-w-4xl gap-3 px-3 sm:gap-4',
       isReply ? 'py-2 sm:pl-12' : cn('rounded-lg border py-3', roleTone.card),
     )}>
@@ -339,7 +351,7 @@ export function OrchestrationTimelineGroupItem({
     );
   }
 
-  const avatar = orchestrationAvatar({ kind: 'turn.delta', cli: group.cli, role: group.role }, t);
+  const avatar = orchestrationAvatar({ kind: 'turn.delta', cli: group.cli, role: group.role, workerSlot: group.workerSlot }, t);
   const turnLabel = orchestrationTurnLabel(group.turnInfo || {}, t) || group.turnId || t.thread;
   const roleLabel = orchestrationRoleLabel(group.role, group.taskName, t);
   const participant = orchestrationParticipantLabel(group.cli, group.workerSlot);
@@ -351,7 +363,7 @@ export function OrchestrationTimelineGroupItem({
   const firstMessage = conversation.find((item) => item.type === 'event' && item.event.type === 'message');
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" data-worker-slot={group.workerSlot || undefined} data-cli={group.cli || undefined}>
       <div className="mx-auto flex w-full max-w-4xl items-center rounded-lg hover:bg-muted/35 focus-within:ring-1 focus-within:ring-ring">
         <button
           type="button"
@@ -519,8 +531,10 @@ function orchestrationTimelineGroupCountLabel(group: OrchestrationTimelineGroup,
   return parts.length ? parts.join(' · ') : t.noVisibleAnswer;
 }
 
-function orchestrationAvatar(event: Pick<OrchestrationEvent, 'kind' | 'cli' | 'role'>, t: UIText) {
+function orchestrationAvatar(event: Pick<OrchestrationEvent, 'kind' | 'cli' | 'role'> & { workerSlot?: string }, t: UIText) {
   const cli = (event.cli || '').toLowerCase();
+  const slot = (event.workerSlot || '').trim().toLowerCase();
+  const isAntigravity = cli === 'antigravity' || slot === 'antigravity' || slot === 'verifier:antigravity';
   if (event.kind === 'user.message') {
     return {
       label: t.user,
@@ -537,13 +551,22 @@ function orchestrationAvatar(event: Pick<OrchestrationEvent, 'kind' | 'cli' | 'r
   }
   if (event.kind.startsWith('command.')) {
     return {
-      label: cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : 'Command',
-      className: cli === 'claude'
-        ? 'bg-[#d97757]/10 border-[#d97757]/25 text-[#d97757]'
-        : cli === 'codex'
-          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-          : 'bg-muted border-border text-muted-foreground',
-      icon: cli === 'claude' ? <ClaudeMark /> : cli === 'codex' ? <OpenAIMark /> : <Command className="h-3.5 w-3.5" />,
+      label: isAntigravity ? (t.antigravityRuntime || 'Antigravity') : cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : 'Command',
+      className: isAntigravity
+        ? 'bg-indigo-500/10 border-indigo-500/25 text-indigo-700 dark:text-indigo-300'
+        : cli === 'claude'
+          ? 'bg-[#d97757]/10 border-[#d97757]/25 text-[#d97757]'
+          : cli === 'codex'
+            ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+            : 'bg-muted border-border text-muted-foreground',
+      icon: isAntigravity ? <AntigravityMark /> : cli === 'claude' ? <ClaudeMark /> : cli === 'codex' ? <OpenAIMark /> : <Command className="h-3.5 w-3.5" />,
+    };
+  }
+  if (isAntigravity) {
+    return {
+      label: t.antigravityRuntime || 'Antigravity',
+      className: 'bg-indigo-500/10 border-indigo-500/25 text-indigo-700 dark:text-indigo-300',
+      icon: <AntigravityMark />,
     };
   }
   if (cli === 'ccb') {
@@ -655,6 +678,29 @@ function OpenAIMark() {
         ))}
       </g>
       <circle cx="12" cy="12" r="1.35" fill="currentColor" />
+    </svg>
+  );
+}
+
+function AntigravityMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" aria-hidden="true" focusable="false">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.85"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M5.2 18.4 12 4.6l6.8 13.8"
+      />
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        d="M8.1 13.8c2.4-1.3 5.4-1.3 7.8 0"
+      />
+      <circle cx="12" cy="18.1" r="1.45" fill="currentColor" />
     </svg>
   );
 }

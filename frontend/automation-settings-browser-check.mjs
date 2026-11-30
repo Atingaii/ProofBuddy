@@ -94,7 +94,7 @@ try {
   assert.ok((await prompt.textContent()).includes(access().codexConfig.trim()));
   assert.ok((await prompt.textContent()).includes(access().skillInstallCommands.codex));
   assert.match(await prompt.textContent(), /GitHub/);
-  assert.match(await prompt.textContent(), /proofbridge-skill-v1\.1\.0/);
+  assert.match(await prompt.textContent(), /proofbuddy-skill-v1\.2\.0/);
   assert.match(await prompt.textContent(), /proofbridge_get_context/);
   assert.match(await prompt.textContent(), /proofbridge_list_endpoints/);
   await card.getByRole('button', { name: '复制接入提示词', exact: true }).click();

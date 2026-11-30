@@ -17,6 +17,7 @@
 | 同机两种聊天与重启续接 | 隔离 Hub 和实际 Bridge，明确创建 Antigravity 会话，验证常驻连问、重启 Bridge 后按同一 ID 续接。对比每轮 Hub 统计与原生 ACP 响应，验证同一机器的默认 Codex 聊天 | 通过。机器和原生线程 ID 未变，三轮总量为 11,085、11,207、11,461 |
 | Antigravity 原生审批的真链路 | 初测确认本机 agy 的 `always-proceed` 配置在默认会话模式下仍会放行。加入机器能力门禁后，以隔离 HOME 的明确审批配置运行真实 Hub/Bridge，通过认证的聊天 WS 拒绝创建验证文件 | 通过。收到原生审批请求，拒绝后目标文件未创建。同一原生会话重启续接、逐轮对账及默认 Codex 同时通过 |
 | 两条命令连接、重连和修复机器 | Linux ARM64，新 Hub 生成机器模式的两条命令。首次从无 CLI 的项目目录连接，随后在另一个目录重复连接。同 HOME 另建 Hub 账号并独立连接。关停原测试 Bridge 后用原端点生成修复命令 | 通过。重复连接保留机器、进程和原目录。账号隔离。修复复用原 Agent ID 和机器 ID |
+| OptiPlex 实机复核 | Linux x86-64、Go 1.26.10，从 `7fdb530` 编译 Hub/Bridge。隔离 SQLite 和 HOME，从两个项目目录执行生成命令，再修复原机器 | 通过。工作目录、进程及机器身份续接，第二个账号隔离；额外的 Bridge、Hub、Store 和集成测试通过 |
 | Web 与 MCP 同一能力投影 | 通过正式的 Web 端点及 MCP Go SDK 读取，比较两次更新后的实际字段与旧 `cli` 编排过滤 | 通过 |
 | Bridge 替换后的持久尝试 | `TestBridgeReplacementFencesUncertainAttemptAndPreservesReadyGraph` 检查原实例重连、替换实例、原尝试标识、不确定状态和未发出的 ready 图 | 通过 |
 | 同一 active 尝试与运行时冲突 | `TestDurableTaskDuplicateDoesNotCancelActiveAttempt`、`TestDurableTaskRuntimeMismatchFailsBeforeExecution` | 通过。重复派发不重启原任务，运行时冲突在实际执行前报错 |
@@ -44,3 +45,8 @@ agy Swarm 的 [工作台设计](../features/proofbuddy-multi-agent-workspace.md)
 通过独立复核。运行时发现界面通过前端单测、窄屏、键盘与嵌入资源检查，
 浏览器场景使用受控能力样例。既有自动化浏览器用例的 Skill 标签不一致，
 以及既有手机工具按钮动画过程的高度断言，仍需在后续前端切片解决。
+
+网站桌面阶段覆盖 1440×900 与 1024×768。agy Swarm 的 22 项前端套件、
+2 项统计命令与 9 个目标浏览器套件通过，并核对旧前端资源可用。GPT‑Terra 独立
+复测当前源码的聊天续接、用量分页、刷新和运行时降级恢复。OptiPlex 重跑发布 SHA
+的核心后端与两条命令。手机专项已移至后续阶段。

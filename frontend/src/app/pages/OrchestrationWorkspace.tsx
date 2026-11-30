@@ -40,8 +40,20 @@ import {
   Trash2,
   UsersRound,
   Workflow,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import {
+  ANTIGRAVITY_WORKER_SLOT,
+  COLLABORATION_TEMPLATE_THREE_RUNTIMES,
+  buildOrchestrationSubmitBody,
+  collaborationTemplateCapability,
+  collaborationTemplateParticipants,
+  collaborationTemplateRunDegradation,
+  isThreeRuntimeTemplate,
+  normalizeCollaborationTemplate,
+  projectOrchestrationProgressTask,
+} from '../lib/collaborationTemplate';
 import { beginStatsRequest, StatsTimeoutError } from '../lib/statsRequest';
 import { createRunReadRequests } from '../lib/runReadRequests';
 import { useOrchestrationDraft } from '../lib/orchestrationDrafts';
@@ -50,6 +62,7 @@ import type {
   ApprovalItemState,
   ApprovalRequest,
   CLIConfigPreset,
+  CollaborationTemplateId,
   Envelope,
   NativeContextCompaction,
   OfficialCLIModel,
@@ -136,6 +149,8 @@ const orchestrationReplyLookbackLimit = 1000;
 const orchestrationReplyLookbackPages = 3;
 const orchestrationReplyLookbackTimeoutMs = 3_000;
 const OFFICIAL_LOGIN_PRESET_ID = '__official__';
+const compactDesktopQuery = '(min-width: 1024px) and (max-width: 1279px)';
+const shortMobileQuery = '(max-height: 500px) and (pointer: coarse), (max-width: 767px) and (max-height: 500px)';
 
 type RunHistoryPage = { key: string; ids: string[]; nextCursor: string; loading: boolean; error: boolean };
 
@@ -218,13 +233,37 @@ export function OrchestrationWorkspace({
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
   const { containerRef, desktop, panels, setCollapsed, changeWidth, saveWidths } = useOrchestrationSidebarLayout();
+  const [compactDesktop, setCompactDesktop] = useState(() => typeof window !== 'undefined' && window.matchMedia(compactDesktopQuery).matches);
+  const [shortMobile, setShortMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(shortMobileQuery).matches);
+  const shortMobileRef = useRef(shortMobile);
+  shortMobileRef.current = shortMobile;
+  useEffect(() => {
+    const compactMedia = window.matchMedia(compactDesktopQuery);
+    const shortMedia = window.matchMedia(shortMobileQuery);
+    const updateCompact = () => setCompactDesktop(compactMedia.matches);
+    const updateShort = () => setShortMobile(shortMedia.matches);
+    updateCompact();
+    updateShort();
+    compactMedia.addEventListener('change', updateCompact);
+    shortMedia.addEventListener('change', updateShort);
+    return () => {
+      compactMedia.removeEventListener('change', updateCompact);
+      shortMedia.removeEventListener('change', updateShort);
+    };
+  }, []);
+  const toggleDesktopSidebar = useCallback((side: 'history' | 'configuration', nextCollapsed: boolean) => {
+    setCollapsed(side, nextCollapsed);
+    if (!nextCollapsed && desktop && compactDesktop) {
+      setCollapsed(side === 'history' ? 'configuration' : 'history', true);
+    }
+  }, [compactDesktop, desktop, setCollapsed]);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [mobileConfigOpen, setMobileConfigOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [mobileConversationOpen, setMobileConversationOpen] = useState(false);
   const openMobilePanel = (panel: 'history' | 'configuration' | 'actions' | 'conversation') => {
     if (desktop) {
-      if (panel === 'configuration') setCollapsed('configuration', false);
+      if (panel === 'configuration') toggleDesktopSidebar('configuration', false);
       return;
     }
     setMobileHistoryOpen(panel === 'history');
@@ -264,6 +303,7 @@ export function OrchestrationWorkspace({
   const deliveredInputRequestsRef = useRef(new Set<string>());
   const [inputPanelOpen, setInputPanelOpen] = useState(false);
   const [selectedInputRequestId, setSelectedInputRequestId] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState<'' | CollaborationTemplateId>('');
   const [mode, setMode] = useState<'collaboration' | 'debate'>('collaboration');
   const [workerPair, setWorkerPair] = useState<WorkerPair>('claude-codex');
   const [presets, setPresets] = useState<CLIConfigPreset[]>([]);
@@ -390,8 +430,27 @@ export function OrchestrationWorkspace({
   }, [activeRun, events]);
   const visibleEvents = useMemo(() => activeRun ? visibleOrchestrationEvents(events, activeRunId, activeRun, t).filter((event) => event.kind !== 'run.conclusion') : [], [activeRun, events, activeRunId, t]);
   const finalConclusion = useMemo(() => events.slice().reverse().find((event) => event.runId === activeRunId && Boolean(event.runConclusion) && (event.kind === 'run.conclusion' || event.kind === 'run.end' || event.kind === 'run.error' || event.kind === 'run.cancelled'))?.runConclusion || null, [events, activeRunId]);
+  const activeRunTemplate = normalizeCollaborationTemplate(activeRun?.template);
+  const activeRunIsThreeRuntime = isThreeRuntimeTemplate(activeRunTemplate);
+  const effectiveTemplate = activeRun ? activeRunTemplate : selectedTemplate;
+  const threeRuntimeActive = isThreeRuntimeTemplate(effectiveTemplate);
+  const templateFollowUpLocked = Boolean(activeRun && activeRunIsThreeRuntime);
+  const draftTemplateCapability = useMemo(
+    () => collaborationTemplateCapability(selectedAgent, COLLABORATION_TEMPLATE_THREE_RUNTIMES),
+    [selectedAgent],
+  );
+  const activeRunTemplateDegradation = useMemo(
+    () => collaborationTemplateRunDegradation(activeRun, runInputAgent),
+    [activeRun, runInputAgent],
+  );
+  const templateParticipants = useMemo(
+    () => collaborationTemplateParticipants(effectiveTemplate),
+    [effectiveTemplate],
+  );
   const isRunning = activeOrchestrationStatus(activeRun?.status);
-  const dynamicExecution = activeRun ? activeRun.executionMode === 'dynamic' : leadingEdition;
+  const dynamicExecution = activeRun
+    ? activeRun.executionMode === 'dynamic' && !activeRunIsThreeRuntime
+    : (leadingEdition && !isThreeRuntimeTemplate(selectedTemplate));
   const currentTurnInfo = useMemo(() => activeRun ? orchestrationTurnInfoFromEvents(events, activeRun.id, dynamicExecution ? undefined : activeRun.maxTurns, isRunning && !dynamicExecution) : {}, [activeRun, dynamicExecution, events, isRunning]);
   const currentTurnLabel = useMemo(() => orchestrationTurnLabel(currentTurnInfo, t), [currentTurnInfo, t]);
   const visibleApprovals = useMemo(() => approvals.filter((item) => item.approval.runId === activeRunId), [approvals, activeRunId]);
@@ -443,7 +502,16 @@ export function OrchestrationWorkspace({
   const canCancelRun = canCancelOrchestrationStatus(activeRun?.status);
   const historyBoundary = historyBoundaryByRun[activeRunId];
   const hasOlderEvents = Boolean(historyBoundary?.hasMoreBefore);
-  const capabilityProblems = useMemo(() => orchestrationCapabilityProblems(selectedAgent, t, workerPair), [selectedAgent, t, workerPair]);
+  const capabilityProblems = useMemo(() => {
+    if (activeRunIsThreeRuntime) {
+      if (!activeRunTemplateDegradation.degraded) return [];
+      return [activeRunTemplateDegradation.reason === 'offline' ? t.collaborationTemplateOfflineBody : t.collaborationTemplateDegradedBody];
+    }
+    if (!activeRun && threeRuntimeActive) {
+      return draftTemplateCapability.available ? [] : [t.collaborationTemplateUnavailableHint];
+    }
+    return orchestrationCapabilityProblems(selectedAgent, t, workerPair);
+  }, [activeRun, activeRunIsThreeRuntime, activeRunTemplateDegradation, draftTemplateCapability.available, selectedAgent, t, threeRuntimeActive, workerPair]);
   const workingDirs = useMemo(() => {
     return Array.from(new Set((selectedAgent?.workingDirs || []).map((dir) => dir.trim()).filter(Boolean)));
   }, [selectedAgent]);
@@ -731,10 +799,29 @@ export function OrchestrationWorkspace({
     if (!incoming.length) return;
     // Open for a genuinely new request, including one recovered by the first
     // snapshot. Keep the selected card and its draft when another arrives.
+    // On short mobile / IME-compressed viewports, stay collapsed as a compact
+    // single-slot capsule so the transcript reading area is never squeezed.
     setSelectedInputRequestId((previous) => visibleUserInputs.some((item) => item.request.requestId === previous && item.status !== 'delivered')
       ? previous : incoming[0].request.requestId);
-    setInputPanelOpen(true);
+    if (!shortMobileRef.current) setInputPanelOpen(true);
   }, [activeRunId, userInputs.items]);
+
+  useEffect(() => {
+    if (shortMobile) setInputPanelOpen(false);
+  }, [shortMobile]);
+
+  useEffect(() => {
+    if (!shortMobile || !inputPanelOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setInputPanelOpen(false);
+      window.requestAnimationFrame(() => document.getElementById('native-user-input-entry')?.focus({ preventScroll: true }));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shortMobile, inputPanelOpen]);
 
   useEffect(() => {
     if (!inputPanelOpen || !selectedInputRequestId) return;
@@ -777,6 +864,7 @@ export function OrchestrationWorkspace({
     activeRunAgentIdRef.current = '';
     desiredRunIdRef.current = '';
     setActiveRunId('');
+    setSelectedTemplate('');
     saveWorkspaceSelection(activeOrchestrationRunStorageKey, '');
     setEvents([]);
     setApprovals([]);
@@ -1041,16 +1129,30 @@ export function OrchestrationWorkspace({
     setEvents((current) => current.filter((event) => event.runId === run.id));
     setApprovals((current) => current.filter((item) => item.approval.runId === run.id));
     restoreUserInputs(run.id);
-    setMode(run.mode === 'debate' ? 'debate' : 'collaboration');
-    const nextWorkerPair = normalizeOrchestrationWorkerPair(run.workerPair);
-    setWorkerPair(nextWorkerPair);
-    setFirstCli(nextWorkerPair === 'codex-codex' || run.firstCli === 'codex' ? 'codex' : 'claude');
-    setProfile(run.profile === 'formal-proof' ? 'formal-proof' : 'default');
-    setVerificationMode('agent');
-    setVerificationModeConfirmed(!run.verificationMode || run.verificationMode === 'agent');
-    setNativeContextCompaction(run.nativeContextCompaction === 'after-turn' ? 'after-turn' : 'off');
-    setCwd(run.cwd || '');
-    setMaxTurns(run.maxTurns || 4);
+    const nextTemplate = isThreeRuntimeTemplate(run.template) ? COLLABORATION_TEMPLATE_THREE_RUNTIMES : '';
+    setSelectedTemplate(nextTemplate);
+    if (nextTemplate) {
+      setMode('collaboration');
+      setWorkerPair('claude-codex');
+      setFirstCli('claude');
+      setProfile('default');
+      setVerificationMode('agent');
+      setVerificationModeConfirmed(true);
+      setNativeContextCompaction(run.nativeContextCompaction === 'after-turn' ? 'after-turn' : 'off');
+      setCwd(run.cwd || '');
+      setMaxTurns(run.maxTurns || defaultOrchestrationMaxTurns);
+    } else {
+      setMode(run.mode === 'debate' ? 'debate' : 'collaboration');
+      const nextWorkerPair = normalizeOrchestrationWorkerPair(run.workerPair);
+      setWorkerPair(nextWorkerPair);
+      setFirstCli(nextWorkerPair === 'codex-codex' || run.firstCli === 'codex' ? 'codex' : 'claude');
+      setProfile(run.profile === 'formal-proof' ? 'formal-proof' : 'default');
+      setVerificationMode('agent');
+      setVerificationModeConfirmed(!run.verificationMode || run.verificationMode === 'agent');
+      setNativeContextCompaction(run.nativeContextCompaction === 'after-turn' ? 'after-turn' : 'off');
+      setCwd(run.cwd || '');
+      setMaxTurns(run.maxTurns || 4);
+    }
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
     if (options.syncURL !== false) {
@@ -1480,6 +1582,14 @@ export function OrchestrationWorkspace({
   }, [activeRunId, scrollTimelineToBottom, timelineItems]);
 
   useEffect(() => {
+    if (!agentsLoaded || activeRun || !selectedTemplate) return;
+    if (!draftTemplateCapability.available) {
+      setSelectedTemplate('');
+    }
+  }, [activeRun, agentsLoaded, draftTemplateCapability.available, selectedTemplate]);
+
+  useEffect(() => {
+    if (activeRun && activeRunIsThreeRuntime) return;
     if (!workingDirs.length) {
       if (cwd) setCwd('');
       return;
@@ -1487,7 +1597,7 @@ export function OrchestrationWorkspace({
     if (!cwd || !workingDirs.includes(cwd)) {
       setCwd(workingDirs[0]);
     }
-  }, [cwd, workingDirs]);
+  }, [activeRun, activeRunIsThreeRuntime, cwd, workingDirs]);
 
   const addFiles = async (inputFiles: FileList | null) => {
     if (!inputFiles?.length) return;
@@ -1503,6 +1613,14 @@ export function OrchestrationWorkspace({
   const startRun = async () => {
     const task = prompt.trim();
     if (!task || creating || isRunning || selectionBlocked) return;
+    if (activeRunTemplateDegradation.degraded) {
+      setError(activeRunTemplateDegradation.reason === 'offline' ? t.collaborationTemplateOfflineBody : t.collaborationTemplateDegradedBody);
+      return;
+    }
+    if (!activeRun && threeRuntimeActive && !draftTemplateCapability.available) {
+      setError(t.collaborationTemplateUnavailableHint);
+      return;
+    }
     if (!activeRun && !workerProfilesComplete) {
       setError(t.workerPresetRequired);
       return;
@@ -1511,7 +1629,7 @@ export function OrchestrationWorkspace({
       setError(capabilityProblems.join(' '));
       return;
     }
-    if ((!activeRun || workerProfilesTouched) && officialModelsEnabled && !officialModelsSupported && workerProfileSlots.some(({ slot, cli }) => cli === 'codex' && selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && selectedOfficialModels[slot])) {
+    if ((!activeRun || (workerProfilesTouched && !templateFollowUpLocked)) && officialModelsEnabled && !officialModelsSupported && workerProfileSlots.some(({ slot, cli }) => cli === 'codex' && selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && selectedOfficialModels[slot])) {
       setError(t.officialModelsUpdateBridge);
       return;
     }
@@ -1524,31 +1642,35 @@ export function OrchestrationWorkspace({
     const submittedTarget = draftTarget;
     const submittedFileIds = new Set(files.map((file) => file.id));
     try {
-      const endpoint = activeRun ? `/api/orchestrations/${encodeURIComponent(activeRun.id)}/prompts` : '/api/orchestrations';
       const selectedProfiles = selectedWorkerSlotValues(workerProfileSlots, selectedWorkerProfiles);
-      const body: Record<string, unknown> = {
+      const selectedEfforts = selectedWorkerSlotValues(workerProfileSlots, selectedWorkerEfforts);
+      const selectedModels = officialModelsEnabled
+        ? selectedWorkerSlotValues(
+          workerProfileSlots.filter(({ slot, cli }) => cli === 'codex' && selectedProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID),
+          selectedOfficialModels,
+        )
+        : undefined;
+      const { endpoint, body } = buildOrchestrationSubmitBody({
+        activeRun,
+        template: effectiveTemplate,
+        agentId: selectedAgent?.id || '',
         mode,
         workerPair,
-        firstCli: workerPair === 'codex-codex' ? 'codex' : workerPair === 'claude-claude' ? 'claude' : firstCli,
+        firstCli,
         profile,
         verificationMode: profile === 'formal-proof' ? verificationMode : 'agent',
         nativeContextCompaction,
-        nativeUserInputClientVersion: 3,
         prompt: task,
         title: titleFromPrompt(task, t),
-        cwd: cwd.trim(),
-        ...(dynamicExecution ? { executionMode: 'dynamic' } : { maxTurns }),
-        agentId: selectedAgent?.id || '',
+        cwd,
+        dynamicExecution,
+        maxTurns,
         files: files.map(({ name, mimeType, size, data }) => ({ name, mimeType, size, data })),
-      };
-      if (!activeRun || workerProfilesTouched) {
-        body.workerProfilePresetIds = selectedProfiles;
-        body.workerProfileEfforts = selectedWorkerSlotValues(workerProfileSlots, selectedWorkerEfforts);
-        if (officialModelsEnabled) {
-          const models = selectedWorkerSlotValues(workerProfileSlots.filter(({ slot, cli }) => cli === 'codex' && selectedProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID), selectedOfficialModels);
-          if (Object.keys(models).length) body.workerProfileModels = models;
-        }
-      }
+        workerProfilesTouched,
+        workerProfilePresetIds: selectedProfiles,
+        workerProfileEfforts: selectedEfforts,
+        workerProfileModels: selectedModels,
+      });
       const data = await api<{ run: OrchestrationRun }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
@@ -1673,6 +1795,7 @@ export function OrchestrationWorkspace({
   };
 
   const selectWorkerPair = (nextWorkerPair: WorkerPair) => {
+    if (threeRuntimeActive) return;
     setWorkerPair(nextWorkerPair);
     setSelectedWorkerProfiles({});
     setSelectedWorkerEfforts({});
@@ -1685,11 +1808,133 @@ export function OrchestrationWorkspace({
     }
   };
 
+  const selectCollaborationTemplate = (nextTemplate: '' | CollaborationTemplateId) => {
+    if (activeRun || creating || isRunning) return;
+    if (nextTemplate === COLLABORATION_TEMPLATE_THREE_RUNTIMES) {
+      if (!draftTemplateCapability.available) return;
+      setSelectedTemplate(COLLABORATION_TEMPLATE_THREE_RUNTIMES);
+      setMode('collaboration');
+      setProfile('default');
+      setVerificationMode('agent');
+      setVerificationModeConfirmed(true);
+      if (workerPair !== 'claude-codex') {
+        setWorkerPair('claude-codex');
+        setSelectedWorkerProfiles({});
+        setSelectedWorkerEfforts({});
+        setSelectedOfficialModels({});
+        setWorkerProfilesTouched(false);
+      }
+      setFirstCli('claude');
+      setMaxTurns((current) => (current > 0 ? current : defaultOrchestrationMaxTurns));
+      return;
+    }
+    setSelectedTemplate('');
+  };
+
+  const renderCollaborationTemplateSelector = () => {
+    const immutableRun = Boolean(activeRun);
+    const baseDisabled = creating || isRunning || immutableRun;
+    const threeRuntimeDisabled = baseDisabled || !draftTemplateCapability.available;
+    const participantRoleText = (role: 'candidate-a-integrator' | 'candidate-b' | 'independent-reviewer') => {
+      if (role === 'candidate-a-integrator') return t.collaborationTemplateClaudeRole;
+      if (role === 'candidate-b') return t.collaborationTemplateCodexRole;
+      return t.collaborationTemplateAntigravityRole;
+    };
+    return (
+      <div className="space-y-2" data-testid="collaboration-template-selector">
+        <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.collaborationTemplate}</label>
+        <div className="grid grid-cols-1 gap-1 rounded-lg border border-border bg-muted p-1">
+          <button
+            type="button"
+            data-template-option=""
+            className={cn(
+              'min-h-8 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+              !threeRuntimeActive ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+            onClick={() => selectCollaborationTemplate('')}
+            disabled={baseDisabled}
+            aria-pressed={!threeRuntimeActive}
+          >
+            {t.collaborationTemplateStandard}
+          </button>
+          <button
+            type="button"
+            data-template-option={COLLABORATION_TEMPLATE_THREE_RUNTIMES}
+            className={cn(
+              'min-h-8 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+              threeRuntimeActive ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+            onClick={() => selectCollaborationTemplate(COLLABORATION_TEMPLATE_THREE_RUNTIMES)}
+            disabled={threeRuntimeDisabled}
+            aria-pressed={threeRuntimeActive}
+            title={!draftTemplateCapability.available && !immutableRun ? t.collaborationTemplateUnavailableHint : t.collaborationTemplateThreeRuntimesDesc}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">{t.collaborationTemplateThreeRuntimes}</span>
+              <span className={cn(
+                'shrink-0 rounded border px-1.5 py-0.5 text-[10px]',
+                threeRuntimeActive
+                  ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                  : 'border-border bg-muted/40 text-muted-foreground',
+              )}>
+                {t.collaborationTemplateThreeRuntimesShort}
+              </span>
+            </div>
+          </button>
+        </div>
+        {immutableRun ? (
+          <p className="text-[11px] leading-4 text-muted-foreground">{t.collaborationTemplateImmutableNotice}</p>
+        ) : !draftTemplateCapability.available ? (
+          <p className="text-[11px] leading-4 text-muted-foreground">{t.collaborationTemplateUnavailableHint}</p>
+        ) : threeRuntimeActive ? (
+          <div className="space-y-1 text-[11px] leading-4 text-muted-foreground">
+            <p>{t.collaborationTemplateThreeRuntimesDesc}</p>
+            <p>{t.collaborationTemplateFixedPolicyNote}</p>
+          </div>
+        ) : null}
+        {threeRuntimeActive && templateParticipants.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-2.5" data-testid="template-fixed-participants">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {t.collaborationTemplateFixedParticipants}
+            </div>
+            <div className="space-y-1.5">
+              {templateParticipants.map((participant) => (
+                <div
+                  key={participant.slot}
+                  data-worker-slot={participant.slot}
+                  data-runtime={participant.runtime}
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-1.5 rounded-md border px-2 py-1.5 text-xs',
+                    participant.slot === ANTIGRAVITY_WORKER_SLOT
+                      ? 'border-indigo-500/25 bg-indigo-500/[0.04]'
+                      : 'border-border/70 bg-background/60',
+                  )}
+                >
+                  <span className="font-medium text-foreground">{participantRoleText(participant.role)}</span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {participant.fixedNative
+                      ? t.collaborationTemplateNativeAntigravity
+                      : templateFollowUpLocked
+                        ? (language === 'zh' ? '已锁定' : 'Locked')
+                        : (language === 'zh' ? '创建时可配置' : 'Configurable on create')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderWorkerProfileSelectors = () => {
-    const disabled = creating || isRunning;
+    const disabled = creating || isRunning || templateFollowUpLocked;
     return (
       <div className="space-y-2">
         <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.workerModelProfiles}</label>
+        {templateFollowUpLocked && (
+          <p className="text-[11px] leading-4 text-muted-foreground">{t.collaborationTemplateFollowUpLocked}</p>
+        )}
         <div className="orchestration-worker-profile-grid grid gap-2 sm:grid-cols-2">
           {workerProfileSlots.map(({ slot, cli, label }) => {
             const options = presets.filter((preset) => preset.cli === cli);
@@ -1721,7 +1966,7 @@ export function OrchestrationWorkspace({
                   {options.map((preset) => <option key={preset.id} value={preset.id}>{preset.name} · {preset.model}</option>)}
                   <option value={OFFICIAL_LOGIN_PRESET_ID}>{t.officialLogin}</option>
                 </select>
-                {selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && (
+                {selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && !templateFollowUpLocked && (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1.5 text-[11px] text-muted-foreground">
                     <span>{officialLoginConfirmed[slot] ? t.officialLoginConfirmed : t.officialLoginHint}</span>
                     {!officialLoginConfirmed[slot] && <Button size="sm" variant="secondary" className="h-7 shrink-0 gap-1" onClick={() => confirmOfficialLogin(slot, cli)} disabled={creating || disabled}><Check className="h-3.5 w-3.5" />{t.confirm}</Button>}
@@ -1770,7 +2015,7 @@ export function OrchestrationWorkspace({
 
   const renderWorkerPairSelector = (placement: 'toolbar' | 'panel') => {
     const isToolbar = placement === 'toolbar';
-    const disabled = creating || isRunning;
+    const disabled = creating || isRunning || threeRuntimeActive;
     return (
       <div className={isToolbar ? "flex shrink-0 items-center gap-2" : "space-y-2"}>
         {isToolbar ? (
@@ -1848,7 +2093,14 @@ export function OrchestrationWorkspace({
     '--orchestration-configuration-width': `${panels.configuration.width}px`,
   } as React.CSSProperties;
   return (
-    <div ref={containerRef} data-desktop-layout={desktop} style={sidebarWidths} className="orchestration-workspace phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans">
+    <div
+      ref={containerRef}
+      data-desktop-layout={desktop}
+      data-compact-desktop={desktop && compactDesktop ? 'true' : undefined}
+      data-both-sidebars-open={desktop && !panels.history.collapsed && !panels.configuration.collapsed ? 'true' : undefined}
+      style={sidebarWidths}
+      className="orchestration-workspace phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans"
+    >
       <MobileViewport />
       <MobileSurface id="orchestration-history" open={mobileHistoryOpen} onClose={() => setMobileHistoryOpen(false)} title={t.runHistory} closeLabel={t.cancel} className={cn('orchestration-history-sidebar hidden min-w-0 flex-col border-r border-sidebar-border bg-sidebar', panels.history.collapsed && 'orchestration-sidebar-collapsed')} bodyClassName="flex min-h-0 flex-1 flex-col">
         <div className="h-14 flex items-center px-4 border-b border-sidebar-border shrink-0">
@@ -1890,6 +2142,7 @@ export function OrchestrationWorkspace({
             <div
               key={run.id}
               data-run-id={run.id}
+              data-run-template={run.template || undefined}
               className={cn(
                 "relative w-full cursor-pointer rounded-md px-2 py-2 text-sm transition-colors",
                 activeRunId === run.id ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground hover:bg-sidebar-accent/50",
@@ -1905,6 +2158,15 @@ export function OrchestrationWorkspace({
                   {activeOrchestrationStatus(run.status) ? <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" /> : run.mode === 'debate' ? <Swords className="h-3.5 w-3.5 shrink-0 opacity-70" /> : <UsersRound className="h-3.5 w-3.5 shrink-0 opacity-70" />}
                   <span className="truncate font-medium">{run.title}</span>
                 </button>
+                {isThreeRuntimeTemplate(run.template) && (
+                  <span
+                    data-run-template={run.template}
+                    className="pointer-events-none relative z-10 shrink-0 rounded border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
+                    title={t.collaborationTemplateThreeRuntimes}
+                  >
+                    {t.collaborationTemplateThreeRuntimesShort}
+                  </span>
+                )}
               </div>
               {/* Empty management-row space belongs to the stretched title hit area; only its buttons intercept clicks. */}
               <div className="phone-history-actions pointer-events-none relative z-10 mt-2 flex items-center gap-1.5 [&>button]:pointer-events-auto">
@@ -1980,7 +2242,7 @@ export function OrchestrationWorkspace({
             <Button variant="ghost" size="icon" className="phone-only text-muted-foreground" aria-label={t.runHistory} aria-controls="orchestration-history" onClick={() => openMobilePanel('history')}><Menu className="h-5 w-5" /></Button>
             {desktop && (
               <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label={historyToggleLabel} title={historyToggleLabel}
-                aria-controls="orchestration-history" aria-expanded={!panels.history.collapsed} onClick={() => setCollapsed('history', !panels.history.collapsed)}>
+                aria-controls="orchestration-history" aria-expanded={!panels.history.collapsed} onClick={() => toggleDesktopSidebar('history', !panels.history.collapsed)}>
                 {panels.history.collapsed ? <PanelLeftOpen className="size-4" aria-hidden="true" /> : <PanelLeftClose className="size-4" aria-hidden="true" />}
               </Button>
             )}
@@ -1991,6 +2253,16 @@ export function OrchestrationWorkspace({
             )}
             <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
             <span className="text-sm font-medium truncate">{activeRun?.title || t.cliOrchestration}</span>
+            {activeRun && activeRunIsThreeRuntime && (
+              <span
+                data-testid="active-run-template-badge"
+                data-run-template={activeRun.template}
+                className="hidden sm:inline-flex shrink-0 items-center rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                title={t.collaborationTemplateThreeRuntimes}
+              >
+                {t.collaborationTemplateThreeRuntimesShort}
+              </span>
+            )}
             {finalConclusion && !isRunning && (
               <Button type="button" variant="ghost" size="sm" className="h-9 shrink-0 gap-1.5 px-2 text-muted-foreground" onClick={() => {
                 const target = document.getElementById(orchestrationConclusionAnchor);
@@ -2054,7 +2326,7 @@ export function OrchestrationWorkspace({
             </Button>
             {desktop && (
               <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label={configurationToggleLabel} title={configurationToggleLabel}
-                aria-controls="orchestration-configuration" aria-expanded={!panels.configuration.collapsed} onClick={() => setCollapsed('configuration', !panels.configuration.collapsed)}>
+                aria-controls="orchestration-configuration" aria-expanded={!panels.configuration.collapsed} onClick={() => toggleDesktopSidebar('configuration', !panels.configuration.collapsed)}>
                 {panels.configuration.collapsed ? <PanelRightOpen className="size-4" aria-hidden="true" /> : <PanelRightClose className="size-4" aria-hidden="true" />}
               </Button>
             )}
@@ -2073,7 +2345,7 @@ export function OrchestrationWorkspace({
           />
           <div className="flex items-center gap-1.5">
             <Server className="h-3.5 w-3.5" />
-            <span>{t.workers}: {orchestrationWorkerLabel(selectedAgent, t)} · {selectedAgent?.online ? t.online : t.offline}</span>
+            <span>{t.workers}: {threeRuntimeActive ? t.collaborationTemplateThreeRuntimes : orchestrationWorkerLabel(selectedAgent, t)} · {selectedAgent?.online ? t.online : t.offline}</span>
           </div>
           <div className="flex items-center gap-1.5">
             <ShieldQuestion className="h-3.5 w-3.5" />
@@ -2194,7 +2466,10 @@ export function OrchestrationWorkspace({
                           </div>
                         )}
                         <OrchestrationProgressMap
-                          tasks={(selectedAgentGraph?.tasks || []).map((task) => ({ ...task, name: orchestrationTaskDisplayName(task.name, language), dependencies: task.dependencies || [] }))}
+                          tasks={(selectedAgentGraph?.tasks || []).map((task) => ({
+                            ...projectOrchestrationProgressTask(task, activeRun?.template),
+                            name: orchestrationTaskDisplayName(task.name, language),
+                          }))}
                           height={Math.max(320, Math.min(520, Math.ceil(Math.max(selectedAgentGraph?.tasks?.length || 0, 3) / 3) * 128))}
                           ariaLabel={language === 'zh' ? 'Agent 执行链' : 'Agent execution chain'}
                           emptyLabel={language === 'zh' ? '暂无执行节点。' : 'No execution nodes yet.'}
@@ -2213,14 +2488,46 @@ export function OrchestrationWorkspace({
 
         <div className="phone-orchestration-layout grid min-h-0 min-w-0 flex-1">
           <div className="phone-transcript-column relative flex min-h-0 min-w-0 flex-col">
+            {activeRun && activeRunTemplateDegradation.degraded && (
+              <div
+                data-testid="template-degraded-banner"
+                role="status"
+                className="phone-compact-banner shrink-0 border-b border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs md:px-6"
+              >
+                <div className="mx-auto flex max-w-4xl items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.collaborationTemplateDegradedTitle}</span>
+                    </div>
+                    <p className="phone-short-hide leading-relaxed text-amber-900/85 dark:text-amber-200/85">
+                      {activeRunTemplateDegradation.reason === 'offline'
+                        ? t.collaborationTemplateOfflineBody
+                        : t.collaborationTemplateDegradedBody}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="h-8 shrink-0 gap-1.5"
+                    onClick={() => refreshVisibleOrchestrationData().catch((err) => setError(err instanceof Error ? err.message : t.failedLoadOrchestration))}
+                    disabled={refreshingOrchestration}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', refreshingOrchestration && 'animate-spin')} aria-hidden="true" />
+                    {t.refresh}
+                  </Button>
+                </div>
+              </div>
+            )}
             {nativeInputReadEnabled && (inputStorageNotice || inputRecoveryNotice || userInputs.pendingSubmissions.length > 0 || terminalUserInputs.some((status) => !userInputs.receipts[status.requestId])) &&
-              <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 text-xs md:px-6" role="status">
+              <div className="phone-compact-banner shrink-0 border-b border-border bg-muted/30 px-4 py-2 text-xs md:px-6" role="status">
                 <span>{inputStorageNotice || inputRecoveryNotice || (language === 'zh' ? '有答案等待确认送达；重新查询不会重发答案。' : 'Answer delivery is unconfirmed. Querying never resends answers.')}</span>
                 <Button type="button" variant="ghost" size="sm" className="ml-2 h-7" onClick={retryUserInputQuery}>
                   {language === 'zh' ? '重新查询' : 'Query again'}
                 </Button>
               </div>}
-            {nativeInputEnabled && visibleUserInputs.length > 0 && <div className="shrink-0 border-b border-border/70 bg-background px-3 py-2 md:px-6" aria-live="polite">
+            {nativeInputEnabled && visibleUserInputs.length > 0 && <div className="phone-short-capsule shrink-0 border-b border-border/70 bg-background px-3 py-2 md:px-6" aria-live="polite">
               <button id="native-user-input-entry" type="button" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-expanded={inputPanelOpen} aria-controls="native-user-input-panel" onClick={() => inputPanelOpen ? setInputPanelOpen(false) : openInputPanel()}>
                 <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-full', pendingQuestionCount ? 'bg-primary/5 text-foreground' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400')}>
@@ -2232,7 +2539,7 @@ export function OrchestrationWorkspace({
                     {pendingQuestionCount > 0 && <span className="rounded-md bg-secondary px-1.5 py-0.5 tabular-nums">{pendingQuestionCount}</span>}
                     {!pendingQuestionCount && <span className="font-normal text-muted-foreground">{language === 'zh' ? `${deliveredQuestionCount} 题已送达` : `${deliveredQuestionCount} delivered`}</span>}
                   </span>
-                  {pendingQuestionCount > 0 && <span className="mt-0.5 block text-[11px] text-muted-foreground">{[
+                  {pendingQuestionCount > 0 && <span className="phone-short-hide mt-0.5 block text-[11px] text-muted-foreground">{[
                     blockingUserInputCount ? `${t.nativeQuestionsWaiting} ${blockingUserInputCount}` : '',
                     confirmingUserInputCount ? `${t.nativeQuestionsConfirming} ${confirmingUserInputCount}` : '',
                     deliveredQuestionCount ? (language === 'zh' ? `${deliveredQuestionCount} 题已送达` : `${deliveredQuestionCount} delivered`) : '',
@@ -2243,13 +2550,21 @@ export function OrchestrationWorkspace({
               </button>
             </div>}
             {nativeInputEnabled && visibleUserInputs.length > 0 &&
-              <section id="native-user-input-panel" hidden={!inputPanelOpen} className="max-h-[46vh] shrink-0 overflow-y-auto border-b border-border/70 bg-muted/30 px-3 py-3 elegant-scrollbar md:px-6 lg:max-h-[44vh]" aria-label={language === 'zh' ? '待回答的原生问题' : 'Native questions to answer'}>
+              <section
+                id="native-user-input-panel"
+                hidden={!inputPanelOpen}
+                role={shortMobile && inputPanelOpen ? 'dialog' : undefined}
+                aria-modal={shortMobile && inputPanelOpen ? true : undefined}
+                className="phone-short-input-panel max-h-[46vh] shrink-0 overflow-y-auto border-b border-border/70 bg-muted/30 px-3 py-3 elegant-scrollbar md:px-6 lg:max-h-[44vh]"
+                aria-label={language === 'zh' ? '待回答的原生问题' : 'Native questions to answer'}
+              >
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-muted-foreground">{language === 'zh' ? (pendingQuestionCount ? '选择一个问题继续回答' : '所有答案已送达，可继续查看运行输出') : (pendingQuestionCount ? 'Choose a question to answer' : 'All answers delivered. Follow the run for results.')}</span>
                   <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 gap-1 text-xs text-muted-foreground" onClick={() => {
                     setInputPanelOpen(false);
                     window.requestAnimationFrame(() => document.getElementById('native-user-input-entry')?.focus({ preventScroll: true }));
                   }}>
+                    {shortMobile && <X className="h-4 w-4" aria-hidden="true" />}
                     {language === 'zh' ? '收起' : 'Collapse'}
                   </Button>
                 </div>
@@ -2340,9 +2655,9 @@ export function OrchestrationWorkspace({
             {leadingEdition && activeRun && !selectionBlocked && <MobileSurface id="orchestration-conversation" open={mobileConversationOpen} onClose={() => setMobileConversationOpen(false)} title={language === 'zh' ? '运行对话' : 'Run conversation'} closeLabel={t.cancel} className="contents" bodyClassName="flex flex-col">
               <OrchestrationLiveInput key={activeRun.id} runId={activeRun.id} running={isRunning}
               refreshRevision={liveInputRevision}
-              supported={(runInputAgent?.capabilities?.orchestrationLiveInput || 0) >= 1} online={Boolean(runInputAgent?.online)}
+              supported={(runInputAgent?.capabilities?.orchestrationLiveInput || 0) >= 1} online={Boolean(runInputAgent?.online) && !activeRunTemplateDegradation.degraded}
               language={language} prompt={prompt} setPrompt={setPrompt} onPromptAccepted={clearSubmittedPrompt} continuing={creating} onContinue={startRun}
-              hasFiles={files.length > 0} continueDisabled={!selectedAgent || capabilityProblems.length > 0 || unsupportedHistoricalVerification} />
+              hasFiles={files.length > 0} continueDisabled={!selectedAgent || capabilityProblems.length > 0 || unsupportedHistoricalVerification || activeRunTemplateDegradation.degraded} />
             </MobileSurface>}
             {showScrollBottom && !(nativeInputEnabled && inputPanelOpen && visibleUserInputs.length > 0) && (
               <Button
@@ -2373,13 +2688,14 @@ export function OrchestrationWorkspace({
               </div>
               <div className="space-y-3">
                 {activeRun && <ExecutionConfigurationCard run={activeRun} configuration={executionConfigurations[activeRun.id]} language={language} />}
+                {renderCollaborationTemplateSelector()}
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.mode}</label>
                   <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1">
-                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'collaboration' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('collaboration')} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'collaboration' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('collaboration')} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.collaborate}
                     </button>
-                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'debate' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('debate')} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'debate' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('debate')} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.debate}
                     </button>
                   </div>
@@ -2391,10 +2707,10 @@ export function OrchestrationWorkspace({
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.firstCli}</label>
                   <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1">
-                    <button className={cn("h-8 rounded-md text-xs font-medium", workerPair !== 'codex-codex' && firstCli === 'claude' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('claude')} disabled={creating || isRunning || workerPair === 'codex-codex'}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", workerPair !== 'codex-codex' && firstCli === 'claude' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('claude')} disabled={creating || isRunning || threeRuntimeActive || workerPair === 'codex-codex'}>
                       Claude
                     </button>
-                    <button className={cn("h-8 rounded-md text-xs font-medium", (workerPair === 'codex-codex' || firstCli === 'codex') ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('codex')} disabled={creating || isRunning || workerPair === 'claude-claude'}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", (workerPair === 'codex-codex' || firstCli === 'codex') ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('codex')} disabled={creating || isRunning || threeRuntimeActive || workerPair === 'claude-claude'}>
                       Codex
                     </button>
                   </div>
@@ -2403,10 +2719,10 @@ export function OrchestrationWorkspace({
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.profile}</label>
                   <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1">
-                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'default' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => { setProfile('default'); setVerificationMode('agent'); }} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'default' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => { setProfile('default'); setVerificationMode('agent'); }} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.defaultProfile}
                     </button>
-                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'formal-proof' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setProfile('formal-proof')} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'formal-proof' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setProfile('formal-proof')} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.formalProofProfile}
                     </button>
                   </div>
@@ -2457,7 +2773,7 @@ export function OrchestrationWorkspace({
                   />
                 </label>
 
-                <CapabilityMatrix agent={selectedAgent} t={t} />
+                <CapabilityMatrix agent={selectedAgent} t={t} showAntigravity={threeRuntimeActive} />
                 {capabilityProblems.length > 0 && (
                   <div className="flex items-start gap-2 rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -2476,9 +2792,12 @@ export function OrchestrationWorkspace({
                         "flex h-9 w-full rounded-md border border-input bg-transparent py-1 pl-9 pr-8 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
                         !cwd && "text-muted-foreground"
                       )}
-                      disabled={creating || isRunning || !workingDirs.length}
+                      disabled={creating || isRunning || templateFollowUpLocked || !workingDirs.length}
                       aria-label={t.workingDirectory}
                     >
+                      {templateFollowUpLocked && cwd && !workingDirs.includes(cwd) && (
+                        <option value={cwd}>{cwd}</option>
+                      )}
                       {workingDirs.length ? workingDirs.map((dir) => (
                         <option key={dir} value={dir}>{dir}</option>
                       )) : (
@@ -2571,7 +2890,7 @@ export function OrchestrationWorkspace({
                     {canCancelRun ? t.stopRun : t.stopping}
                   </Button>
                 ) : (
-				  <Button className="w-full gap-2" onClick={() => startRun()} disabled={selectionBlocked || !prompt.trim() || creating || !selectedAgent || capabilityProblems.length > 0 || unsupportedHistoricalVerification || (!activeRun && !workerProfilesComplete)}>
+				  <Button className="w-full gap-2" onClick={() => startRun()} disabled={selectionBlocked || !prompt.trim() || creating || !selectedAgent || capabilityProblems.length > 0 || activeRunTemplateDegradation.degraded || unsupportedHistoricalVerification || (!activeRun && !workerProfilesComplete)}>
                     {creating ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                     {continuingRun ? t.continueRun : t.start}
                   </Button>
@@ -2611,7 +2930,7 @@ export function OrchestrationWorkspace({
           </DialogHeader>
           {(selectedProgressTask?.graphs?.length || 0) > 1 && <div className="flex shrink-0 gap-1 overflow-x-auto rounded-md border border-border bg-muted/20 p-1 elegant-scrollbar">{selectedProgressTask?.graphs.map((graph) => <button key={graph.id} type="button" onClick={() => setSelectedProgressGraphId(graph.id)} className={cn('h-7 shrink-0 rounded px-2.5 text-xs transition-colors', selectedAgentGraph?.id === graph.id ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>{orchestrationGraphLabel(graph, selectedProgressTask?.graphs || [], language)}</button>)}</div>}
           <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
-            <OrchestrationProgressMap tasks={(selectedAgentGraph?.tasks || []).map((task) => ({ ...task, name: orchestrationTaskDisplayName(task.name, language), dependencies: task.dependencies || [] }))} height="100%" interactive ariaLabel={language === 'zh' ? '可缩放的 Agent 执行链' : 'Interactive Agent execution chain'} emptyLabel={language === 'zh' ? '暂无执行节点。' : 'No execution nodes yet.'} statusLabels={orchestrationStatusLabels(language, t)} />
+            <OrchestrationProgressMap tasks={(selectedAgentGraph?.tasks || []).map((task) => ({ ...projectOrchestrationProgressTask(task, activeRun?.template), name: orchestrationTaskDisplayName(task.name, language) }))} height="100%" interactive ariaLabel={language === 'zh' ? '可缩放的 Agent 执行链' : 'Interactive Agent execution chain'} emptyLabel={language === 'zh' ? '暂无执行节点。' : 'No execution nodes yet.'} statusLabels={orchestrationStatusLabels(language, t)} />
           </div>
         </DialogContent>
       </Dialog>

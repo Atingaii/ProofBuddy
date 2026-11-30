@@ -23,7 +23,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { cn } from '../lib/utils';
+import { cn, orchestrationParticipantLabel } from '../lib/utils';
 
 export type OrchestrationProgressStatus =
   | 'pending'
@@ -43,6 +43,8 @@ export interface OrchestrationProgressTask {
   id: string;
   name: string;
   role?: string;
+  workerSlot?: string;
+  runtime?: string;
   status: OrchestrationProgressStatus;
   position?: number;
   dependencies?: string[];
@@ -74,8 +76,8 @@ type ProgressNodeData = {
 
 type ProgressNode = Node<ProgressNodeData, 'progress'>;
 
-const NODE_WIDTH = 156;
-const NODE_HEIGHT = 58;
+const NODE_WIDTH = 188;
+const NODE_HEIGHT = 64;
 const COLUMN_GAP = 44;
 const ROW_GAP = 34;
 
@@ -192,15 +194,28 @@ function ProgressNodeCard({ data }: NodeProps<ProgressNode>) {
   const obligationProgress = data.task.obligationCount != null
     ? `${data.task.completedObligationCount || 0}/${data.task.obligationCount} 义务`
     : '';
-  const meta = data.task.activeObligation || obligationProgress || data.task.detail || data.task.role;
+  const participantLabel = (data.task.workerSlot || data.task.runtime)
+    ? orchestrationParticipantLabel(data.task.runtime, data.task.workerSlot)
+    : '';
+  const runtimeKey = (data.task.runtime || data.task.workerSlot || '').trim().toLowerCase();
+  const participantTone = runtimeKey.includes('antigravity')
+    ? 'border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+    : runtimeKey.includes('codex')
+      ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+      : runtimeKey.includes('claude')
+        ? 'border-[#d97757]/25 bg-[#d97757]/10 text-[#d97757]'
+        : 'border-border bg-muted/40 text-muted-foreground';
+  const meta = data.task.activeObligation || obligationProgress || data.task.detail || (!participantLabel ? data.task.role : '');
   return (
     <div
+      data-worker-slot={data.task.workerSlot || undefined}
+      data-runtime={data.task.runtime || undefined}
       className={cn(
-        'relative flex h-[58px] w-[156px] items-center gap-2 rounded-md border bg-card px-2.5 shadow-sm transition-colors',
+        'relative flex h-[64px] w-[188px] items-center gap-2 rounded-md border bg-card px-2.5 shadow-sm transition-colors',
         tone.card,
         data.active && 'ring-1 ring-emerald-500/30',
       )}
-      aria-label={`${data.task.name}: ${data.statusLabel}`}
+      aria-label={`${data.task.name}${participantLabel ? ` (${participantLabel})` : ''}: ${data.statusLabel}`}
     >
       <Handle id="target-left" type="target" position={Position.Left} className="!opacity-0" />
       <Handle id="source-left" type="source" position={Position.Left} className="!opacity-0" />
@@ -220,13 +235,18 @@ function ProgressNodeCard({ data }: NodeProps<ProgressNode>) {
             {String(data.index + 1).padStart(2, '0')}
           </span>
           <span className="truncate text-[11px] font-semibold text-foreground" title={data.task.name}>{data.task.name}</span>
-        </div>
-        <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[9px]">
-          <span className={cn('shrink-0 rounded border px-1 py-px font-medium', tone.badge)}>{data.statusLabel}</span>
-          {meta ? <span className="truncate text-muted-foreground" title={meta}>{meta}</span> : null}
           {data.task.durationMs != null ? (
-            <span className="ml-auto shrink-0 font-mono text-muted-foreground">{compactDuration(data.task.durationMs)}</span>
+            <span className="ml-auto shrink-0 font-mono text-[9px] tabular-nums text-muted-foreground">{compactDuration(data.task.durationMs)}</span>
           ) : null}
+        </div>
+        <div className="mt-1 flex min-w-0 items-center gap-1 text-[9px]">
+          <span className={cn('shrink-0 rounded border px-1 py-px font-medium', tone.badge)}>{data.statusLabel}</span>
+          {participantLabel ? (
+            <span className={cn('truncate rounded border px-1 py-px font-medium', participantTone)} title={participantLabel}>
+              {participantLabel}
+            </span>
+          ) : null}
+          {meta ? <span className="truncate text-muted-foreground" title={meta}>{meta}</span> : null}
         </div>
       </div>
     </div>

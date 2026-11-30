@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+
+async function loadTS(relativePath) {
+  const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+}
+
+const chatRuntime = await loadTS('./src/app/lib/chatRuntime.ts');
+const chatDraftStore = await loadTS('./src/app/lib/chatDraftStore.ts');
+const apiMod = await loadTS('./src/app/lib/api.ts');
+
+// 1. Strict 3-gate Antigravity execution capability check
+const fullCap = { available: true, browserApproval: true, approvalMode: 'review-required' };
+const capableAgent = {
+  id: 'agent-1',
+  online: true,
+  capabilities: { chat: { antigravity: fullCap } },
+};
+assert.equal(chatRuntime.isAntigravityChatAvailable(capableAgent), true);
+
+// Offline machine fails even with all 3 capability flags set
+assert.equal(chatRuntime.isAntigravityChatAvailable({ ...capableAgent, online: false }), false);
+
+// Failing any single gate rejects availability
+assert.equal(
+  chatRuntime.isAntigravityChatAvailable({
+    online: true,
+    capabilities: { chat: { antigravity: { ...fullCap, available: false } } },
+  }),
+  false,
+);
+assert.equal(
+  chatRuntime.isAntigravityChatAvailable({
+    online: true,
+    capabilities: { chat: { antigravity: { ...fullCap, browserApproval: false } } },
+  }),
+  false,
+);
+for (const badMode of ['auto-execute', 'strict-workspace', '', undefined]) {
+  assert.equal(
+    chatRuntime.isAntigravityChatAvailable({
+      online: true,
+      capabilities: { chat: { antigravity: { ...fullCap, approvalMode: badMode } } },
+    }),
+    false,
+    `approvalMode=${String(badMode)} must be rejected`,
+  );
+}
+
+// Discovery-only MUST NEVER grant Antigravity execution capability
+assert.equal(
+  chatRuntime.isAntigravityChatAvailable({
+    online: true,
+    capabilities: {
+      runtimeDiscovery: { version: 1, detected: ['antigravity'] },
+    },
+  }),
+  false,
+);
+assert.equal(chatRuntime.isAntigravityChatAvailable(null), false);
+assert.equal(chatRuntime.isAntigravityChatAvailable(undefined), false);
+assert.equal(chatRuntime.isAntigravityChatAvailable({ online: true }), false);
+
+// 2. buildCreateSessionBody: omits runtime for default, sends runtime: 'antigravity' when explicit
+const defaultBody = chatRuntime.buildCreateSessionBody({ agentId: 'agent-1', title: 'Default chat' });
+assert.deepEqual(defaultBody, { agentId: 'agent-1', title: 'Default chat' });
+assert.equal('runtime' in defaultBody, false, 'default chat creation must omit runtime key');
+
+for (const emptyRuntime of [undefined, null, '', '   ', 'unknown-runtime']) {
+  const body = chatRuntime.buildCreateSessionBody({
+    agentId: 'agent-1',
+    title: 'Default',
+    runtime: emptyRuntime,
+  });
+  assert.equal('runtime' in body, false, `runtime=${String(emptyRuntime)} must not be sent`);
+}
+
+const antigravityBody = chatRuntime.buildCreateSessionBody({
+  agentId: 'agent-1',
+  title: 'Native chat',
+  runtime: 'antigravity',
+});
+assert.deepEqual(antigravityBody, {
+  agentId: 'agent-1',
+  title: 'Native chat',
+  runtime: 'antigravity',
+});
+
+// 3. Immutable persisted runtime normalization
+assert.equal(chatRuntime.normalizeSessionRuntime(undefined), '');
+assert.equal(chatRuntime.normalizeSessionRuntime(null), '');
+assert.equal(chatRuntime.normalizeSessionRuntime('  '), '');
+assert.equal(chatRuntime.normalizeSessionRuntime('antigravity'), 'antigravity');
+assert.equal(chatRuntime.normalizeSessionRuntime(' Antigravity '), 'antigravity');
+assert.equal(chatRuntime.normalizeSessionRuntime('future-acp'), 'future-acp');
+
+// 4. CHAT_RUNTIME_UNAVAILABLE classification (HTTP ApiError + WS error payload + Envelope + raw code)
+assert.equal(chatRuntime.isChatRuntimeUnavailableError('CHAT_RUNTIME_UNAVAILABLE'), true);
+assert.equal(
+  chatRuntime.isChatRuntimeUnavailableError(new apiMod.ApiError('unavailable', 409, 'CHAT_RUNTIME_UNAVAILABLE')),
+  true,
+);
+assert.equal(
+  chatRuntime.isChatRuntimeUnavailableError({ code: 'CHAT_RUNTIME_UNAVAILABLE', message: 'unavailable' }),
+  true,
+);
+assert.equal(
+  chatRuntime.isChatRuntimeUnavailableError({
+    type: 'error',
+    sid: 's1',
+    payload: { code: 'CHAT_RUNTIME_UNAVAILABLE', message: 'unavailable' },
+  }),
+  true,
+);
+assert.equal(chatRuntime.isChatRuntimeUnavailableError(new apiMod.ApiError('offline', 409, 'AGENT_OFFLINE')), false);
+assert.equal(chatRuntime.isChatRuntimeUnavailableError({ code: 'NOT_FOUND' }), false);
+assert.equal(chatRuntime.isChatRuntimeUnavailableError(null), false);
+
+// 5. Downgrade & offline detection for existing sessions
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: '' }, { online: false }),
+  { unavailable: false, reason: 'ok', runtime: '' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: undefined }, null),
+  { unavailable: false, reason: 'ok', runtime: '' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: 'antigravity' }, capableAgent),
+  { unavailable: false, reason: 'ok', runtime: 'antigravity' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: 'antigravity' }, { ...capableAgent, online: false }),
+  { unavailable: true, reason: 'offline', runtime: 'antigravity' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent({ runtime: 'antigravity' }, null),
+  { unavailable: true, reason: 'offline', runtime: 'antigravity' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent(
+    { runtime: 'antigravity' },
+    { online: true, capabilities: { runtimeDiscovery: { version: 1, detected: ['antigravity'] } } },
+  ),
+  { unavailable: true, reason: 'runtime_disabled', runtime: 'antigravity' },
+);
+assert.deepEqual(
+  chatRuntime.isSessionRuntimeUnavailableOnAgent(
+    { runtime: 'future-acp' },
+    capableAgent,
+  ),
+  { unavailable: true, reason: 'runtime_disabled', runtime: 'future-acp' },
+);
+
+// 6. Account- and target-isolated persistent chat drafts + storage-error fallback
+assert.equal(chatDraftStore.chatDraftTarget('sid-123', 'agent-1'), 'session:sid-123');
+assert.equal(chatDraftStore.chatDraftTarget('', 'agent-1'), 'new:agent-1');
+assert.equal(chatDraftStore.chatDraftTarget(null, null), 'new:none');
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    get length() { return map.size; },
+    key(index) { return [...map.keys()][index] ?? null; },
+    getItem(key) { return map.has(key) ? map.get(key) : null; },
+    setItem(key, value) { map.set(key, String(value)); },
+    removeItem(key) { map.delete(key); },
+    _map: map,
+  };
+}
+
+const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+try {
+  const storage = makeMemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  chatDraftStore.resetChatDraftMemoryForTest();
+
+  let notifications = 0;
+  const unsub = chatDraftStore.subscribeChatDrafts(() => { notifications += 1; });
+
+  chatDraftStore.writeChatDraft('user-a', chatDraftStore.chatDraftTarget('s1', 'a1'), 'draft for s1');
+  chatDraftStore.writeChatDraft('user-a', chatDraftStore.chatDraftTarget('s2', 'a1'), 'draft for s2');
+  chatDraftStore.writeChatDraft('user-a', chatDraftStore.chatDraftTarget('', 'a1'), 'draft for new');
+  chatDraftStore.writeChatDraft('user-b', chatDraftStore.chatDraftTarget('s1', 'a1'), 'other user draft');
+
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s1').text, 'draft for s1');
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s1').persisted, true);
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s2').text, 'draft for s2');
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'new:a1').text, 'draft for new');
+  assert.equal(chatDraftStore.readChatDraft('user-b', 'session:s1').text, 'other user draft');
+  assert.ok(notifications >= 4);
+
+  // Re-reading from fresh memory map restores persisted localStorage values
+  chatDraftStore.resetChatDraftMemoryForTest();
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s1').text, 'draft for s1');
+
+  // Clearing user-a leaves user-b untouched
+  chatDraftStore.clearAccountChatDrafts('user-a');
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s1').text, '');
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s2').text, '');
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'new:a1').text, '');
+  assert.equal(chatDraftStore.readChatDraft('user-b', 'session:s1').text, 'other user draft');
+  assert.equal(storage._map.size, 1);
+
+  // SecurityError fallback when localStorage throws
+  unsub();
+  chatDraftStore.resetChatDraftMemoryForTest();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      const err = new Error('Storage access denied');
+      err.name = 'SecurityError';
+      throw err;
+    },
+  });
+  const initialBlocked = chatDraftStore.readChatDraft('user-c', 'session:s9');
+  assert.deepEqual(initialBlocked, { text: '', persisted: false });
+  const writtenBlocked = chatDraftStore.writeChatDraft('user-c', 'session:s9', 'in-memory fallback');
+  assert.deepEqual(writtenBlocked, { text: 'in-memory fallback', persisted: false });
+  assert.equal(chatDraftStore.readChatDraft('user-c', 'session:s9').text, 'in-memory fallback');
+  chatDraftStore.clearAccountChatDrafts('user-c');
+  assert.equal(chatDraftStore.readChatDraft('user-c', 'session:s9').text, '');
+} finally {
+  if (originalStorageDescriptor) {
+    Object.defineProperty(globalThis, 'localStorage', originalStorageDescriptor);
+  } else {
+    delete globalThis.localStorage;
+  }
+}
+
+// 7. React hook wrapper uses useSyncExternalStore over chatDraftStore
+const hookSource = readFileSync(new URL('./src/app/lib/chatDrafts.ts', import.meta.url), 'utf8');
+assert.match(hookSource, /useSyncExternalStore\(subscribeChatDrafts, snapshot\)/);
+assert.match(hookSource, /if \(readChatDraftByKey\(key\) !== draft\) return false;/);
+
+console.log('Chat runtime & drafts: 3-gate capability check, discovery rejection, create payload, downgrade/offline detection, CHAT_RUNTIME_UNAVAILABLE and isolated draft store passed.');

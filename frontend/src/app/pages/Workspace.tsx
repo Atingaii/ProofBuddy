@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowDownToLine,
+  BarChart3,
   Check,
+  ChevronDown,
+  ChevronUp,
   Command,
   GitBranch,
   ImagePlus,
@@ -19,11 +23,13 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import type {
   Agent,
   ApprovalRequest,
   ChatItem,
+  ChatRuntime,
+  ChatUsagePage,
   Envelope,
   ImageAttachment,
   Message,
@@ -34,8 +40,26 @@ import type {
   UserAccount,
 } from '../lib/types';
 import type { Language, UIText } from '../lib/i18n';
+import { chatDraftTarget, useChatDraft } from '../lib/chatDrafts';
+import {
+  buildCreateSessionBody,
+  CHAT_RUNTIME_ANTIGRAVITY,
+  isAntigravityChatAvailable,
+  isChatRuntimeUnavailableError,
+  isSessionRuntimeUnavailableOnAgent,
+  normalizeSessionRuntime,
+} from '../lib/chatRuntime';
+import {
+  describeChatUsageSummary,
+  formatCompactTokenCount,
+  isChatStatsUnsupportedError,
+  normalizeChatUsagePage,
+} from '../lib/chatUsage';
+import { beginStatsRequest, StatsTimeoutError } from '../lib/statsRequest';
 import { AgentSelector } from '../components/AgentSelector';
 import { ApprovalCard } from '../components/chat/ApprovalCard';
+import { ChatRuntimePicker } from '../components/chat/ChatRuntimePicker';
+import { ChatUsagePanel } from '../components/chat/ChatUsagePanel';
 import { TakeoverHint } from '../components/chat/TakeoverHint';
 import { MessageItem, ToolItem } from '../components/chat/MessageItem';
 import { RenameSessionModal, SettingsModal } from '../components/Settings';
@@ -62,6 +86,8 @@ import {
   waitForOpen,
 } from '../lib/utils';
 
+const CHAT_USAGE_PAGE_LIMIT = 100;
+
 export function Workspace({
   user,
   onLogout,
@@ -87,10 +113,15 @@ export function Workspace({
   const [activeSessionId, setActiveSessionId] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsFocus, setSettingsFocus] = useState<'cli' | ''>('');
-  const [inputVal, setInputVal] = useState('');
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState(() => localStorage.getItem('codexBridge.selectedAgentId') || '');
+  const draftTarget = chatDraftTarget(activeSessionId, selectedAgentId);
+  const {
+    text: inputVal,
+    setText: setInputVal,
+    clearSubmitted: clearSubmittedDraft,
+  } = useChatDraft(user.id, draftTarget);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [items, setItems] = useState<ChatItem[]>([]);
   const [runner, setRunner] = useState('-');
@@ -99,8 +130,20 @@ export function Workspace({
   const [nativeResumeCommand, setNativeResumeCommand] = useState('');
   const [nativeResumeId, setNativeResumeId] = useState('');
   const [takeoverCopied, setTakeoverCopied] = useState(false);
+  const [takeoverExpanded, setTakeoverExpanded] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState(t.disconnected);
   const [activeRun, setActiveRun] = useState<Run | null>(null);
+  const [pendingRuntime, setPendingRuntime] = useState<'' | ChatRuntime>('');
+  const [createRuntimeError, setCreateRuntimeError] = useState('');
+  const [wsRuntimeUnavailable, setWsRuntimeUnavailable] = useState<{ sid: string; message: string } | null>(null);
+  const [reconnectingSession, setReconnectingSession] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [usagePage, setUsagePage] = useState<ChatUsagePage | null>(null);
+  const [usageCursors, setUsageCursors] = useState<string[]>(['']);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState('');
+  const [usageTimedOut, setUsageTimedOut] = useState(false);
+  const [usageUnsupported, setUsageUnsupported] = useState(false);
   const [search, setSearch] = useState('');
   const [renameTarget, setRenameTarget] = useState<Session | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -124,11 +167,50 @@ export function Workspace({
   const agentSelectionEpochRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
+  const usageRequestRef = useRef<ReturnType<typeof beginStatsRequest<unknown>> | null>(null);
+  const usageRequestSeqRef = useRef(0);
+  const usageCursorsRef = useRef<string[]>(['']);
+  const usageUnsupportedRef = useRef(false);
+  const prevGeneratingRef = useRef<{ sid: string; generating: boolean }>({ sid: '', generating: false });
+  const sessionsLoadedRef = useRef(false);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId) || null;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) || null;
+  const activeSessionAgent = useMemo(
+    () => agents.find((agent) => agent.id === activeSession?.agentId) || selectedAgent,
+    [agents, activeSession?.agentId, selectedAgent],
+  );
   const onlineAgent = selectedAgent?.online ? selectedAgent : agents.find((agent) => agent.online);
   const isGenerating = Boolean(activeRun && activeStatus(activeRun.status));
+  const antigravityAvailable = useMemo(() => isAntigravityChatAvailable(selectedAgent), [selectedAgent]);
+  const activeSessionRuntime = normalizeSessionRuntime(activeSession?.runtime);
+  const activeSessionRuntimeLabel = activeSessionRuntime === CHAT_RUNTIME_ANTIGRAVITY
+    ? t.chatRuntimeAntigravity
+    : activeSessionRuntime;
+  const proactiveRuntimeAvailability = useMemo(
+    () => isSessionRuntimeUnavailableOnAgent(activeSession, activeSessionAgent),
+    [activeSession, activeSessionAgent],
+  );
+  const activeWsRuntimeUnavailable = Boolean(activeSessionId && wsRuntimeUnavailable?.sid === activeSessionId);
+  const showRuntimeUnavailableBanner = Boolean(
+    activeSession && (activeWsRuntimeUnavailable || proactiveRuntimeAvailability.unavailable),
+  );
+  const runtimeUnavailableBody = useMemo(() => {
+    if (proactiveRuntimeAvailability.reason === 'offline' && !activeWsRuntimeUnavailable) {
+      return t.chatRuntimeOfflineBody;
+    }
+    if (activeSessionRuntime === CHAT_RUNTIME_ANTIGRAVITY) {
+      return t.chatRuntimeUnavailableBody;
+    }
+    return t.chatRuntimeUnavailableGenericBody;
+  }, [
+    activeSessionRuntime,
+    activeWsRuntimeUnavailable,
+    proactiveRuntimeAvailability.reason,
+    t.chatRuntimeOfflineBody,
+    t.chatRuntimeUnavailableBody,
+    t.chatRuntimeUnavailableGenericBody,
+  ]);
   const agentSessions = useMemo(() => {
     if (!selectedAgent?.id) return [];
     return sessions.filter((session) => session.agentId === selectedAgent.id);
@@ -163,6 +245,7 @@ export function Workspace({
 
   const loadSessions = useCallback(async () => {
     const data = await api<{ sessions: Session[] }>('/api/sessions');
+    sessionsLoadedRef.current = true;
     setSessions(data.sessions || []);
     return data.sessions || [];
   }, []);
@@ -229,8 +312,95 @@ export function Workspace({
     setActiveRun((data.runs || []).find((run) => activeStatus(run.status)) || null);
   }, []);
 
+  const cancelUsageRequest = useCallback(() => {
+    usageRequestSeqRef.current += 1;
+    usageRequestRef.current?.cancel();
+    usageRequestRef.current = null;
+  }, []);
+
+  const resetUsageState = useCallback(() => {
+    cancelUsageRequest();
+    setUsagePage(null);
+    setUsageCursors(['']);
+    usageCursorsRef.current = [''];
+    setUsageLoading(false);
+    setUsageError('');
+    setUsageTimedOut(false);
+    setUsageUnsupported(false);
+    usageUnsupportedRef.current = false;
+  }, [cancelUsageRequest]);
+
+  const loadUsagePage = useCallback((
+    sessionId: string,
+    cursor = '',
+    options?: { resetUnsupported?: boolean },
+  ) => {
+    if (!sessionId) {
+      resetUsageState();
+      return;
+    }
+    if (!options?.resetUnsupported && usageUnsupportedRef.current) {
+      return;
+    }
+    cancelUsageRequest();
+    const seq = usageRequestSeqRef.current;
+    setUsageLoading(true);
+    setUsageError('');
+    setUsageTimedOut(false);
+    if (options?.resetUnsupported) {
+      setUsageUnsupported(false);
+      usageUnsupportedRef.current = false;
+    }
+    const query = new URLSearchParams({ limit: String(CHAT_USAGE_PAGE_LIMIT) });
+    if (cursor) query.set('cursor', cursor);
+    const request = beginStatsRequest((signal) =>
+      api<unknown>(`/api/sessions/${encodeURIComponent(sessionId)}/stats?${query.toString()}`, { signal }),
+    );
+    usageRequestRef.current = request;
+    void request.promise
+      .then((raw) => {
+        if (seq !== usageRequestSeqRef.current || activeSessionIdRef.current !== sessionId) return;
+        setUsagePage(normalizeChatUsagePage(raw));
+        setUsageError('');
+        setUsageTimedOut(false);
+        setUsageUnsupported(false);
+        usageUnsupportedRef.current = false;
+      })
+      .catch((err) => {
+        if (seq !== usageRequestSeqRef.current || activeSessionIdRef.current !== sessionId) return;
+        if (err instanceof StatsTimeoutError) {
+          setUsageTimedOut(true);
+          setUsageError(t.chatUsageTimeout);
+        } else if (isChatStatsUnsupportedError(err)) {
+          setUsageUnsupported(true);
+          usageUnsupportedRef.current = true;
+          setUsageError('');
+          setUsageTimedOut(false);
+          setUsagePage(null);
+        } else if (err instanceof ApiError && err.status === 404 && err.code === 'NOT_FOUND') {
+          setUsagePage(null);
+          setUsageError(err.message);
+        } else {
+          setUsageError(err instanceof Error ? err.message : t.chatUsageFailed);
+        }
+      })
+      .finally(() => {
+        if (seq !== usageRequestSeqRef.current) return;
+        usageRequestRef.current = null;
+        setUsageLoading(false);
+      });
+  }, [cancelUsageRequest, resetUsageState, t.chatUsageFailed, t.chatUsageTimeout]);
+
+  const refreshUsageFirstPageIfApplicable = useCallback((sessionId: string) => {
+    if (!sessionId || activeSessionIdRef.current !== sessionId) return;
+    if (usageUnsupportedRef.current) return;
+    if (usageCursorsRef.current.length !== 1) return;
+    loadUsagePage(sessionId, '');
+  }, [loadUsagePage]);
+
   const clearActiveChat = useCallback(() => {
     closeWS();
+    resetUsageState();
     activeSessionIdRef.current = '';
     assistantItemIdRef.current = null;
     assistantTextRef.current = '';
@@ -241,10 +411,13 @@ export function Workspace({
     setNativeResumeCommand('');
     setNativeResumeId('');
     setTakeoverCopied(false);
+    setTakeoverExpanded(false);
     setActiveRun(null);
+    setWsRuntimeUnavailable(null);
+    setCreateRuntimeError('');
     setConnectionStatus(t.disconnected);
     setShowScrollBottom(false);
-  }, [closeWS, t.disconnected]);
+  }, [closeWS, resetUsageState, t.disconnected]);
 
   const touchSession = useCallback((sessionId: string) => {
     setSessions((current) => {
@@ -288,6 +461,12 @@ export function Workspace({
       case 'session_opened':
         setRunner(payload.runner || '-');
         setThread(payload.remoteThreadId || '-');
+        if (typeof payload.remoteThreadId === 'string' && payload.remoteThreadId) {
+          const sid = env.sid;
+          const nextRemoteThreadId = payload.remoteThreadId;
+          setSessions((current) => current.map((item) => item.id === sid ? { ...item, remoteThreadId: nextRemoteThreadId } : item));
+        }
+        setWsRuntimeUnavailable((current) => (current?.sid === env.sid ? null : current));
         captureNativeResume(payload);
         setConnectionStatus(t.ready);
         break;
@@ -339,21 +518,42 @@ export function Workspace({
       case 'prompt_complete':
         if (payload.content) {
           if (!assistantItemIdRef.current) assistantItemIdRef.current = newID('msg');
-          assistantTextRef.current = String(payload.content);
+          const content = String(payload.content);
+          assistantTextRef.current = content;
           const id = assistantItemIdRef.current;
-          setItems((current) => upsertAssistant(current, id, assistantTextRef.current));
+          setItems((current) => upsertAssistant(current, id, content));
         }
         setThread(payload.remoteThreadId || thread || '-');
+        if (typeof payload.remoteThreadId === 'string' && payload.remoteThreadId) {
+          const sid = env.sid;
+          const nextRemoteThreadId = payload.remoteThreadId;
+          setSessions((current) => current.map((item) => item.id === sid ? { ...item, remoteThreadId: nextRemoteThreadId } : item));
+        }
         captureNativeResume(payload);
         setActiveRun(null);
         assistantItemIdRef.current = null;
         assistantTextRef.current = '';
         setConnectionStatus(t.ready);
-        if (activeSessionIdRef.current) touchSession(activeSessionIdRef.current);
+        if (activeSessionIdRef.current) {
+          touchSession(activeSessionIdRef.current);
+          if (!prevGeneratingRef.current.generating) {
+            refreshUsageFirstPageIfApplicable(activeSessionIdRef.current);
+          }
+        }
         break;
       case 'error':
         if (payload.code === 'SESSION_DELETED') {
           clearActiveChat();
+          return;
+        }
+        if (isChatRuntimeUnavailableError(env)) {
+          setWsRuntimeUnavailable({
+            sid: env.sid,
+            message: typeof payload.message === 'string' ? payload.message : '',
+          });
+          setActiveRun(null);
+          setConnectionStatus(payload.code || t.error);
+          refreshAgentsQuietly().catch(() => undefined);
           return;
         }
         appendSystem(payload.message || payload.code || t.error);
@@ -363,7 +563,7 @@ export function Workspace({
       default:
         break;
     }
-  }, [appendSystem, captureNativeResume, clearActiveChat, t.connected, t.error, t.ready, thread, touchSession]);
+  }, [appendSystem, captureNativeResume, clearActiveChat, refreshAgentsQuietly, refreshUsageFirstPageIfApplicable, t.connected, t.error, t.ready, thread, touchSession]);
 
   const connectWS = useCallback((sessionId: string, reconnect = false) => {
     if (!reconnect) {
@@ -413,6 +613,7 @@ export function Workspace({
         reconnectTimerRef.current = null;
         if (activeSessionIdRef.current !== sessionId || !navigator.onLine) return;
         Promise.all([loadMessages(sessionId), loadRuns(sessionId)])
+          .then(() => refreshUsageFirstPageIfApplicable(sessionId))
           .catch(() => undefined)
           .finally(() => {
             if (activeSessionIdRef.current === sessionId && !wsRef.current) connectWS(sessionId, true);
@@ -420,7 +621,7 @@ export function Workspace({
       }, delay);
     };
     return ws;
-  }, [closeWS, handleEnvelope, loadMessages, loadRuns, startWSHeartbeat, t.connected, t.connecting, t.connectionError, t.disconnected]);
+  }, [closeWS, handleEnvelope, loadMessages, loadRuns, refreshUsageFirstPageIfApplicable, startWSHeartbeat, t.connected, t.connecting, t.connectionError, t.disconnected]);
 
   const selectSession = useCallback(async (sessionId: string) => {
     const session = sessions.find((item) => item.id === sessionId);
@@ -445,7 +646,10 @@ export function Workspace({
     setNativeResumeId(session.nativeResumeId || '');
     setNativeResumeCommand('');
     setTakeoverCopied(false);
+    setTakeoverExpanded(false);
     setActiveRun(null);
+    setWsRuntimeUnavailable((current) => (current?.sid === sessionId ? current : null));
+    setCreateRuntimeError('');
     setMobileMenuOpen(false);
     await loadMessages(sessionId);
     await loadRuns(sessionId);
@@ -464,7 +668,10 @@ export function Workspace({
     setNativeResumeId(session.nativeResumeId || '');
     setNativeResumeCommand('');
     setTakeoverCopied(false);
+    setTakeoverExpanded(false);
     setActiveRun(null);
+    setWsRuntimeUnavailable((current) => (current?.sid === session.id ? current : null));
+    setCreateRuntimeError('');
     setMobileMenuOpen(false);
     await loadMessages(session.id);
     await loadRuns(session.id);
@@ -489,7 +696,7 @@ export function Workspace({
     } else {
       if (!isCurrentSelection()) return;
       clearActiveChat();
-      forgetActiveSessionForAgent(agentId);
+      if (sessionsLoadedRef.current) forgetActiveSessionForAgent(agentId);
     }
   }, [clearActiveChat, selectLoadedSession, sessions]);
 
@@ -518,7 +725,10 @@ export function Workspace({
 
   useEffect(() => {
     refreshAll().catch((err) => appendSystem(err.message));
-    return () => closeWS();
+    return () => {
+      closeWS();
+      cancelUsageRequest();
+    };
   }, []);
 
   useEffect(() => {
@@ -541,6 +751,51 @@ export function Workspace({
   }, [activeSessionId]);
 
   useEffect(() => {
+    usageCursorsRef.current = usageCursors;
+  }, [usageCursors]);
+
+  useEffect(() => {
+    usageUnsupportedRef.current = usageUnsupported;
+  }, [usageUnsupported]);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      resetUsageState();
+      return;
+    }
+    setUsagePage(null);
+    setUsageCursors(['']);
+    usageCursorsRef.current = [''];
+    setUsageError('');
+    setUsageTimedOut(false);
+    setUsageUnsupported(false);
+    usageUnsupportedRef.current = false;
+    loadUsagePage(activeSessionId, '', { resetUnsupported: true });
+    return () => {
+      cancelUsageRequest();
+    };
+  }, [activeSessionId, cancelUsageRequest, loadUsagePage, resetUsageState]);
+
+  useEffect(() => {
+    const prev = prevGeneratingRef.current;
+    prevGeneratingRef.current = { sid: activeSessionId, generating: isGenerating };
+    if (activeSessionId && prev.sid === activeSessionId && prev.generating && !isGenerating) {
+      refreshUsageFirstPageIfApplicable(activeSessionId);
+    }
+  }, [activeSessionId, isGenerating, refreshUsageFirstPageIfApplicable]);
+
+  useEffect(() => {
+    if (!antigravityAvailable && pendingRuntime !== '') {
+      setPendingRuntime('');
+    }
+  }, [antigravityAvailable, pendingRuntime]);
+
+  useEffect(() => {
+    setPendingRuntime('');
+    setCreateRuntimeError('');
+  }, [selectedAgentId]);
+
+  useEffect(() => {
     const recover = () => {
       const sessionId = activeSessionIdRef.current;
       if (!sessionId || !navigator.onLine || document.visibilityState !== 'visible') return;
@@ -548,6 +803,7 @@ export function Workspace({
       if (!ws || ws.readyState === WebSocket.CLOSED) {
         reconnectAttemptRef.current = Math.max(1, reconnectAttemptRef.current);
         Promise.all([loadMessages(sessionId), loadRuns(sessionId)])
+          .then(() => refreshUsageFirstPageIfApplicable(sessionId))
           .catch(() => undefined)
           .finally(() => {
             if (activeSessionIdRef.current === sessionId && !wsRef.current) connectWS(sessionId, true);
@@ -560,7 +816,7 @@ export function Workspace({
       window.removeEventListener('online', recover);
       document.removeEventListener('visibilitychange', recover);
     };
-  }, [connectWS]);
+  }, [connectWS, loadMessages, loadRuns, refreshUsageFirstPageIfApplicable]);
 
   useEffect(() => {
     selectedAgentIdRef.current = selectedAgentId;
@@ -579,21 +835,110 @@ export function Workspace({
     return () => window.cancelAnimationFrame(frame);
   }, [activeSessionId, items, scrollMessagesToBottom]);
 
-  const createSession = async (title = t.newSession) => {
+  const createSession = async (title = t.newSession, runtime: '' | ChatRuntime = ''): Promise<Session | null> => {
     const agent = selectedAgent;
     if (!agent) {
       appendSystem(t.noBridgeConnected);
-      return;
+      return null;
     }
-    const data = await api<{ session: Session }>('/api/sessions', {
-      method: 'POST',
-      body: JSON.stringify({ agentId: agent.id, title }),
-    });
-    setSessions((current) => [data.session, ...current.filter((session) => session.id !== data.session.id)]);
-    await selectLoadedSession(data.session);
+    setCreateRuntimeError('');
+    try {
+      const body = buildCreateSessionBody({ agentId: agent.id, title, runtime });
+      const data = await api<{ session: Session }>('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      setSessions((current) => [data.session, ...current.filter((session) => session.id !== data.session.id)]);
+      setPendingRuntime('');
+      await selectLoadedSession(data.session);
+      return data.session;
+    } catch (err) {
+      if (isChatRuntimeUnavailableError(err)) {
+        setCreateRuntimeError(t.chatRuntimeCreateUnavailable);
+        refreshAgentsQuietly().catch(() => undefined);
+        return null;
+      }
+      throw err;
+    }
   };
 
+  const reconnectActiveSession = useCallback(async () => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId || reconnectingSession) return;
+    setReconnectingSession(true);
+    try {
+      await loadAgents();
+      if (activeSessionIdRef.current !== sessionId) return;
+      setWsRuntimeUnavailable((current) => (current?.sid === sessionId ? null : current));
+      await Promise.all([loadMessages(sessionId), loadRuns(sessionId)]);
+      if (activeSessionIdRef.current !== sessionId) return;
+      refreshUsageFirstPageIfApplicable(sessionId);
+      connectWS(sessionId);
+    } catch (err) {
+      appendSystem(err instanceof Error ? err.message : t.connectionError);
+    } finally {
+      setReconnectingSession(false);
+    }
+  }, [
+    appendSystem,
+    connectWS,
+    loadAgents,
+    loadMessages,
+    loadRuns,
+    reconnectingSession,
+    refreshUsageFirstPageIfApplicable,
+    t.connectionError,
+  ]);
+
+  const handleUsageOlderPage = useCallback(() => {
+    const sessionId = activeSessionIdRef.current;
+    const nextCursor = usagePage?.nextCursor || '';
+    if (!sessionId || !nextCursor || usageLoading) return;
+    const nextCursors = [...usageCursorsRef.current, nextCursor];
+    usageCursorsRef.current = nextCursors;
+    setUsageCursors(nextCursors);
+    loadUsagePage(sessionId, nextCursor);
+  }, [loadUsagePage, usageLoading, usagePage?.nextCursor]);
+
+  const handleUsageNewerPage = useCallback(() => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId || usageCursorsRef.current.length <= 1 || usageLoading) return;
+    const nextCursors = usageCursorsRef.current.slice(0, -1);
+    const cursor = nextCursors[nextCursors.length - 1] || '';
+    usageCursorsRef.current = nextCursors;
+    setUsageCursors(nextCursors);
+    loadUsagePage(sessionId, cursor);
+  }, [loadUsagePage, usageLoading]);
+
+  const handleUsageRefresh = useCallback(() => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId) return;
+    const cursor = usageCursorsRef.current[usageCursorsRef.current.length - 1] || '';
+    loadUsagePage(sessionId, cursor, { resetUnsupported: true });
+  }, [loadUsagePage]);
+
+  const toggleUsageOpen = useCallback(() => {
+    setUsageOpen((current) => {
+      const next = !current;
+      if (next && typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth < 1280) {
+        setSidebarOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleSidebarOpen = useCallback(() => {
+    setSidebarOpen((current) => {
+      const next = !current;
+      if (next && typeof window !== 'undefined' && window.innerWidth >= 768 && window.innerWidth < 1280) {
+        setUsageOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
+    if (!sessionsLoadedRef.current) return;
     if (!selectedAgent?.id) {
       clearActiveChat();
       return;
@@ -703,17 +1048,19 @@ export function Workspace({
   const sendPrompt = async () => {
     const text = inputVal.trim();
     if ((!text && !attachments.length) || isGenerating) return;
+    if (activeSessionId && showRuntimeUnavailableBanner) return;
     let sessionId = activeSessionId;
     const promptText = text || t.analyzeUploadedImage;
     const wasUntitled = !activeSession || activeSession.title === 'New chat' || activeSession.title === 'New Session' || activeSession.title === t.newSession;
     if (!sessionId) {
-      await createSession(titleFromPrompt(promptText, t));
-      sessionId = activeSessionIdRef.current;
+      const created = await createSession(titleFromPrompt(promptText, t), pendingRuntime);
+      if (!created) return;
+      sessionId = created.id;
     }
     if (!sessionId) return;
     const ws = wsRef.current?.readyState === WebSocket.OPEN ? wsRef.current : connectWS(sessionId);
     await waitForOpen(ws);
-    setInputVal('');
+    clearSubmittedDraft();
     setAttachments([]);
     const promptId = newID('prm');
     const userContent = attachments.length
@@ -782,6 +1129,16 @@ export function Workspace({
     setSettingsOpen(true);
   };
 
+  const usagePageIndex = usageCursors.length - 1;
+  const usageCapsuleLabel = useMemo(() => {
+    if (!activeSessionId || usageUnsupported) return '—';
+    if (usageLoading && !usagePage) return '…';
+    if (!usagePage || usagePage.turns.length === 0) return '—';
+    const status = describeChatUsageSummary(usagePage, usagePageIndex);
+    if (status.allUnknown) return '—';
+    return formatCompactTokenCount(usagePage.summary.knownTokens.totalTokens, status.isLowerBound);
+  }, [activeSessionId, usageLoading, usagePage, usagePageIndex, usageUnsupported]);
+
   const groupedSessions = useMemo(() => {
     const query = search.trim().toLowerCase();
     return agentSessions
@@ -792,7 +1149,7 @@ export function Workspace({
         acc[label].push(session);
         return acc;
       }, {} as Record<string, Session[]>);
-  }, [agentSessions, search]);
+  }, [agentSessions, search, t]);
 
   return (
     <div className="phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans">
@@ -808,6 +1165,8 @@ export function Workspace({
           activeSession={activeSessionId}
           setActiveSession={(id) => { setMobileMenuOpen(false); selectSession(id).catch((err) => appendSystem(err.message)); }}
           createSession={() => { setMobileMenuOpen(false); createSession().catch((err) => appendSystem(err.message)); }}
+          antigravityAvailable={antigravityAvailable}
+          createAntigravitySession={() => { setMobileMenuOpen(false); createSession(t.newSession, CHAT_RUNTIME_ANTIGRAVITY).catch((err) => appendSystem(err.message)); }}
           shareSession={(session) => shareSession(session).catch((err) => appendSystem(err.message))}
           renameSession={renameSession}
           deleteSession={(session) => deleteSession(session).catch((err) => appendSystem(err.message))}
@@ -824,12 +1183,12 @@ export function Workspace({
       </MobileSurface>
 
       <main className="flex-1 flex flex-col min-w-0 h-full">
-        <header className="h-14 shrink-0 border-b border-border flex items-center justify-between px-3 md:px-4 bg-background z-10">
-          <div className="flex items-center gap-2 overflow-hidden">
+        <header className="h-14 shrink-0 border-b border-border flex items-center justify-between gap-2 px-3 md:px-4 bg-background z-10">
+          <div className="flex items-center gap-2 min-w-0 overflow-hidden">
             <Button variant="ghost" size="icon" className="phone-only shrink-0 text-muted-foreground" aria-label={language === 'zh' ? '会话历史' : 'Chat history'} onClick={() => setMobileMenuOpen(true)}>
               <Menu className="h-5 w-5" />
             </Button>
-            <Button variant="ghost" size="icon" className="phone-desktop-only hidden md:flex shrink-0 text-muted-foreground" onClick={() => setSidebarOpen(!sidebarOpen)}>
+            <Button variant="ghost" size="icon" className="phone-desktop-only hidden md:flex shrink-0 text-muted-foreground" onClick={toggleSidebarOpen}>
               {sidebarOpen ? <PanelLeftClose className="h-5 w-5" /> : <PanelLeft className="h-5 w-5" />}
             </Button>
 
@@ -839,55 +1198,137 @@ export function Workspace({
               <span className="text-sm font-medium truncate">
                 {displaySessionTitle(activeSession, t)}
               </span>
+              {activeSessionRuntimeLabel && (
+                <span
+                  className="shrink-0 inline-flex items-center rounded-full border border-border bg-secondary/70 px-2 py-0.5 text-[10px] font-medium text-foreground"
+                  data-testid="chat-session-runtime-badge"
+                  title={t.chatRuntimeImmutableHint}
+                >
+                  {activeSessionRuntimeLabel}
+                </span>
+              )}
             </div>
           </div>
 
-          <Button variant="ghost" size="icon" className="phone-only shrink-0" aria-label={language === 'zh' ? '更多操作' : 'More actions'} onClick={() => setMobileActionsOpen(true)}><MoreHorizontal className="h-5 w-5" /></Button>
-          <MobileSurface open={mobileActionsOpen} onClose={() => setMobileActionsOpen(false)} title={language === 'zh' ? '更多操作' : 'More actions'} closeLabel={t.cancel} className="flex items-center gap-3 shrink-0 phone-action-surface" bodyClassName="flex flex-col gap-3 p-4">
-            <AgentSelector
-              agents={agents}
-              selectedAgentId={selectedAgentId}
-              onSelect={selectAgent}
-              t={t}
-              className="hidden sm:inline-flex"
-            />
-
-            <Button
-              variant="ghost"
-              size="icon"
-              className="text-muted-foreground rounded-full h-8 w-8"
-              onClick={() => refreshAll().catch((err) => appendSystem(err.message))}
-              disabled={refreshingAll}
-              aria-label={t.refresh}
-              title={t.refresh}
-            >
-              <RefreshCw className={cn("h-4 w-4", refreshingAll && "animate-spin")} />
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
+          <div className="flex items-center gap-1.5 md:gap-2.5 shrink-0">
+            <button
+              type="button"
+              data-testid="chat-usage-toggle"
+              aria-expanded={usageOpen}
+              aria-controls="chat-usage-inspector"
+              aria-label={t.chatUsageToggleLabel}
+              title={
+                isGenerating
+                  ? `${t.chatUsageToggleLabel} · ${t.chatUsageRunningNotice}`
+                  : usageUnsupported
+                    ? t.chatUsageUnsupportedTitle
+                    : t.chatUsageToggleLabel
+              }
+              onClick={toggleUsageOpen}
               className={cn(
-                "h-8 gap-1.5 rounded-lg",
-                shareCopiedSessionId === activeSession?.id && "text-emerald-600 dark:text-emerald-400"
+                'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0',
+                usageOpen
+                  ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                  : usageUnsupported || !activeSessionId
+                    ? 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                    : 'border-border bg-secondary/60 text-foreground hover:bg-secondary',
               )}
-              onClick={() => shareSession(activeSession).catch((err) => appendSystem(err.message))}
-              disabled={!activeSession || sharingSessionId === activeSession.id}
-              aria-label={t.shareConversation}
-              title={shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}
             >
-              {sharingSessionId === activeSession?.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : shareCopiedSessionId === activeSession?.id ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
-              <span>{shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}</span>
-            </Button>
-            <Button variant="secondary" size="sm" className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg" onClick={() => openSettings('cli')}>
-              <Plus className="h-3.5 w-3.5" />
-              {t.addCliEndpoint}
-            </Button>
-            <Button variant="secondary" size="sm" className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg" onClick={() => navigate('/orchestrate')}>
-              <GitBranch className="h-3.5 w-3.5" />
-              {t.orchestrate}
-            </Button>
-            {user.isAdmin && <Button variant="secondary" size="icon" className="h-8 w-8 rounded-lg" onClick={() => navigate('/admin/usage')} aria-label={t.adminDashboard} title={t.adminDashboard}><ShieldCheck className="h-3.5 w-3.5" /></Button>}
-          </MobileSurface>
+              <BarChart3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="tabular-nums whitespace-nowrap">{usageCapsuleLabel}</span>
+              {isGenerating && (
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full shrink-0 animate-pulse',
+                    usageOpen ? 'bg-primary-foreground' : 'bg-emerald-500',
+                  )}
+                  data-testid="chat-usage-running-dot"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            <Button variant="ghost" size="icon" className="phone-only shrink-0" aria-label={language === 'zh' ? '更多操作' : 'More actions'} onClick={() => setMobileActionsOpen(true)}><MoreHorizontal className="h-5 w-5" /></Button>
+            <MobileSurface
+              open={mobileActionsOpen}
+              onClose={() => setMobileActionsOpen(false)}
+              title={language === 'zh' ? '更多操作' : 'More actions'}
+              closeLabel={t.cancel}
+              className={cn(
+                'flex items-center shrink-0 phone-action-surface',
+                usageOpen ? 'gap-1.5 2xl:gap-3' : 'gap-3',
+              )}
+              bodyClassName="flex flex-col gap-3 p-4"
+            >
+              <AgentSelector
+                agents={agents}
+                selectedAgentId={selectedAgentId}
+                onSelect={selectAgent}
+                t={t}
+                className={cn(
+                  'hidden sm:inline-flex phone-short-show',
+                  usageOpen && 'md:min-w-[128px] md:max-w-[152px] 2xl:min-w-[180px] 2xl:max-w-none',
+                )}
+              />
+
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-muted-foreground rounded-full h-8 w-8"
+                onClick={() => refreshAll().catch((err) => appendSystem(err.message))}
+                disabled={refreshingAll}
+                aria-label={t.refresh}
+                title={t.refresh}
+              >
+                <RefreshCw className={cn("h-4 w-4", refreshingAll && "animate-spin")} />
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={cn(
+                  "h-8 gap-1.5 rounded-lg",
+                  usageOpen && "md:w-8 md:px-0 2xl:w-auto 2xl:px-3",
+                  shareCopiedSessionId === activeSession?.id && "text-emerald-600 dark:text-emerald-400"
+                )}
+                onClick={() => shareSession(activeSession).catch((err) => appendSystem(err.message))}
+                disabled={!activeSession || sharingSessionId === activeSession.id}
+                aria-label={t.shareConversation}
+                title={shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}
+              >
+                {sharingSessionId === activeSession?.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : shareCopiedSessionId === activeSession?.id ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
+                <span className={cn(usageOpen && "md:hidden 2xl:inline")}>{shareCopiedSessionId === activeSession?.id ? t.copied : t.shareConversation}</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={cn(
+                  "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
+                  usageOpen && "md:w-8 md:px-0 2xl:w-auto 2xl:px-3",
+                )}
+                onClick={() => openSettings('cli')}
+                aria-label={t.addCliEndpoint}
+                title={t.addCliEndpoint}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span className={cn(usageOpen && "md:hidden 2xl:inline")}>{t.addCliEndpoint}</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className={cn(
+                  "hidden sm:inline-flex h-8 gap-1.5 rounded-lg",
+                  usageOpen && "md:w-8 md:px-0 2xl:w-auto 2xl:px-3",
+                )}
+                onClick={() => navigate('/orchestrate')}
+                aria-label={t.orchestrate}
+                title={t.orchestrate}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span className={cn(usageOpen && "md:hidden 2xl:inline")}>{t.orchestrate}</span>
+              </Button>
+              {user.isAdmin && <Button variant="secondary" size="icon" className="h-8 w-8 rounded-lg" onClick={() => navigate('/admin/usage')} aria-label={t.adminDashboard} title={t.adminDashboard}><ShieldCheck className="h-3.5 w-3.5" /></Button>}
+            </MobileSurface>
+          </div>
         </header>
 
         <div className="phone-status bg-muted/30 border-b border-border px-4 py-2 flex items-center gap-4 text-xs text-muted-foreground overflow-x-auto whitespace-nowrap elegant-scrollbar">
@@ -903,6 +1344,14 @@ export function Workspace({
             <Command className="h-3.5 w-3.5" />
             <span>{t.status}: {connectionStatus}</span>
           </div>
+          {activeSessionRuntimeLabel && (
+            <span
+              className="phone-desktop-only inline-flex items-center gap-1 rounded-full border border-border bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground"
+              title={t.chatRuntimeImmutableHint}
+            >
+              {t.chatRuntimeBoundBadge}: {activeSessionRuntimeLabel}
+            </span>
+          )}
           {runner === 'acp' && (
             <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide">
               {t.acpBadge}
@@ -918,25 +1367,117 @@ export function Workspace({
         </div>
 
         {(nativeResumeCommand || (runner === 'acp' && (nativeResumeId || activeSessionId))) && (
-          <div className="border-b border-border bg-background px-3 py-2 md:px-4">
-            <TakeoverHint
-              command={nativeResumeCommand}
-              nativeId={nativeResumeId}
-              available={!!nativeResumeCommand}
-              copied={takeoverCopied}
-              onCopy={() => {
-                if (!nativeResumeCommand) return;
-                copyText(nativeResumeCommand)
-                  .then((ok) => {
-                    if (ok) {
-                      setTakeoverCopied(true);
-                      window.setTimeout(() => setTakeoverCopied(false), 1500);
-                    }
-                  })
-                  .catch(() => undefined);
-              }}
-              t={t}
-            />
+          <div className="border-b border-border bg-background px-3 py-1.5 md:px-4 md:py-2">
+            <div className="hidden md:block">
+              <TakeoverHint
+                command={nativeResumeCommand}
+                nativeId={nativeResumeId}
+                available={!!nativeResumeCommand}
+                copied={takeoverCopied}
+                onCopy={() => {
+                  if (!nativeResumeCommand) return;
+                  copyText(nativeResumeCommand)
+                    .then((ok) => {
+                      if (ok) {
+                        setTakeoverCopied(true);
+                        window.setTimeout(() => setTakeoverCopied(false), 1500);
+                      }
+                    })
+                    .catch(() => undefined);
+                }}
+                t={t}
+              />
+            </div>
+            <div className="md:hidden">
+              <button
+                type="button"
+                className="w-full flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground"
+                aria-expanded={takeoverExpanded}
+                onClick={() => setTakeoverExpanded((value) => !value)}
+              >
+                <span>{t.takeoverTitle}</span>
+                {takeoverExpanded ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
+              </button>
+              {takeoverExpanded && (
+                <div className="mt-2">
+                  <TakeoverHint
+                    command={nativeResumeCommand}
+                    nativeId={nativeResumeId}
+                    available={!!nativeResumeCommand}
+                    copied={takeoverCopied}
+                    onCopy={() => {
+                      if (!nativeResumeCommand) return;
+                      copyText(nativeResumeCommand)
+                        .then((ok) => {
+                          if (ok) {
+                            setTakeoverCopied(true);
+                            window.setTimeout(() => setTakeoverCopied(false), 1500);
+                          }
+                        })
+                        .catch(() => undefined);
+                    }}
+                    t={t}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showRuntimeUnavailableBanner && (
+          <div
+            role="alert"
+            data-testid="chat-runtime-unavailable-banner"
+            className="phone-compact-banner shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 md:px-4"
+          >
+            <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1 flex items-start gap-2 text-xs text-amber-900 dark:text-amber-100">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-medium leading-snug">{t.chatRuntimeUnavailableTitle}</div>
+                  <p className="phone-short-hide text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-200/90">
+                    {runtimeUnavailableBody}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="shrink-0 gap-1.5"
+                disabled={reconnectingSession}
+                onClick={() => reconnectActiveSession().catch((err) => appendSystem(err.message))}
+                data-testid="chat-runtime-reconnect-btn"
+              >
+                <RefreshCw className={cn('h-3.5 w-3.5', reconnectingSession && 'animate-spin')} />
+                <span>{t.chatRuntimeRetryReconnect}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {createRuntimeError && (
+          <div
+            role="alert"
+            data-testid="chat-runtime-create-error"
+            className="phone-compact-banner shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 md:px-4"
+          >
+            <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-100">
+              <div className="min-w-0 flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span className="leading-relaxed">{createRuntimeError}</span>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 shrink-0 text-amber-900 dark:text-amber-100"
+                onClick={() => setCreateRuntimeError('')}
+                aria-label={t.cancel}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
           </div>
         )}
 
@@ -957,6 +1498,14 @@ export function Workspace({
                   <span className="truncate">{selectedAgent?.name || t.noBridgeConnected}</span>
                   {!agentSessions.length && <span className="shrink-0">· {t.noSessions}</span>}
                 </div>
+                {!activeSessionId && antigravityAvailable && (
+                  <ChatRuntimePicker
+                    value={pendingRuntime}
+                    onChange={setPendingRuntime}
+                    disabled={isGenerating}
+                    t={t}
+                  />
+                )}
                 <p className="text-sm text-muted-foreground mb-4">
                   {t.codexCapability}
                 </p>
@@ -987,7 +1536,7 @@ export function Workspace({
               variant="secondary"
               size="icon"
               type="button"
-              className="absolute bottom-4 left-1/2 z-20 h-9 w-9 -translate-x-1/2 rounded-full border border-border bg-card/95 text-muted-foreground shadow-lg backdrop-blur hover:text-foreground"
+              className="phone-jump-latest absolute bottom-4 left-1/2 z-20 h-9 w-9 -translate-x-1/2 rounded-full border border-border bg-card/95 text-muted-foreground shadow-lg backdrop-blur hover:text-foreground"
               onClick={() => scrollMessagesToBottom()}
               aria-label={t.jumpToLatestMessage}
               title={t.jumpToBottom}
@@ -997,7 +1546,7 @@ export function Workspace({
           )}
         </div>
 
-        <div className="shrink-0 p-4 border-t border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+        <div className="phone-compact-composer shrink-0 p-2 sm:p-4 border-t border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -1006,7 +1555,7 @@ export function Workspace({
             className="max-w-4xl mx-auto flex flex-col bg-card border border-border rounded-xl shadow-sm focus-within:ring-1 focus-within:ring-ring focus-within:border-border transition-all"
           >
             <textarea
-              className="w-full bg-transparent border-0 resize-none p-3 text-sm focus:outline-none focus:ring-0 min-h-[60px] max-h-[300px] elegant-scrollbar"
+              className="w-full bg-transparent border-0 resize-none p-2 sm:p-3 text-sm focus:outline-none focus:ring-0 min-h-[44px] sm:min-h-[60px] max-h-[300px] elegant-scrollbar"
               placeholder={t.askCodex}
               value={inputVal}
               onChange={(e) => setInputVal(e.target.value)}
@@ -1036,7 +1585,7 @@ export function Workspace({
               </div>
             )}
 
-            <div className="flex items-center justify-between p-2 pt-0">
+            <div className="flex items-center justify-between p-1.5 sm:p-2 pt-0">
               <div className="flex items-center gap-1">
                 <input
                   ref={fileInputRef}
@@ -1066,7 +1615,12 @@ export function Workspace({
                     {activeRun?.status === 'canceling' ? t.stopping : t.stop}
                   </Button>
                 ) : (
-                  <Button size="sm" type="submit" className="h-8 px-3 rounded-lg gap-1.5 text-xs font-medium" disabled={!inputVal.trim() && !attachments.length}>
+                  <Button
+                    size="sm"
+                    type="submit"
+                    className="h-8 px-3 rounded-lg gap-1.5 text-xs font-medium"
+                    disabled={(!inputVal.trim() && !attachments.length) || (Boolean(activeSessionId) && showRuntimeUnavailableBanner)}
+                  >
                     {t.send}
                     <Send className="h-3.5 w-3.5" />
                   </Button>
@@ -1074,11 +1628,33 @@ export function Workspace({
               </div>
             </div>
           </form>
-          <div className="text-center mt-2">
+          <div className="phone-short-hide text-center mt-1.5 sm:mt-2">
             <span className="text-[10px] text-muted-foreground/60 font-medium">{t.verifyNotice}</span>
           </div>
         </div>
       </main>
+
+      <ChatUsagePanel
+        open={usageOpen}
+        onClose={() => setUsageOpen(false)}
+        sessionId={activeSessionId}
+        sessionTitle={displaySessionTitle(activeSession, t)}
+        page={usagePage}
+        pageIndex={usagePageIndex}
+        pageLimit={CHAT_USAGE_PAGE_LIMIT}
+        hasNewerPage={usagePageIndex > 0}
+        hasOlderPage={Boolean(usagePage?.nextCursor)}
+        loading={usageLoading}
+        error={usageError}
+        timedOut={usageTimedOut}
+        unsupported={usageUnsupported}
+        isGenerating={isGenerating}
+        onRefresh={handleUsageRefresh}
+        onRetry={handleUsageRefresh}
+        onNewerPage={handleUsageNewerPage}
+        onOlderPage={handleUsageOlderPage}
+        t={t}
+      />
 
       {settingsOpen && (
         <SettingsModal

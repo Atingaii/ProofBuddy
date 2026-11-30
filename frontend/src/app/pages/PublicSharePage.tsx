@@ -10,6 +10,7 @@ import {
   reconcileCollapsedTimelineGroups,
 } from '../components/OrchestrationComponents';
 import { Button } from '../components/ui';
+import { isThreeRuntimeTemplate } from '../lib/collaborationTemplate';
 import { orchestrationTimelineGroups, orchestrationTimelineItems, sessionDateLabel, visibleOrchestrationEvents } from '../lib/utils';
 
 export function PublicSharePage({ shareID, t }: { shareID: string; t: UIText }) {
@@ -69,6 +70,7 @@ export function PublicSharePage({ shareID, t }: { shareID: string; t: UIText }) 
 
   const title = payload?.share.title || payload?.session?.title || payload?.run?.title || t.publicShare;
   const isOrchestration = payload?.share.kind === 'orchestration';
+  const shareTemplate = isOrchestration && isThreeRuntimeTemplate(payload?.run?.template) ? payload.run.template : '';
   const messages = payload?.messages || [];
   const goToLogin = () => {
     window.location.href = '/';
@@ -144,6 +146,15 @@ export function PublicSharePage({ shareID, t }: { shareID: string; t: UIText }) 
           <div className="flex items-center gap-2 min-w-0">
             <Share2 className="h-4 w-4 text-muted-foreground shrink-0" />
             <span className="text-sm font-medium truncate">{title}</span>
+            {shareTemplate && (
+              <span
+                data-run-template={shareTemplate}
+                className="hidden sm:inline-flex shrink-0 items-center rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                title={t.collaborationTemplateThreeRuntimes}
+              >
+                {t.collaborationTemplateThreeRuntimesShort}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <span className="hidden sm:inline-flex rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground">
@@ -161,6 +172,15 @@ export function PublicSharePage({ shareID, t }: { shareID: string; t: UIText }) 
             {isOrchestration ? <GitBranch className="h-3.5 w-3.5" /> : <MessageSquare className="h-3.5 w-3.5" />}
             <span>{t.publicShare}: {payload?.share.kind || '-'}</span>
           </div>
+          {shareTemplate && (
+            <div
+              data-testid="public-share-template-badge"
+              data-run-template={shareTemplate}
+              className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+            >
+              <span>{t.collaborationTemplateThreeRuntimes}</span>
+            </div>
+          )}
           <div className="flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5" />
             <span>{t.status}: {payload?.run?.status || t.ready}</span>

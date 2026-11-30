@@ -653,12 +653,20 @@ export function orchestrationTurnLabel(info: OrchestrationTurnInfo, t: UIText) {
 
 export function orchestrationParticipantLabel(cli?: string, workerSlot?: string) {
   const slot = (workerSlot || '').trim();
-  const match = slot.match(/^(verifier:)?(codex|claude)(?:-([ab]))?$/i);
+  const match = slot.match(/^(verifier:)?(codex|claude|antigravity)(?:-([ab]))?$/i);
   if (match) {
-    const name = match[2].toLowerCase() === 'codex' ? 'Codex' : 'Claude';
+    const runtime = match[2].toLowerCase();
+    const name = runtime === 'codex' ? 'Codex' : runtime === 'claude' ? 'Claude' : 'Antigravity';
     return `${name}${match[3] ? ` ${match[3].toUpperCase()}` : ''}${match[1] ? ' · Verifier' : ''}`;
   }
-  const name = cli === 'codex' ? 'Codex' : cli === 'claude' ? 'Claude' : cli || '';
+  const normalizedCli = (cli || '').trim().toLowerCase();
+  const name = normalizedCli === 'codex'
+    ? 'Codex'
+    : normalizedCli === 'claude'
+      ? 'Claude'
+      : normalizedCli === 'antigravity'
+        ? 'Antigravity'
+        : cli || '';
   return [name, slot].filter(Boolean).join(' · ');
 }
 
@@ -1410,7 +1418,7 @@ export function orchestrationWorkerLabel(agent: Agent | null | undefined, t: UIT
   return t.manualOrchestration;
 }
 
-export function orchestrationCapability(agent: Agent | null | undefined, cli: 'claude' | 'codex') {
+export function orchestrationCapability(agent: Agent | null | undefined, cli: 'claude' | 'codex' | 'antigravity') {
   return agent?.capabilities?.orchestration?.[cli];
 }
 
