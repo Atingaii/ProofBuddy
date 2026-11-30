@@ -22,6 +22,7 @@ const PANEL_BANNER_STATUSES: ReadonlySet<ScheduleDeepLinkStatus> = new Set<Sched
   'incomplete',
   'task_not_found',
   'task_not_loaded',
+  'task_error',
   'task_mismatch',
   'schedule_not_found',
   'schedule_not_loaded',
@@ -46,8 +47,8 @@ export type ScheduleDeepLinkBannerProps = {
   hasMoreSchedules?: boolean;
   loadingMoreSchedules?: boolean;
   onLoadMoreSchedules?: () => void;
-  retryingSchedules?: boolean;
-  onRetrySchedules?: () => void;
+  retrying?: boolean;
+  onRetry?: () => void;
   onDismiss?: () => void;
 };
 
@@ -98,6 +99,13 @@ function describePanelBannerCopy(
         tone: 'amber',
         isAlert: true,
       };
+    case 'task_error':
+      return {
+        title: st.deepLinkTaskErrorTitle,
+        hint: st.deepLinkTaskErrorHint,
+        tone: 'error',
+        isAlert: true,
+      };
     case 'schedule_not_found':
       return {
         title: st.deepLinkScheduleNotFoundTitle,
@@ -134,8 +142,8 @@ export function ScheduleDeepLinkBanner({
   hasMoreSchedules,
   loadingMoreSchedules,
   onLoadMoreSchedules,
-  retryingSchedules,
-  onRetrySchedules,
+  retrying,
+  onRetry,
   onDismiss,
 }: ScheduleDeepLinkBannerProps) {
   if (!resolution.active || !PANEL_BANNER_STATUSES.has(resolution.status)) {
@@ -254,17 +262,17 @@ export function ScheduleDeepLinkBanner({
               </Button>
             )}
 
-          {resolution.status === 'schedule_error' && onRetrySchedules && (
+          {(resolution.status === 'task_error' || resolution.status === 'schedule_error') && onRetry && (
             <Button
               type="button"
               variant="secondary"
               size="sm"
               className="gap-1.5"
-              onClick={onRetrySchedules}
-              disabled={Boolean(retryingSchedules)}
+              onClick={onRetry}
+              disabled={Boolean(retrying)}
               data-testid="work-schedule-deeplink-retry"
             >
-              <RefreshCw className={cn('h-3.5 w-3.5', retryingSchedules && 'animate-spin')} />
+              <RefreshCw className={cn('h-3.5 w-3.5', retrying && 'animate-spin')} />
               <span>{st.deepLinkRetry}</span>
             </Button>
           )}

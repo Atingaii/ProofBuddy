@@ -440,11 +440,6 @@ export function ProjectWorkWorkspace({
     const scopeChanged = projectDetailScopeKeyRef.current !== nextScopeKey;
     setProjectDetailScopeKey(nextScopeKey);
 
-    if (scopeChanged || !routeProjectId) {
-      taskDeepLinkBudgetRef.current = createDeepLinkScanBudget();
-      setSettledTaskDeepLinkBudgetKey('');
-    }
-
     if (!routeProjectId) {
       projectReqGenRef.current += 1;
       setProjectDetail(null);
@@ -1090,6 +1085,8 @@ export function ProjectWorkWorkspace({
     if (routeProjectId) {
       if (scopedProjectDetail && !projectError && !projectNotFound) {
         void reconcileFreshProjectWork(routeProjectId);
+      } else if (isScheduleDeepLink && routeTaskId && projectError) {
+        handleRetryTaskDeepLink();
       } else {
         void loadProjectDetail(routeProjectId);
       }
@@ -1190,13 +1187,13 @@ export function ProjectWorkWorkspace({
   const isResolvingDeepLinkTask = resolvingDeepLinkTask || needsTaskDeepLinkAutoResolve;
   isResolvingDeepLinkTaskRef.current = isResolvingDeepLinkTask;
 
-  // Clear settled task scan budget whenever the route leaves a schedule deep link (e.g., Dismiss).
   useEffect(() => {
-    if (!taskDeepLinkScopeKey) {
-      taskDeepLinkBudgetRef.current = createDeepLinkScanBudget();
-      setSettledTaskDeepLinkBudgetKey('');
-    }
-  }, [taskDeepLinkScopeKey]);
+    taskDeepLinkBudgetRef.current = syncDeepLinkScanBudget(
+      taskDeepLinkBudgetRef.current,
+      taskDeepLinkBudgetKey,
+    );
+    setSettledTaskDeepLinkBudgetKey('');
+  }, [taskDeepLinkBudgetKey]);
 
   // Bounded read-only auto-pagination for routeTaskId when a schedule deep link targets a task beyond page 1.
   useEffect(() => {
@@ -1211,10 +1208,6 @@ export function ProjectWorkWorkspace({
       return;
     }
 
-    taskDeepLinkBudgetRef.current = syncDeepLinkScanBudget(
-      taskDeepLinkBudgetRef.current,
-      taskDeepLinkBudgetKey,
-    );
     if (
       taskDeepLinkBudgetRef.current.settled ||
       !canRequestNextDeepLinkPage(taskDeepLinkBudgetRef.current)

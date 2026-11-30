@@ -219,6 +219,8 @@ const en = {
   deepLinkTaskNotFoundHint:
     'The task referenced by this link does not exist in this project. No schedule was expanded automatically.',
   deepLinkTaskNotLoadedTitle: 'Linked task is beyond loaded pages',
+  deepLinkTaskErrorTitle: 'Could not load linked task',
+  deepLinkTaskErrorHint: 'The project tasks could not be loaded. Retry to find the linked task.',
   deepLinkTaskNotLoadedHint:
     'The task referenced by this link was not found within the automatically scanned pages. Load more tasks to verify ownership before expanding its schedule.',
   deepLinkTaskMismatchTitle: 'Linked schedule does not belong to the linked task',
@@ -511,6 +513,8 @@ const zh: ProjectSchedulesText = {
   deepLinkTaskNotFoundHint:
     '当前项目中不存在该链接指定的任务编号，未自动展开或高亮任何定时计划。',
   deepLinkTaskNotLoadedTitle: '链接指向的任务位于更早的分页中',
+  deepLinkTaskErrorTitle: '加载关联任务失败',
+  deepLinkTaskErrorHint: '读取项目任务时发生错误，请重试以查找链接指向的任务。',
   deepLinkTaskNotLoadedHint:
     '自动扫描的已加载任务页中未找到该任务。请继续加载更多任务以确认归属关系，再展开对应定时计划。',
   deepLinkTaskMismatchTitle: '链接中的定时计划与目标任务不匹配',

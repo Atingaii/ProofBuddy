@@ -421,6 +421,8 @@ export function ProjectSchedulesPanel({
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [loadingMoreSchedules, setLoadingMoreSchedules] = useState(false);
   const [schedulesError, setSchedulesError] = useState<ScheduleErrorState | null>(null);
+  const schedulesErrorRef = useRef(schedulesError);
+  schedulesErrorRef.current = schedulesError;
   const [schedulesUnsupported, setSchedulesUnsupported] = useState(false);
 
   // Filter state
@@ -702,6 +704,7 @@ export function ProjectSchedulesPanel({
     ): Promise<ProjectSchedule[] | null> => {
       const submitUserId = currentUserIdRef.current;
       const preservePagination = Boolean(options.preservePagination);
+      const recoveringFromError = Boolean(schedulesErrorRef.current);
 
       schedulesAbortRef.current?.abort();
       const controller = new AbortController();
@@ -734,7 +737,6 @@ export function ProjectSchedulesPanel({
       if (!options.silent) {
         setLoadingSchedules(true);
       }
-      setSchedulesError(null);
 
       try {
         const page = await listProjectSchedules(targetProjectId, undefined, controller.signal);
@@ -751,6 +753,9 @@ export function ProjectSchedulesPanel({
 
         setSchedulesUnsupported(false);
         setSchedulesError(null);
+        if (recoveringFromError) {
+          setScheduleDeepLinkRetryGen((prev) => prev + 1);
+        }
         setSchedulesListState((prev) => {
           if (preservePagination) {
             return mergeFirstPageRefresh(
@@ -1033,11 +1038,7 @@ export function ProjectSchedulesPanel({
       abortAllDeepLinkRequests();
 
       setDataScopeKey(nextTargetKey);
-      scheduleScanBudgetRef.current = createDeepLinkScanBudget();
-      setSettledScheduleBudgetKey('');
       setResolvingSchedulePages(false);
-      occurrenceScanBudgetRef.current = createDeepLinkScanBudget();
-      setSettledOccurrenceBudgetKey('');
       setResolvingOccurrencePages(false);
       autoExpandedScopeKeyRef.current = '';
       autoScrolledScopeKeyRef.current = '';
@@ -1390,12 +1391,6 @@ export function ProjectSchedulesPanel({
     const preservePagination =
       !schedulesError && !schedulesUnsupported && schedulesListStateRef.current.items.length > 0;
     void loadSchedules(projectId, { preservePagination, silent: false });
-    void loadWorkspaceDispatchPolicy();
-  };
-
-  const handleRetryScheduleDeepLink = () => {
-    setScheduleDeepLinkRetryGen((prev) => prev + 1);
-    void loadSchedules(projectId, { preservePagination: false, silent: false });
     void loadWorkspaceDispatchPolicy();
   };
 
@@ -2266,24 +2261,16 @@ export function ProjectSchedulesPanel({
     ],
   );
 
-  // Clear the occurrence budget when its address is removed, even if the
-  // schedule remains focused. A refresh of the same address keeps the budget.
   useEffect(() => {
-    if (!hasDeepLink || !cleanDeepLinkScheduleId || !cleanDeepLinkOccurrenceId) {
-      occurrenceScanBudgetRef.current = createDeepLinkScanBudget();
-      setSettledOccurrenceBudgetKey('');
-    }
     if (!hasDeepLink) {
       autoExpandedScopeKeyRef.current = '';
       autoScrolledScopeKeyRef.current = '';
-      scheduleScanBudgetRef.current = createDeepLinkScanBudget();
-      setSettledScheduleBudgetKey('');
       return;
     }
     setStatusFilter('all');
     setOnlySelectedRequirement(false);
     setOnlySelectedTask(false);
-  }, [cleanDeepLinkOccurrenceId, cleanDeepLinkScheduleId, deepLinkScopeKey, hasDeepLink]);
+  }, [deepLinkScopeKey, hasDeepLink]);
 
   const taskBlocksScheduleScan = Boolean(
     selectedTaskId &&
@@ -2308,6 +2295,13 @@ export function ProjectSchedulesPanel({
     hasDeepLink && cleanDeepLinkScheduleId && !scopeMismatch
       ? `${deepLinkScopeKey}|r:${scheduleDeepLinkRetryGen}`
       : '';
+  useEffect(() => {
+    scheduleScanBudgetRef.current = syncDeepLinkScanBudget(
+      scheduleScanBudgetRef.current,
+      scheduleDeepLinkBudgetKey,
+    );
+    setSettledScheduleBudgetKey('');
+  }, [scheduleDeepLinkBudgetKey]);
   const hasMoreSchedulesForScan = Boolean(scopedNextSchedulesBeforeId);
 
   const needsScheduleAutoScan = Boolean(
@@ -2336,10 +2330,6 @@ export function ProjectSchedulesPanel({
       return;
     }
 
-    scheduleScanBudgetRef.current = syncDeepLinkScanBudget(
-      scheduleScanBudgetRef.current,
-      scheduleDeepLinkBudgetKey,
-    );
     if (
       scheduleScanBudgetRef.current.settled ||
       !canRequestNextDeepLinkPage(scheduleScanBudgetRef.current)
@@ -2543,9 +2533,16 @@ export function ProjectSchedulesPanel({
   );
 
   const occurrenceDeepLinkBudgetKey =
-    matchedScheduleIdForScan && cleanDeepLinkOccurrenceId && !scopeMismatch
-      ? `${deepLinkScopeKey}|${matchedScheduleIdForScan}|r:${occurrenceDeepLinkRetryGen}`
+    hasDeepLink && cleanDeepLinkScheduleId && cleanDeepLinkOccurrenceId && !scopeMismatch
+      ? `${deepLinkScopeKey}|r:${occurrenceDeepLinkRetryGen}`
       : '';
+  useEffect(() => {
+    occurrenceScanBudgetRef.current = syncDeepLinkScanBudget(
+      occurrenceScanBudgetRef.current,
+      occurrenceDeepLinkBudgetKey,
+    );
+    setSettledOccurrenceBudgetKey('');
+  }, [occurrenceDeepLinkBudgetKey]);
 
   const pendingAutoExpandOccurrenceRefresh = Boolean(
     deepLinkScopeKey &&
@@ -2558,6 +2555,7 @@ export function ProjectSchedulesPanel({
 
   const needsOccurrenceAutoScan = Boolean(
     occurrenceDeepLinkBudgetKey &&
+      matchedScheduleIdForScan &&
       matchedOccLoaded &&
       !matchedOccLoading &&
       !matchedOccHasError &&
@@ -2620,10 +2618,6 @@ export function ProjectSchedulesPanel({
       return;
     }
 
-    occurrenceScanBudgetRef.current = syncDeepLinkScanBudget(
-      occurrenceScanBudgetRef.current,
-      occurrenceDeepLinkBudgetKey,
-    );
     if (
       occurrenceScanBudgetRef.current.settled ||
       !canRequestNextDeepLinkPage(occurrenceScanBudgetRef.current)
@@ -3167,17 +3161,17 @@ export function ProjectSchedulesPanel({
         onLoadMoreSchedules={() => {
           void handleLoadMoreSchedules();
         }}
-        retryingSchedules={
+        retrying={
           effectiveTaskResolutionState === 'loading' || scopedLoadingSchedules
         }
-        onRetrySchedules={() => {
+        onRetry={() => {
           let retried = false;
           if (effectiveTaskResolutionState === 'error' && onRetryTaskResolution) {
             onRetryTaskResolution();
             retried = true;
           }
           if (scopedSchedulesError || !retried) {
-            handleRetryScheduleDeepLink();
+            handleRefreshSchedules();
           }
         }}
         onDismiss={onDismissDeepLink}
@@ -3655,7 +3649,7 @@ export function ProjectSchedulesPanel({
                 error={scopedSchedulesError}
                 st={st}
                 testId="work-schedules-error"
-                onRetry={handleRetryScheduleDeepLink}
+                onRetry={handleRefreshSchedules}
                 retryDisabled={scopedLoadingSchedules}
               />
             </div>
@@ -4468,8 +4462,12 @@ export function ProjectSchedulesPanel({
                             size="sm"
                             className="gap-1.5 text-muted-foreground"
                             onClick={() => {
+                              if (occState?.error) {
+                                handleRetryOccurrences(schedule.id);
+                                return;
+                              }
                               void loadOccurrences(projectId, schedule.id, {
-                                preservePagination: Boolean(occState?.loaded && !occState?.error),
+                                preservePagination: Boolean(occState?.loaded),
                               });
                             }}
                             disabled={Boolean(occState?.loading)}

@@ -401,7 +401,7 @@ function checkStatus(res, expectedStatus) {
   assert.equal(res.shouldHighlightSchedule, false);
 }
 
-// Status 10: schedule_error (both schedulesError AND taskResolutionState === 'error')
+// Failed task reads and failed schedule reads report the affected list.
 {
   const rSchedErr = checkStatus(
     resolveScheduleDeepLinkState(
@@ -421,7 +421,7 @@ function checkStatus(res, expectedStatus) {
         taskResolutionState: 'error',
       }),
     ),
-    'schedule_error',
+    'task_error',
   );
   assert.equal(rTaskErr.matchedSchedule, null);
   assert.equal(rTaskErr.shouldHighlightSchedule, false);
@@ -537,7 +537,7 @@ function checkStatus(res, expectedStatus) {
   assert.equal(rNoTask.shouldHighlightOccurrence, true);
 }
 
-// Verify every single one of the 14 statuses was exercised!
+// Verify all resolution statuses were exercised.
 assert.deepEqual(
   Array.from(seenStatuses).sort(),
   [
@@ -551,6 +551,7 @@ assert.deepEqual(
     'schedule_error',
     'schedule_not_found',
     'schedule_not_loaded',
+    'task_error',
     'task_mismatch',
     'task_not_found',
     'task_not_loaded',
@@ -954,4 +955,4 @@ assert.equal(
   );
 }
 
-console.log('PB-10 Inbox schedule issues & deep-link logic checks passed: all 14 resolution statuses, strict no-hop/cross-project/cross-schedule invariants, 10-page scan budget, first-page refresh preservation, scope isolation, end-to-end URL pipeline, and EN/ZH terminology hygiene.');
+console.log('PB-10 Inbox schedule issues & deep-link logic checks passed: all resolution statuses, strict no-hop/cross-project/cross-schedule invariants, 10-page scan budget, first-page refresh preservation, scope isolation, end-to-end URL pipeline, and EN/ZH terminology hygiene.');

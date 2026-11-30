@@ -630,12 +630,13 @@ export function ActionInboxWorkspace({
     );
   };
 
-  const filterTabs: Array<{ key: ActionInboxFilter; label: string; count: number }> = [
+  const scheduleIssuesCount = scopedSnapshot.scheduleIssuesUnavailable ? '—' : counts.scheduleIssues;
+  const filterTabs: Array<{ key: ActionInboxFilter; label: string; count: number | string }> = [
     { key: 'all', label: copy.filterAll, count: counts.all },
     { key: 'approvals', label: copy.filterApprovals, count: counts.approvals },
     { key: 'questions', label: copy.filterQuestions, count: counts.questions },
     { key: 'deliveries', label: copy.filterDeliveries, count: counts.deliveries },
-    { key: 'schedule_issues', label: copy.filterScheduleIssues, count: counts.scheduleIssues },
+    { key: 'schedule_issues', label: copy.filterScheduleIssues, count: scheduleIssuesCount },
   ];
 
   return (
@@ -962,7 +963,7 @@ export function ActionInboxWorkspace({
                     className="text-2xl font-semibold tabular-nums"
                     data-testid="inbox-count-schedule-issues"
                   >
-                    {scopedSnapshot.scheduleIssuesUnavailable ? '—' : counts.scheduleIssues}
+                    {scheduleIssuesCount}
                   </span>
                   {counts.blockedScheduleIssues > 0 && (
                     <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300 tabular-nums">

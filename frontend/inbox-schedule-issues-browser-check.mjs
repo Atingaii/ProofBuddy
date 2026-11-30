@@ -1188,6 +1188,7 @@ function createFixtureBackend() {
   let holdPaginatedSchedulePage2 = false;
   const heldPaginatedSchedulePage2Resolvers = [];
   let failPaginatedSchedulePage2Once = false;
+  const failingPaginatedLists = new Set();
   let holdCapOccAtPage = 0;
   const heldCapOccResolvers = [];
 
@@ -1334,6 +1335,9 @@ function createFixtureBackend() {
 
       if (projectId === 'prj_paginated') {
         if (taskBeforeId) paginatedRequests.taskPage2 += 1;
+        if (taskBeforeId && failingPaginatedLists.delete('tasks')) {
+          return route.fulfill({ status: 500, json: { code: 'STORE_ERROR' } });
+        }
         const page = paginateList(allTasks, taskBeforeId, 1);
         return route.fulfill({
           json: {
@@ -1479,6 +1483,9 @@ function createFixtureBackend() {
 
       if (projectId === 'prj_paginated' && scheduleId === 'psc_p2') {
         if (beforeId) paginatedRequests.occurrencePage2 += 1;
+        if (beforeId && failingPaginatedLists.delete('occurrences')) {
+          return route.fulfill({ status: 500, json: { code: 'STORE_ERROR' } });
+        }
         const page = paginateList(allOcc, beforeId, 1);
         return route.fulfill({
           json: { occurrences: page.items, nextBeforeId: page.nextBeforeId },
@@ -1540,6 +1547,9 @@ function createFixtureBackend() {
     },
     setFailPaginatedSchedulePage2Once(val) {
       failPaginatedSchedulePage2Once = val;
+    },
+    failNextPaginatedRead(list) {
+      failingPaginatedLists.add(list);
     },
     setHoldPaginatedSchedulePage2(hold) {
       holdPaginatedSchedulePage2 = hold;
@@ -1851,6 +1861,7 @@ try {
   await page.getByTestId('inbox-schedule-issues-unavailable-banner').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('inbox-empty-state').count(), 0);
   assert.equal((await page.getByTestId('inbox-count-schedule-issues').innerText()).trim(), '—');
+  assert.match(await page.getByTestId('inbox-tab-schedule-issues').innerText(), /—\s*$/);
 
   // Old Hub omitting all 3 additive schedule-issue fields renders cleanly
   backend.setInboxMode('oldHubOmitted');
@@ -2804,6 +2815,76 @@ try {
       (await page.getByTestId('work-schedule-occurrence-occ_p2').getAttribute('data-highlighted-occurrence')) === 'true',
     'explicit retry did not start a fresh budget and resolve psc_p2 / occ_p2',
   );
+
+  // The toolbar refresh recovers the same linked item after a transient page read.
+  const paginatedBatchLink = '/work/projects/prj_paginated?task=ptk_p2&schedule=psc_p2&occurrence=occ_p2';
+  for (const [failure, refreshButton, banner, label] of [
+    ['schedules', 'work-schedules-refresh-btn', 'work-schedule-deeplink-banner', 'schedule_error'],
+    ['tasks', 'work-refresh-btn', 'work-schedule-deeplink-banner', 'task_error'],
+    [
+      'occurrences', 'work-schedule-occurrences-refresh-psc_p2',
+      'work-highlighted-occurrence-missing', 'occurrence_error',
+    ],
+  ]) {
+    if (failure === 'schedules') {
+      backend.setFailPaginatedSchedulePage2Once(true);
+    } else {
+      backend.failNextPaginatedRead(failure);
+    }
+    allowExpected500 = true;
+    await page.goto(`${baseURL}${paginatedBatchLink}`, { waitUntil: 'domcontentloaded' });
+    const errorBanner = page.getByTestId(banner);
+    await waitUntil(() => errorBanner.getAttribute('data-deeplink-status').then((status) => status === label));
+    if (failure === 'tasks') {
+      assert.match(await errorBanner.innerText(), /Could not load linked task/);
+    }
+    allowExpected500 = false;
+    await page.getByTestId(refreshButton).click();
+    await waitUntil(
+      () => page.getByTestId('work-schedule-occurrence-occ_p2').getAttribute('data-highlighted-occurrence')
+        .then((highlighted) => highlighted === 'true'),
+      `refresh after a failed ${failure} page must find the original batch`,
+    );
+  }
+
+  // A different address starts a new scan even if its own target cannot be resolved.
+  for (const { link, intermediate, firstStatus, intermediateStatus, row, attr, nextCursors, expected } of [
+    {
+      link: 'task=ptk_cap_1&schedule=psc_cap_1&occurrence=occ_cap_13',
+      intermediate: 'task=ptk_cap_2&schedule=psc_cap_1&occurrence=occ_cap_13',
+      firstStatus: 'occurrence_not_loaded',
+      intermediateStatus: 'task_mismatch',
+      row: 'work-schedule-occurrence-occ_cap_13',
+      attr: 'data-highlighted-occurrence',
+      nextCursors: backend.capStats.occTargetCursors,
+      expected: ['occ_cap_11', 'occ_cap_12'],
+    },
+    {
+      link: 'task=ptk_cap_1&schedule=psc_cap_13',
+      intermediate: 'task=ptk_missing&schedule=psc_cap_1',
+      firstStatus: 'schedule_not_loaded',
+      intermediateStatus: 'task_not_loaded',
+      row: 'work-schedule-item-psc_cap_13',
+      attr: 'data-focused-schedule',
+      nextCursors: backend.capStats.scheduleCursors,
+      expected: ['psc_cap_11', 'psc_cap_12'],
+    },
+  ]) {
+    backend.resetCapStats();
+    const address = '/work/projects/prj_cap?';
+    await page.goto(`${baseURL}${address}${link}`, { waitUntil: 'domcontentloaded' });
+    await page.locator(`[data-deeplink-status="${firstStatus}"]`).waitFor();
+    assert.equal(nextCursors.length, 10);
+    const navigate = (search) => page.evaluate((path) => {
+      window.history.pushState({}, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, address + search);
+    await navigate(intermediate);
+    await page.locator(`[data-deeplink-status="${intermediateStatus}"]`).waitFor();
+    await navigate(link);
+    await waitUntil(async () => (await page.getByTestId(row).getAttribute(attr)) === 'true');
+    assert.deepEqual(nextCursors.slice(10), expected);
+  }
 
   // F5: Manual schedule load-more disabled during auto-scan & exact route change supersedes delayed scan
   backend.setHoldPaginatedSchedulePage2(true);

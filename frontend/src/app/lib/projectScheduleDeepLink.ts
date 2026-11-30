@@ -86,6 +86,7 @@ export type ScheduleDeepLinkStatus =
   | 'incomplete'
   | 'task_not_found'
   | 'task_not_loaded'
+  | 'task_error'
   | 'task_mismatch'
   | 'schedule_not_found'
   | 'schedule_not_loaded'
@@ -203,7 +204,7 @@ export function resolveScheduleDeepLinkState(
       return unresolved('task_not_loaded');
     }
     if (input.taskResolutionState === 'error') {
-      return unresolved('schedule_error');
+      return unresolved('task_error');
     }
   }
 
