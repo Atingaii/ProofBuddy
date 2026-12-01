@@ -24,6 +24,7 @@ Public engineering article: [Orchestration design](orchestration-design-article.
 
 Project, requirement revision, same-run tasks and delivery acceptance are
 described in [Project work](project-work.md).
+[Cross-machine delivery preflight](cross-machine-delivery-preflight.md) checks an accepted commit on two authorized project machines.
 
 Owned knowledge and native task context are described in [project knowledge](project-knowledge.md).
 User-reviewed knowledge from accepted deliveries is described in [delivery knowledge candidates](delivery-knowledge-candidates.md).

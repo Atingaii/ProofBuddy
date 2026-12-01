@@ -84,6 +84,8 @@ type Server struct {
 
 	cliConfigMu      sync.Mutex
 	cliConfigPending map[string]cliConfigPendingRequest
+	handoffProbeMu   sync.Mutex
+	handoffProbes    map[*BridgeConn]pendingHandoffProbe
 }
 
 func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
@@ -98,6 +100,7 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 		owners:                 make(map[string]string),
 		leases:                 make(map[string]*browserSessionLease),
 		cliConfigPending:       make(map[string]cliConfigPendingRequest),
+		handoffProbes:          make(map[*BridgeConn]pendingHandoffProbe),
 		turnstile:              cloudflareTurnstileVerifier{client: &http.Client{Timeout: 8 * time.Second}, url: turnstileVerifyURL},
 	}
 
@@ -188,6 +191,7 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	mux.HandleFunc("GET /api/projects/{projectID}/tasks/{taskID}/deliveries", s.withAuth(s.handleListProjectDeliveries))
 	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries", s.withAuth(s.handleSubmitProjectDelivery))
 	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries/{deliveryID}/accept", s.withAuth(s.handleAcceptProjectDelivery))
+	mux.HandleFunc("POST /api/projects/{projectID}/tasks/{taskID}/deliveries/{deliveryID}/handoff-check", s.withAuth(s.handleProjectHandoffCheck))
 	mux.HandleFunc("GET /api/projects/{projectID}/schedules", s.withAuth(s.handleListProjectSchedules))
 	mux.HandleFunc("POST /api/projects/{projectID}/schedules", s.withAuth(s.handleCreateProjectSchedule))
 	mux.HandleFunc("PATCH /api/projects/{projectID}/schedules/{scheduleID}", s.withAuth(s.handleUpdateProjectSchedule))

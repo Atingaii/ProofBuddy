@@ -240,8 +240,8 @@ PB-01 与可直接使用的运行时链路一起验收。
 - 跨机器协作先验收仓库身份与可达的 commit / 工件，再考虑跨机进程调度。
   有真实 TUI 需求时评估持久终端，保证现有日志、审批和续接事实依然可核对。
 - [双机仓库预检](../reviews/proofbuddy-expansion-baseline.md#pb-12-双机仓库预检)已核对
-  实验室的同一版本。接入应用侧交接时，核对目标机器和目录属于发起账号，核对目标工作区
-  的仓库身份及完整提交号，并覆盖机器离线和目标提交缺失。
+  实验室的同一版本。[应用侧交付预检](cross-machine-delivery-preflight.md)核对两端机器和目录的
+  归属、仓库身份与完整提交，区分机器离线、旧端点和目标提交缺失。
 - 各扩展独立通过实机、权限与断线测试。连接器未提供或环境未授权时记录具体条件。
 - 长时间运行的容量观测、Redis、RabbitMQ / RocketMQ、MySQL / PostgreSQL 与 Kafka 引入条件见
   [容量扩展计划](proofbuddy-capacity-evolution.md)。

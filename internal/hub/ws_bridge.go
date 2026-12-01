@@ -98,6 +98,10 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if !conn.unowned {
+				if env.Type == protocol.TypeProjectHandoffProbeResult {
+					s.receiveHandoffProbe(conn, env)
+					continue
+				}
 				s.handleBridgeEnvelope(r.Context(), agent.ID, env)
 			}
 		}

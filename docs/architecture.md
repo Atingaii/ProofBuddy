@@ -29,6 +29,11 @@ requirements and approved sources. See [ADR 042](adr/042-native-lane-recovery-an
 immutable requirement revisions, task prompts and delivery evidence to the
 same account. The Hub stores the user's explicit acceptance separately from
 the Bridge's verification result.
+[Cross-machine delivery preflight](features/cross-machine-delivery-preflight.md)
+asks two owned Bridge connections to inspect a pinned accepted commit through
+versioned reverse WebSocket frames. Each Bridge reads local Git metadata and
+objects in its advertised project directory. The Hub compares the repository
+identities and trees without creating a run or changing the SQLite schema.
 [Knowledge revisions and task context](features/project-knowledge.md) keep
 approved sources, the requirement revision and the exact snapshot used by each
 new task instruction. [Scheduled knowledge review](features/scheduled-knowledge-review.md)

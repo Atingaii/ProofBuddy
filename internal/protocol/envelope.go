@@ -38,6 +38,8 @@ const (
 	TypeCLIConfigExport               = "cli_config_export"
 	TypeCLIConfigOfficialModels       = "cli_config_official_models"
 	TypeCLIConfigResult               = "cli_config_result"
+	TypeProjectHandoffProbe           = "project_handoff_probe"
+	TypeProjectHandoffProbeResult     = "project_handoff_probe_result"
 	TypeAgentShutdown                 = "agent_shutdown"
 	TypeError                         = "error"
 	TypeStatus                        = "status"
@@ -130,6 +132,7 @@ type BridgeCapabilities struct {
 	DurableTaskGraph           bool                                 `json:"durableTaskGraph,omitempty"`
 	CollaborationTemplates     []string                             `json:"collaborationTemplates,omitempty"`
 	ProjectTasks               int                                  `json:"projectTasks,omitempty"`
+	ProjectHandoffCheck        int                                  `json:"projectHandoffCheck,omitempty"`
 	RuntimeAssetSync           int                                  `json:"runtimeAssetSync,omitempty"`
 	UsageLedger                bool                                 `json:"usageLedger,omitempty"`
 	ConfigSwitcher             *CLIConfigSwitcherCapability         `json:"configSwitcher,omitempty"`

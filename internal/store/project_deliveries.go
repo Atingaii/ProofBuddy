@@ -72,6 +72,12 @@ func (s *Store) ListProjectDeliveries(ctx context.Context, uid, projectID, taskI
 	return readProjectRows(rows, err, scanProjectDelivery)
 }
 
+func (s *Store) ProjectDeliveryByID(ctx context.Context, uid, projectID, taskID, deliveryID string) (ProjectDelivery, error) {
+	return scanProjectDelivery(s.db.QueryRowContext(ctx, `SELECT `+projectDeliveryColumns+` FROM project_task_deliveries
+		WHERE id = ? AND task_id = ? AND EXISTS (SELECT 1 FROM project_tasks t JOIN projects p ON p.id = t.project_id
+		WHERE t.id = project_task_deliveries.task_id AND p.id = ? AND p.user_id = ?)`, deliveryID, taskID, projectID, uid))
+}
+
 func (s *Store) SubmitProjectDelivery(ctx context.Context, uid, projectID, taskID, head string, expectedVersion int) (ProjectDelivery, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

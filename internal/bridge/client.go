@@ -23,6 +23,7 @@ import (
 type Client struct {
 	release        *managedRelease
 	usageScanMu    sync.Mutex
+	handoffProbeMu sync.Mutex
 	cfg            *config.Config
 	version        string
 	machineID      string
@@ -442,6 +443,7 @@ func BridgeCapabilities(cfg *config.Config) *protocol.BridgeCapabilities {
 		UsageModelRecovery:     2,
 		OrchestrationLiveInput: 1,
 		IsolatedWorkerProfiles: true,
+		ProjectHandoffCheck:    protocol.ProjectHandoffCheckVersion,
 	}
 	caps.Chat["codex"] = protocol.BridgeCLICapability{
 		Available:       codexAvailable && (runner == "codex-app-server" || runner == "codex-appserver" || runner == "app-server"),
@@ -804,6 +806,8 @@ func (c *Client) handleEnvelope(ctx context.Context, env protocol.Envelope, out 
 			result := c.cliConfig.handle(ctx, env.Type, payload)
 			send(out, protocol.MustEnvelope(protocol.TypeCLIConfigResult, "", result))
 		}()
+	case protocol.TypeProjectHandoffProbe:
+		c.handleProjectHandoffProbe(ctx, env, out)
 	default:
 		send(out, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{Code: "BAD_TYPE", Message: "unsupported bridge frame"}))
 	}
