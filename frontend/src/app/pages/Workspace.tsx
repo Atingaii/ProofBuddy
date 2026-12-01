@@ -54,6 +54,7 @@ import {
 } from '../lib/chatDeepLink';
 import { chatDraftTarget, useChatDraft } from '../lib/chatDrafts';
 import {
+  canPersistNavigationContinuity,
   chatScrollTargetKey,
   forgetChatSession,
   isDefinitiveInvalidationError,
@@ -185,6 +186,7 @@ export function Workspace({
   const [deletingSessionId, setDeletingSessionId] = useState('');
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [scrollHydrationTick, setScrollHydrationTick] = useState(0);
+  const scrollHydrationTickRef = useRef(0);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [rememberedLookup, setRememberedLookup] = useState<{ agentId: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -475,7 +477,7 @@ export function Workspace({
   }, []);
 
   const persistScrollSnapshotNow = useCallback((sessionId: string, snapshot: TranscriptScrollSnapshot) => {
-    if (loggingOutRef.current) return;
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     const targetKey = chatScrollTargetKey(sessionId);
     if (!targetKey) return;
     writeTranscriptScroll(user.id, targetKey, snapshot);
@@ -484,7 +486,7 @@ export function Workspace({
   }, [user.id]);
 
   const persistBottomScrollSnapshot = useCallback((sessionId: string) => {
-    if (loggingOutRef.current || !sessionId) return;
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id) || !sessionId) return;
     const container = messageScrollRef.current;
     const scrollHeight = container && Number.isFinite(container.scrollHeight) ? Math.max(0, container.scrollHeight) : 0;
     const clientHeight = container && Number.isFinite(container.clientHeight) ? Math.max(0, container.clientHeight) : 0;
@@ -497,10 +499,10 @@ export function Workspace({
       clientHeight,
       updatedAt: Date.now(),
     });
-  }, [cancelPendingScrollSave, persistScrollSnapshotNow]);
+  }, [cancelPendingScrollSave, persistScrollSnapshotNow, user.id]);
 
   const scheduleScrollSnapshotSave = useCallback((sessionId: string, snapshot: TranscriptScrollSnapshot) => {
-    if (loggingOutRef.current) return;
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     lastCapturedScrollRef.current = { sessionId, snapshot };
     const now = Date.now();
     const elapsed = now - scrollThrottleLastWriteAtRef.current;
@@ -517,6 +519,7 @@ export function Workspace({
         scrollThrottlePendingRef.current = null;
         if (
           !loggingOutRef.current &&
+          canPersistNavigationContinuity(user.id) &&
           pending &&
           activeSessionIdRef.current === pending.sessionId &&
           hydratedScrollSessionIdRef.current === pending.sessionId &&
@@ -527,12 +530,12 @@ export function Workspace({
         }
       }, remaining);
     }
-  }, [persistScrollSnapshotNow]);
+  }, [persistScrollSnapshotNow, user.id]);
 
   const flushActiveScrollSnapshot = useCallback(() => {
     const pending = scrollThrottlePendingRef.current;
     cancelPendingScrollSave();
-    if (loggingOutRef.current) return;
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     const sessionId = activeSessionIdRef.current;
     if (
       !sessionId ||
@@ -557,7 +560,7 @@ export function Workspace({
     if (lastCapturedScrollRef.current && lastCapturedScrollRef.current.sessionId === sessionId) {
       persistScrollSnapshotNow(sessionId, lastCapturedScrollRef.current.snapshot);
     }
-  }, [cancelPendingScrollSave, isDeepLinkBlockingNow, persistScrollSnapshotNow]);
+  }, [cancelPendingScrollSave, isDeepLinkBlockingNow, persistScrollSnapshotNow, user.id]);
 
   const flushActiveScrollSnapshotRef = useRef(flushActiveScrollSnapshot);
   flushActiveScrollSnapshotRef.current = flushActiveScrollSnapshot;
@@ -1040,8 +1043,10 @@ export function Workspace({
       await Promise.all([loadMessages(session.id, seq), loadRuns(session.id, seq)]);
       if (!isCurrentLoad()) return;
       rememberChatSession(user.id, session.agentId, session.id);
+      const nextScrollHydrationTick = scrollHydrationTickRef.current + 1;
+      scrollHydrationTickRef.current = nextScrollHydrationTick;
       hydratedScrollSessionIdRef.current = session.id;
-      setScrollHydrationTick((n) => n + 1);
+      setScrollHydrationTick(nextScrollHydrationTick);
       connectWS(session.id, false, seq);
     } catch (err) {
       if (isCurrentLoad()) {
@@ -1497,9 +1502,14 @@ export function Workspace({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) {
+        cancelPendingScrollSave();
+        lastCapturedScrollRef.current = null;
+        return;
+      }
       flushActiveScrollSnapshotRef.current();
     };
-  }, []);
+  }, [cancelPendingScrollSave, user.id]);
 
   useEffect(() => {
     const handlePageFlush = () => {
@@ -1620,7 +1630,13 @@ export function Workspace({
     const frame = window.requestAnimationFrame(() => {
       const container = messageScrollRef.current;
       const sessionId = activeSessionIdRef.current;
-      if (!container || !sessionId || hydratedScrollSessionIdRef.current !== sessionId || isDeepLinkBlocking) {
+      if (
+        !container ||
+        !sessionId ||
+        hydratedScrollSessionIdRef.current !== sessionId ||
+        scrollHydrationTick !== scrollHydrationTickRef.current ||
+        isDeepLinkBlocking
+      ) {
         return;
       }
 
@@ -2048,11 +2064,13 @@ export function Workspace({
     try {
       await api('/api/logout', { method: 'POST', body: '{}' });
     } catch (err) {
-      loggingOutRef.current = false;
-      if (previousHydratedSessionId && activeSessionIdRef.current === previousHydratedSessionId) {
-        hydratedScrollSessionIdRef.current = previousHydratedSessionId;
+      if (!(err instanceof ApiError && err.status === 401)) {
+        loggingOutRef.current = false;
+        if (previousHydratedSessionId && activeSessionIdRef.current === previousHydratedSessionId) {
+          hydratedScrollSessionIdRef.current = previousHydratedSessionId;
+        }
+        throw err;
       }
-      throw err;
     }
     onLogout();
   };

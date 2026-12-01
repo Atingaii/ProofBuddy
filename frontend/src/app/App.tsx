@@ -1,16 +1,22 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api, ApiError } from './lib/api';
 import { beginStatsRequest, StatsTimeoutError } from './lib/statsRequest';
-import { clearUserInputStorage } from './lib/userInput';
-import { clearPendingTaskRunStorage } from './lib/projectTaskExecution';
-import { clearPendingScheduleStorage } from './lib/projectSchedules';
+import { clearUserInputStorageExcept } from './lib/userInput';
+import { clearPendingTaskRunStorageExcept } from './lib/projectTaskExecution';
+import { clearPendingScheduleStorageExcept } from './lib/projectSchedules';
 import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidateStorage';
-import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
-import { clearAccountChatDrafts } from './lib/chatDrafts';
 import {
-  clearAccountNavigationContinuity,
+  hasForeignOrchestrationDrafts,
+  reconcileOrchestrationDraftsForAccount,
+} from './lib/orchestrationDrafts';
+import {
+  hasForeignChatDrafts,
+  reconcileChatDraftsForAccount,
+} from './lib/chatDrafts';
+import {
   readRememberedOrchestrationRunId,
+  reconcileNavigationContinuityForAccount,
 } from './lib/navigationContinuity';
 import type { UserAccount } from './lib/types';
 import { initialLanguage, uiText, type Language } from './lib/i18n';
@@ -49,6 +55,8 @@ export default function App() {
   const retryAuthRef = useRef<() => void>(() => undefined);
   const authGeneration = useRef(0);
   const accountId = useRef<string | null>(null);
+  const pendingPostUnmountSweepRef = useRef<{ nextId: string | null; previousId: string | null } | null>(null);
+  const [accountTransitionSeq, setAccountTransitionSeq] = useState(0);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     try { return localStorage.getItem('codexBridge.theme') !== 'light'; } catch { return true; }
   });
@@ -87,21 +95,70 @@ export default function App() {
     setRouteUrl(`${parsed.pathname}${parsed.search}`);
   }, []);
 
+  const reconcileBrowserAccountStorage = useCallback((nextId: string | null, previousId: string | null) => {
+    const hadForeignDrafts =
+      hasForeignChatDrafts(nextId) || hasForeignOrchestrationDrafts(nextId);
+
+    let hadForeignSessionData = false;
+    try {
+      if (clearUserInputStorageExcept(window.sessionStorage, nextId)) {
+        hadForeignSessionData = true;
+      }
+    } catch { /* Storage is optional. */ }
+    try {
+      if (clearPendingTaskRunStorageExcept(window.sessionStorage, nextId)) {
+        hadForeignSessionData = true;
+      }
+    } catch { /* Storage is optional. */ }
+    try {
+      if (clearPendingScheduleStorageExcept(window.sessionStorage, nextId)) {
+        hadForeignSessionData = true;
+      }
+    } catch { /* Storage is optional. */ }
+    try {
+      clearPendingKnowledgeCandidateStorage(window.sessionStorage, {
+        exceptUserId: nextId,
+        previousUserId: previousId,
+        onForeignRemoved: () => {
+          hadForeignSessionData = true;
+        },
+      });
+    } catch { /* Storage is optional. */ }
+
+    reconcileOrchestrationDraftsForAccount(nextId);
+    reconcileChatDraftsForAccount(nextId);
+    reconcileNavigationContinuityForAccount(nextId, {
+      hasForeignDrafts: hadForeignDrafts || hadForeignSessionData,
+      previousUserId: previousId,
+    });
+  }, []);
+
   const applyAccount = useCallback((account: UserAccount | null) => {
     const previousId = accountId.current;
-    if (previousId && previousId !== account?.id) {
-      try { clearUserInputStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
-      try { clearPendingTaskRunStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
-      try { clearPendingScheduleStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
-      try { clearPendingKnowledgeCandidateStorage(window.sessionStorage, previousId); } catch { /* Storage is optional. */ }
-      clearAccountOrchestrationDrafts(previousId);
-      clearAccountChatDrafts(previousId);
-      clearAccountNavigationContinuity(previousId);
+    const nextId = account?.id ?? null;
+
+    // Fence and purge synchronously before setUser so child unmount
+    // useLayoutEffect cleanups see the revoked active-account write fence.
+    reconcileBrowserAccountStorage(nextId, previousId);
+
+    accountId.current = nextId;
+    if (previousId && previousId !== nextId) {
       navigate('/', { replace: true });
     }
-    accountId.current = account?.id ?? null;
+    if ((previousId && previousId !== nextId) || nextId === null) {
+      pendingPostUnmountSweepRef.current = { nextId, previousId };
+      setAccountTransitionSeq((seq) => seq + 1);
+    }
     setUser(account);
-  }, [navigate]);
+  }, [navigate, reconcileBrowserAccountStorage]);
+
+  useLayoutEffect(() => {
+    const sweep = pendingPostUnmountSweepRef.current;
+    if (!sweep) return;
+    pendingPostUnmountSweepRef.current = null;
+    if (sweep.nextId !== accountId.current) return;
+    reconcileBrowserAccountStorage(sweep.nextId, sweep.previousId);
+  }, [accountTransitionSeq, reconcileBrowserAccountStorage]);
 
   useEffect(() => {
     const generation = ++authGeneration.current;
@@ -194,9 +251,21 @@ export default function App() {
     setAuthError('');
     applyAccount(account);
     setNativeUserInputProtocolVersion(0);
-    void api<{ nativeUserInputProtocolVersion?: number }>('/api/me')
-      .then((data) => { if (generation === authGeneration.current) setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0); })
-      .catch(() => { if (generation === authGeneration.current) setNativeUserInputProtocolVersion(0); });
+    void api<{ user?: UserAccount; nativeUserInputProtocolVersion?: number }>('/api/me')
+      .then((data) => {
+        if (generation !== authGeneration.current) return;
+        if (data.user?.id && data.user.id !== accountId.current) {
+          applyAccount(data.user);
+        }
+        setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0);
+      })
+      .catch((err) => {
+        if (generation !== authGeneration.current) return;
+        setNativeUserInputProtocolVersion(0);
+        if (err instanceof ApiError && err.status === 401) {
+          applyAccount(null);
+        }
+      });
   }, [applyAccount]);
 
   const onLogout = useCallback(() => {

@@ -19,6 +19,10 @@ function toDataURL(code) {
 const nav = await import(toDataURL(compileTS('./src/app/lib/navigationContinuity.ts')));
 const scroll = await import(toDataURL(compileTS('./src/app/lib/transcriptScroll.ts')));
 const apiMod = await import(toDataURL(compileTS('./src/app/lib/api.ts')));
+const userInputMod = await import(toDataURL(compileTS('./src/app/lib/userInput.ts')));
+const knowledgeStorageMod = await import(
+  toDataURL(compileTS('./src/app/lib/projectKnowledgeCandidateStorage.ts')),
+);
 
 function createMockStorage(options = {}) {
   const store = new Map();
@@ -923,6 +927,298 @@ function createMockContainer({
   assert.equal(nav.readTranscriptScroll('user-lru', nav.orchestrationScrollTargetKey('run-65'))?.scrollTop, 325);
 }
 
+// ---------------------------------------------------------------------------
+// 11. Cross-account reconciliation, tainted legacy purge & active-account write fence
+// ---------------------------------------------------------------------------
+{
+  // 11a. Unauthenticated / 401 reconciliation clears ALL accounts + legacy, keeps prefs, and fences writes
+  const storage = createMockStorage();
+  installStorage(storage);
+
+  storage.setItem('codexBridge.theme', 'dark');
+  storage.setItem('codexBridge.language', 'en');
+  nav.rememberChatSession('user-a', 'agent-a', 'sess-a1');
+  nav.rememberOrchestrationRun('user-a', 'agent-a', 'run-a1');
+  nav.writeTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1'), {
+    mode: 'position',
+    scrollTop: 300,
+    scrollHeight: 2000,
+    clientHeight: 600,
+    updatedAt: 1000,
+  });
+  nav.rememberChatSession('user-b', 'agent-b', 'sess-b1');
+  nav.rememberOrchestrationRun('user-b', 'agent-b', 'run-b1');
+  nav.writeTranscriptScroll('user-b', nav.orchestrationScrollTargetKey('run-b1'), {
+    mode: 'position',
+    scrollTop: 450,
+    scrollHeight: 2400,
+    clientHeight: 600,
+    updatedAt: 2000,
+  });
+
+  nav.reconcileNavigationContinuityForAccount(null);
+
+  assert.equal(nav.canPersistNavigationContinuity('user-a'), false);
+  assert.equal(nav.canPersistNavigationContinuity('user-b'), false);
+  assert.equal(nav.canReadLegacyContinuity('user-a'), false);
+  assert.equal(nav.readChatContinuity('user-a').sessionId, '');
+  assert.equal(nav.readChatContinuity('user-b').sessionId, '');
+  assert.equal(nav.readOrchestrationContinuity('user-a').runId, '');
+  assert.equal(nav.readOrchestrationContinuity('user-b').runId, '');
+  assert.equal(nav.readTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1')), null);
+  assert.equal(nav.readTranscriptScroll('user-b', nav.orchestrationScrollTargetKey('run-b1')), null);
+  assert.equal(storage.getItem(nav.NAV_CONTINUITY_LEGACY_OWNER_KEY), null);
+  assert.equal(storage.getItem('codexBridge.selectedAgentId'), null);
+  assert.equal(storage.getItem('codexBridge.activeSessionByAgent'), null);
+  assert.equal(storage.getItem('codexBridge.activeOrchestrationRunId'), null);
+  assert.equal(storage.getItem('codexBridge.activeOrchestrationRunByAgent'), null);
+  assert.equal(storage.getItem('codexBridge.theme'), 'dark');
+  assert.equal(storage.getItem('codexBridge.language'), 'en');
+
+  // Delayed/unmount writes after unauthenticated fence MUST NOT resurrect any keys
+  nav.writeTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1'), {
+    mode: 'position',
+    scrollTop: 999,
+    scrollHeight: 2000,
+    clientHeight: 600,
+    updatedAt: 3000,
+  });
+  nav.rememberChatSession('user-a', 'agent-a', 'sess-resurrected');
+  nav.rememberChatAgentSelection('user-a', 'agent-a', { clearActiveSession: true });
+  nav.forgetChatSession('user-a', 'sess-a1');
+  nav.rememberOrchestrationRun('user-a', 'agent-a', 'run-resurrected');
+  nav.rememberOrchestrationNewDraft('user-a', 'agent-a');
+  nav.forgetOrchestrationRun('user-a', 'run-a1');
+  nav.deleteTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1'));
+
+  assert.deepEqual(Array.from(storage._store.keys()).sort(), [
+    'codexBridge.language',
+    'codexBridge.theme',
+  ]);
+}
+
+{
+  // 11b. Switching active account purges previous account + legacy, keeps own data, and fences former account
+  const storage = createMockStorage();
+  installStorage(storage);
+
+  nav.rememberChatSession('user-b', 'agent-b', 'sess-b1');
+  nav.writeTranscriptScroll('user-b', nav.chatScrollTargetKey('sess-b1'), {
+    mode: 'position',
+    scrollTop: 510,
+    scrollHeight: 2200,
+    clientHeight: 600,
+    updatedAt: 1000,
+  });
+  nav.rememberChatSession('user-a', 'agent-a', 'sess-a1');
+  nav.rememberOrchestrationRun('user-a', 'agent-a', 'run-a1');
+  nav.writeTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1'), {
+    mode: 'position',
+    scrollTop: 240,
+    scrollHeight: 1800,
+    clientHeight: 600,
+    updatedAt: 1500,
+  });
+  assert.equal(storage.getItem(nav.NAV_CONTINUITY_LEGACY_OWNER_KEY), 'user-a');
+
+  nav.reconcileNavigationContinuityForAccount('user-b', { previousUserId: 'user-a' });
+
+  assert.equal(nav.canPersistNavigationContinuity('user-b'), true);
+  assert.equal(nav.canPersistNavigationContinuity('user-a'), false);
+  assert.equal(nav.readChatContinuity('user-a').sessionId, '');
+  assert.equal(nav.readOrchestrationContinuity('user-a').runId, '');
+  assert.equal(nav.readTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1')), null);
+  assert.equal(storage.getItem(nav.NAV_CONTINUITY_LEGACY_OWNER_KEY), null);
+  assert.equal(storage.getItem('codexBridge.selectedAgentId'), null);
+  assert.equal(storage.getItem('codexBridge.activeSessionByAgent'), null);
+  assert.equal(storage.getItem('codexBridge.activeOrchestrationRunId'), null);
+  assert.equal(storage.getItem('codexBridge.activeOrchestrationRunByAgent'), null);
+
+  // user-b's own continuity and scroll survive
+  assert.equal(nav.readChatContinuity('user-b').sessionId, 'sess-b1');
+  assert.equal(nav.readTranscriptScroll('user-b', nav.chatScrollTargetKey('sess-b1'))?.scrollTop, 510);
+
+  // Former account writes are fenced while active account writes work normally
+  nav.writeTranscriptScroll('user-a', nav.chatScrollTargetKey('sess-a1'), {
+    mode: 'position',
+    scrollTop: 777,
+    scrollHeight: 2000,
+    clientHeight: 600,
+    updatedAt: 2000,
+  });
+  nav.rememberChatSession('user-a', 'agent-a', 'sess-a-late');
+  nav.rememberOrchestrationRun('user-a', 'agent-a', 'run-a-late');
+  assert.equal(storage.getItem('codexBridge.navContinuity.v1:user-a:scroll'), null);
+  assert.equal(storage.getItem('codexBridge.navContinuity.v1:user-a:chat'), null);
+  assert.equal(storage.getItem('codexBridge.navContinuity.v1:user-a:orchestration'), null);
+
+  nav.rememberChatSession('user-b', 'agent-b', 'sess-b2');
+  assert.equal(nav.readChatContinuity('user-b').sessionId, 'sess-b2');
+  assert.equal(storage.getItem(nav.NAV_CONTINUITY_LEGACY_OWNER_KEY), 'user-b');
+
+  // Same-account reload reconciliation keeps user-b's data and owned legacy keys intact
+  nav.reconcileNavigationContinuityForAccount('user-b');
+  assert.equal(nav.readChatContinuity('user-b').sessionId, 'sess-b2');
+  assert.equal(storage.getItem(nav.NAV_CONTINUITY_LEGACY_OWNER_KEY), 'user-b');
+  assert.equal(storage.getItem('codexBridge.selectedAgentId'), 'agent-b');
+}
+
+{
+  // 11c. Pure legacy browser vs tainted unowned legacy keys
+  const storage = createMockStorage();
+  installStorage(storage);
+  storage.setItem('codexBridge.selectedAgentId', 'agent-legacy');
+  storage.setItem('codexBridge.activeSessionByAgent', JSON.stringify({ 'agent-legacy': 'sess-legacy' }));
+  storage.setItem('codexBridge.activeOrchestrationRunId', 'run-legacy');
+  storage.setItem('codexBridge.activeOrchestrationRunByAgent', JSON.stringify({ 'agent-legacy': 'run-legacy' }));
+
+  nav.reconcileNavigationContinuityForAccount('user-a', { hasForeignDrafts: false });
+  assert.equal(nav.canReadLegacyContinuity('user-a'), true);
+  assert.equal(nav.readChatContinuity('user-a').sessionId, 'sess-legacy');
+  assert.equal(nav.readOrchestrationContinuity('user-a').runId, 'run-legacy');
+
+  // Tainted by foreign drafts while legacyOwner is empty -> purge ALL legacy keys
+  const taintedByDrafts = createMockStorage();
+  installStorage(taintedByDrafts);
+  taintedByDrafts.setItem('codexBridge.selectedAgentId', 'agent-old');
+  taintedByDrafts.setItem('codexBridge.activeSessionByAgent', JSON.stringify({ 'agent-old': 'sess-old' }));
+  taintedByDrafts.setItem('codexBridge.activeOrchestrationRunId', 'run-old');
+  taintedByDrafts.setItem('codexBridge.activeOrchestrationRunByAgent', JSON.stringify({ 'agent-old': 'run-old' }));
+
+  nav.reconcileNavigationContinuityForAccount('user-b', { hasForeignDrafts: true });
+  assert.equal(taintedByDrafts.getItem('codexBridge.selectedAgentId'), null);
+  assert.equal(taintedByDrafts.getItem('codexBridge.activeSessionByAgent'), null);
+  assert.equal(taintedByDrafts.getItem('codexBridge.activeOrchestrationRunId'), null);
+  assert.equal(taintedByDrafts.getItem('codexBridge.activeOrchestrationRunByAgent'), null);
+  assert.equal(nav.readChatContinuity('user-b').sessionId, '');
+  assert.equal(nav.readOrchestrationContinuity('user-b').runId, '');
+
+  // Tainted by foreign scoped continuity while legacyOwner is empty -> purge foreign + ALL legacy keys
+  const taintedByScoped = createMockStorage();
+  installStorage(taintedByScoped);
+  taintedByScoped.setItem('codexBridge.selectedAgentId', 'agent-old');
+  taintedByScoped.setItem('codexBridge.activeSessionByAgent', JSON.stringify({ 'agent-old': 'sess-old' }));
+  taintedByScoped.setItem(
+    'codexBridge.navContinuity.v1:user-a:chat',
+    JSON.stringify({ version: 1, mode: 'session', sessionId: 'sess-old', agentId: 'agent-old', sessionByAgent: {}, recentSessionIds: ['sess-old'], updatedAt: 1 }),
+  );
+
+  nav.reconcileNavigationContinuityForAccount('user-b');
+  assert.equal(taintedByScoped.getItem('codexBridge.navContinuity.v1:user-a:chat'), null);
+  assert.equal(taintedByScoped.getItem('codexBridge.selectedAgentId'), null);
+  assert.equal(taintedByScoped.getItem('codexBridge.activeSessionByAgent'), null);
+
+  // Tainted by previousUserId !== activeUserId while legacyOwner is empty -> purge ALL legacy keys
+  const taintedBySwitch = createMockStorage();
+  installStorage(taintedBySwitch);
+  taintedBySwitch.setItem('codexBridge.selectedAgentId', 'agent-old');
+  taintedBySwitch.setItem('codexBridge.activeOrchestrationRunId', 'run-old');
+
+  nav.reconcileNavigationContinuityForAccount('user-b', { previousUserId: 'user-a' });
+  assert.equal(taintedBySwitch.getItem('codexBridge.selectedAgentId'), null);
+  assert.equal(taintedBySwitch.getItem('codexBridge.activeOrchestrationRunId'), null);
+
+  // RemoveItem failure tombstones memory cleanly
+  const removeFailStorage = createMockStorage({ throwOnRemove: () => true });
+  installStorage(removeFailStorage);
+  nav.rememberChatSession('user-a', 'agent-a', 'sess-stuck');
+  nav.reconcileNavigationContinuityForAccount(null);
+  assert.equal(nav.readChatContinuity('user-a').sessionId, '');
+  assert.equal(nav.canPersistNavigationContinuity('user-a'), false);
+
+  // resetNavigationContinuityMemoryForTest restores unset fence for standalone tests
+  nav.resetNavigationContinuityMemoryForTest();
+  assert.equal(nav.canPersistNavigationContinuity('user-a'), true);
+}
+
+// ---------------------------------------------------------------------------
+// 12. sessionStorage Except helpers & knowledge-candidate generation isolation
+// ---------------------------------------------------------------------------
+{
+  const sessStorage = createMockStorage();
+  sessStorage.setItem('codexBridge.nativeInputPending.v3:user-a', '[]');
+  sessStorage.setItem('codexBridge.nativeInputPending.v3:user-b', '[]');
+  sessStorage.setItem('unrelated.key', 'keep');
+  assert.equal(userInputMod.clearUserInputStorageExcept(sessStorage, 'user-b'), true);
+  assert.equal(sessStorage.getItem('codexBridge.nativeInputPending.v3:user-a'), null);
+  assert.equal(sessStorage.getItem('codexBridge.nativeInputPending.v3:user-b'), '[]');
+  assert.equal(sessStorage.getItem('unrelated.key'), 'keep');
+  assert.equal(userInputMod.clearUserInputStorageExcept(sessStorage, 'user-b'), false);
+  assert.equal(userInputMod.clearUserInputStorageExcept(sessStorage, null), true);
+  assert.equal(sessStorage.getItem('codexBridge.nativeInputPending.v3:user-b'), null);
+  assert.equal(sessStorage.getItem('unrelated.key'), 'keep');
+
+  const knStorage = createMockStorage();
+  knStorage.setItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-a`, '[]');
+  knStorage.setItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-b`, '[]');
+  const genABefore = knowledgeStorageMod.getPendingKnowledgeCandidateStorageGeneration(knStorage, 'user-a');
+  const genBBefore = knowledgeStorageMod.getPendingKnowledgeCandidateStorageGeneration(knStorage, 'user-b');
+  knowledgeStorageMod.clearPendingKnowledgeCandidateStorage(knStorage, {
+    exceptUserId: 'user-b',
+    previousUserId: 'user-a',
+  });
+  assert.equal(
+    knStorage.getItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-a`),
+    null,
+  );
+  assert.equal(
+    knStorage.getItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-b`),
+    '[]',
+  );
+  assert.ok(
+    knowledgeStorageMod.getPendingKnowledgeCandidateStorageGeneration(knStorage, 'user-a') > genABefore,
+    'previous/purged user generation must increment',
+  );
+  assert.equal(
+    knowledgeStorageMod.getPendingKnowledgeCandidateStorageGeneration(knStorage, 'user-b'),
+    genBBefore,
+    'kept active user generation must remain unchanged',
+  );
+  knowledgeStorageMod.clearPendingKnowledgeCandidateStorage(knStorage, { exceptUserId: null });
+  assert.equal(
+    knStorage.getItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-b`),
+    null,
+  );
+  assert.ok(
+    knowledgeStorageMod.getPendingKnowledgeCandidateStorageGeneration(knStorage, 'user-b') > genBBefore,
+    'null exceptUserId must bump global generation and clear all users',
+  );
+
+  // Per-key removeItem failure must still remove subsequent foreign keys and report foreign presence.
+  const partialThrowSession = createMockStorage({
+    throwOnRemove: (key) => key.endsWith(':user-a1'),
+  });
+  partialThrowSession.setItem('codexBridge.nativeInputPending.v3:user-a1', '[]');
+  partialThrowSession.setItem('codexBridge.nativeInputPending.v3:user-a2', '[]');
+  partialThrowSession.setItem('codexBridge.nativeInputPending.v3:user-b', '[]');
+  assert.equal(userInputMod.clearUserInputStorageExcept(partialThrowSession, 'user-b'), true);
+  assert.equal(partialThrowSession.getItem('codexBridge.nativeInputPending.v3:user-a2'), null);
+  assert.equal(partialThrowSession.getItem('codexBridge.nativeInputPending.v3:user-b'), '[]');
+
+  let foreignKnNotified = false;
+  const partialThrowKn = createMockStorage({
+    throwOnRemove: (key) => key.endsWith(':user-a1'),
+  });
+  partialThrowKn.setItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-a1`, '[]');
+  partialThrowKn.setItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-a2`, '[]');
+  partialThrowKn.setItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-b`, '[]');
+  knowledgeStorageMod.clearPendingKnowledgeCandidateStorage(partialThrowKn, {
+    exceptUserId: 'user-b',
+    onForeignRemoved: () => {
+      foreignKnNotified = true;
+    },
+  });
+  assert.equal(foreignKnNotified, true);
+  assert.equal(
+    partialThrowKn.getItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-a2`),
+    null,
+  );
+  assert.equal(
+    partialThrowKn.getItem(`${knowledgeStorageMod.PROJECT_KNOWLEDGE_CANDIDATE_PENDING_STORAGE_PREFIX}user-b`),
+    '[]',
+  );
+}
+
 console.log(
-  'desktop-navigation-continuity-logic-check passed: account-scoped chat/orchestration continuity, legacy isolation, scoped clear, quota/security memory fallback, owner-scoped recovery & pruning, invalidation status classification, anchored scroll math & DOM capture/apply, and 60-entry LRU bound',
+  'desktop-navigation-continuity-logic-check passed: account-scoped chat/orchestration continuity, legacy isolation, scoped clear, quota/security memory fallback, owner-scoped recovery & pruning, invalidation status classification, anchored scroll math & DOM capture/apply, 60-entry LRU bound, cross-account reconciliation, tainted legacy purge, write fence, and sessionStorage except helpers',
 );

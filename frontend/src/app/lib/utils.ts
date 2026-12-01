@@ -1492,17 +1492,41 @@ export function escapeBasic(value: string) {
   })[ch] || ch);
 }
 
-type TableAlignment = 'left' | 'center' | 'right';
+export type MarkdownTableAlignment = 'left' | 'center' | 'right';
 
-const codeBlockClass = 'my-3 overflow-x-auto rounded-lg border border-border bg-muted/70 p-3 text-xs leading-relaxed text-foreground dark:bg-[#0f172a] dark:text-slate-200 elegant-scrollbar';
-const paragraphClass = 'my-2 first:mt-0 last:mb-0';
-const tableWrapClass = 'my-3 overflow-x-auto rounded-lg border border-border elegant-scrollbar';
-const tableClass = 'w-full min-w-max border-collapse text-sm';
-const tableHeadCellClass = 'border-b border-border bg-muted/70 px-3 py-2 text-left font-semibold text-foreground align-top';
-const tableCellClass = 'border-border px-3 py-2 align-top text-foreground/90';
-const listClass = 'my-3 space-y-1 pl-5';
-const blockquoteClass = 'my-3 border-l-2 border-border pl-3 text-muted-foreground';
-const horizontalRuleClass = 'my-4 border-t border-border';
+export const markdownClasses = {
+  codeBlock: 'my-3 overflow-x-auto rounded-lg border border-border bg-muted/70 p-3 text-xs leading-relaxed text-foreground dark:bg-[#0f172a] dark:text-slate-200 elegant-scrollbar',
+  paragraph: 'my-2 first:mt-0 last:mb-0',
+  tableWrap: 'my-3 overflow-x-auto rounded-lg border border-border elegant-scrollbar',
+  table: 'w-full min-w-max border-collapse text-sm',
+  tableHeadCell: 'border-b border-border bg-muted/70 px-3 py-2 text-left font-semibold text-foreground align-top',
+  tableCell: 'border-border px-3 py-2 align-top text-foreground/90',
+  list: 'my-3 space-y-1 pl-5',
+  listItem: 'pl-1',
+  taskListWrap: 'inline-flex items-start gap-2',
+  taskCheckbox: 'mt-1 size-3 rounded border-border accent-primary',
+  blockquote: 'my-3 border-l-2 border-border pl-3 text-muted-foreground',
+  horizontalRule: 'my-4 border-t border-border',
+  inlineCode: 'rounded bg-muted px-1 py-0.5 font-mono text-[0.92em]',
+  inlineImage: 'mt-2 max-h-64 rounded-lg border border-border object-contain',
+  inlineLink: 'font-medium underline decoration-border underline-offset-2 hover:text-foreground',
+} as const;
+
+export function markdownHeadingClass(level: number) {
+  if (level <= 1) return 'my-3 text-base font-semibold leading-snug text-foreground';
+  if (level === 2) return 'my-3 text-[15px] font-semibold leading-snug text-foreground';
+  return 'my-2 text-sm font-semibold leading-snug text-foreground';
+}
+
+export function markdownTableAlignmentClass(alignment: MarkdownTableAlignment) {
+  return alignment === 'right' ? 'text-right' : alignment === 'center' ? 'text-center' : 'text-left';
+}
+
+const maxMarkdownBlockDepth = 16;
+const maxMarkdownInlineDepth = 16;
+const unsafeMarkdownUrlCharPattern = /[\u0000-\u0020\u007F\s]/;
+const safeMarkdownDataImagePattern = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/;
+
 const inlineFenceInfoPrefixes = [
   'typescript',
   'javascript',
@@ -1543,6 +1567,30 @@ const inlineFenceInfoPrefixes = [
 
 export type MarkdownCodeBlock = { source: string; language: string; fileName?: string; filePath?: string };
 
+export type MarkdownInlineNode =
+  | { type: 'text'; text: string }
+  | { type: 'code'; code: string }
+  | { type: 'image'; alt: string; src: string }
+  | { type: 'fileReference'; label: string; path: string }
+  | { type: 'link'; href: string; children: MarkdownInlineNode[] }
+  | { type: 'strong'; children: MarkdownInlineNode[] }
+  | { type: 'del'; children: MarkdownInlineNode[] }
+  | { type: 'em'; children: MarkdownInlineNode[] };
+
+export type MarkdownListItemNode = {
+  children: MarkdownInlineNode[];
+  task?: { checked: boolean };
+};
+
+export type MarkdownBlockNode =
+  | { type: 'code'; block: MarkdownCodeBlock }
+  | { type: 'table'; alignments: MarkdownTableAlignment[]; headers: MarkdownInlineNode[][]; rows: MarkdownInlineNode[][][] }
+  | { type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; children: MarkdownInlineNode[] }
+  | { type: 'hr' }
+  | { type: 'blockquote'; children: MarkdownBlockNode[] }
+  | { type: 'list'; ordered: boolean; items: MarkdownListItemNode[] }
+  | { type: 'paragraph'; lines: MarkdownInlineNode[][] };
+
 type MarkdownFenceOpen = Omit<MarkdownCodeBlock, 'source'> & {
   marker: string;
   inlineContent?: string;
@@ -1550,14 +1598,18 @@ type MarkdownFenceOpen = Omit<MarkdownCodeBlock, 'source'> & {
 
 const renderPlainMarkdownCode = ({ source, language, filePath }: MarkdownCodeBlock) => {
   const path = filePath ? `<p><code>${escapeBasic(filePath)}</code></p>` : '';
-  return `${path}<pre class="${codeBlockClass}"><code data-language="${escapeBasic(language)}">${escapeBasic(source)}</code></pre>`;
+  return `${path}<pre class="${markdownClasses.codeBlock}"><code data-language="${escapeBasic(language)}">${escapeBasic(source)}</code></pre>`;
 };
 
-export function renderMarkdown(text: string, renderCodeBlock = renderPlainMarkdownCode, repairJoinedHeadings = true) {
+export function parseMarkdown(text: string, repairJoinedHeadings = true): MarkdownBlockNode[] {
+  return parseMarkdownBlocks(text, repairJoinedHeadings, 0);
+}
+
+function parseMarkdownBlocks(text: string, repairJoinedHeadings: boolean, depth: number): MarkdownBlockNode[] {
   const parts = String(text || '').split(/(\r\n|\r|\n)/);
   const lines = parts.filter((_part, index) => index % 2 === 0);
   const lineBreaks = parts.filter((_part, index) => index % 2 === 1);
-  const blocks: string[] = [];
+  const blocks: MarkdownBlockNode[] = [];
   let index = 0;
 
   while (index < lines.length) {
@@ -1601,109 +1653,565 @@ export function renderMarkdown(text: string, renderCodeBlock = renderPlainMarkdo
         index += 1;
       }
       const source = codeParts.join('');
-      blocks.push(renderCodeBlock({ source, language: markdownCodeLanguage(fence.language, fileName, source), fileName, filePath }));
+      blocks.push({
+        type: 'code',
+        block: { source, language: markdownCodeLanguage(fence.language, fileName, source), fileName, filePath },
+      });
       continue;
     }
 
     const table = readMarkdownTable(lines, index);
     if (table) {
-      blocks.push(renderMarkdownTable(table));
+      blocks.push(buildMarkdownTableNode(table));
       index = table.nextIndex;
       continue;
     }
 
     const heading = lines[index].match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (heading) {
-      const level = heading[1].length;
-      blocks.push(renderMarkdownHeading(level, heading[2]));
+      blocks.push(buildMarkdownHeadingNode(heading[1].length, heading[2]));
       index += 1;
       continue;
     }
 
     if (isHorizontalRule(lines[index])) {
-      blocks.push(`<hr class="${horizontalRuleClass}" />`);
+      blocks.push({ type: 'hr' });
       index += 1;
       continue;
     }
 
-    if (/^\s{0,3}>\s?/.test(lines[index])) {
+    if (depth < maxMarkdownBlockDepth && /^\s{0,3}>\s?/.test(lines[index])) {
       const quoteLines: string[] = [];
       while (index < lines.length && (/^\s{0,3}>\s?/.test(lines[index]) || isBlankLine(lines[index]))) {
         quoteLines.push(lines[index].replace(/^\s{0,3}>[ \t]?/, ''), lineBreaks[index] || '');
         index += 1;
       }
-      blocks.push(`<blockquote class="${blockquoteClass}">${renderMarkdown(quoteLines.join(''), renderCodeBlock, false)}</blockquote>`);
+      blocks.push({
+        type: 'blockquote',
+        children: parseMarkdownBlocks(quoteLines.join(''), false, depth + 1),
+      });
       continue;
     }
 
     const list = readMarkdownList(lines, index);
     if (list) {
-      blocks.push(renderMarkdownList(list));
+      blocks.push(buildMarkdownListNode(list));
       index = list.nextIndex;
       continue;
     }
 
     const paragraphLines: string[] = [];
-    while (index < lines.length && !isBlankLine(lines[index]) && !startsMarkdownBlock(lines, index)) {
+    while (index < lines.length && !isBlankLine(lines[index]) && !startsMarkdownBlock(lines, index, depth)) {
       paragraphLines.push(lines[index]);
       index += 1;
     }
     if (paragraphLines.length > 0) {
-      blocks.push(renderMarkdownParagraph(paragraphLines, repairJoinedHeadings));
+      blocks.push(...buildMarkdownParagraphNodes(paragraphLines, repairJoinedHeadings));
       continue;
     }
 
-    blocks.push(`<p class="${paragraphClass}">${renderInlineMarkdown(lines[index])}</p>`);
+    blocks.push({ type: 'paragraph', lines: [parseInlineMarkdown(lines[index])] });
     index += 1;
   }
 
-  return blocks.join('');
+  return blocks;
+}
+
+export function renderMarkdown(text: string, renderCodeBlock = renderPlainMarkdownCode, repairJoinedHeadings = true) {
+  return serializeMarkdownBlocks(parseMarkdown(text, repairJoinedHeadings), renderCodeBlock);
+}
+
+export function parseInlineMarkdown(text: string): MarkdownInlineNode[] {
+  return parseInlineNodes(String(text || ''), 0, true);
 }
 
 export function renderInlineMarkdown(text: string) {
-  const stashed: string[] = [];
-  const stash = (html: string) => {
-    const token = `\u0000MD${stashed.length}\u0000`;
-    stashed.push(html);
-    return token;
+  return serializeMarkdownInline(parseInlineMarkdown(text));
+}
+
+function serializeMarkdownBlocks(
+  blocks: MarkdownBlockNode[],
+  renderCodeBlock: (block: MarkdownCodeBlock) => string,
+): string {
+  return blocks.map((block) => {
+    switch (block.type) {
+      case 'code':
+        return renderCodeBlock(block.block);
+      case 'table': {
+        const headerCells = block.headers.map((cell, index) => (
+          `<th class="${markdownClasses.tableHeadCell} ${markdownTableAlignmentClass(block.alignments[index] || 'left')}">${serializeMarkdownInline(cell)}</th>`
+        ));
+        const bodyRows = block.rows.map((row, rowIndex) => {
+          const cellClass = rowIndex === block.rows.length - 1 ? markdownClasses.tableCell : `${markdownClasses.tableCell} border-b`;
+          const cells = row.map((cell, colIndex) => (
+            `<td class="${cellClass} ${markdownTableAlignmentClass(block.alignments[colIndex] || 'left')}">${serializeMarkdownInline(cell)}</td>`
+          ));
+          return `<tr>${cells.join('')}</tr>`;
+        }).join('');
+        return `<div class="${markdownClasses.tableWrap}"><table class="${markdownClasses.table}"><thead><tr>${headerCells.join('')}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+      }
+      case 'heading':
+        return `<h${block.level} class="${markdownHeadingClass(block.level)}">${serializeMarkdownInline(block.children)}</h${block.level}>`;
+      case 'hr':
+        return `<hr class="${markdownClasses.horizontalRule}" />`;
+      case 'blockquote':
+        return `<blockquote class="${markdownClasses.blockquote}">${serializeMarkdownBlocks(block.children, renderCodeBlock)}</blockquote>`;
+      case 'list': {
+        const tag = block.ordered ? 'ol' : 'ul';
+        const markerClass = block.ordered ? 'list-decimal' : 'list-disc';
+        const items = block.items.map((item) => {
+          if (item.task) {
+            const checked = item.task.checked ? ' checked' : '';
+            return `<li class="${markdownClasses.listItem}"><span class="${markdownClasses.taskListWrap}"><input type="checkbox" disabled${checked} class="${markdownClasses.taskCheckbox}" /> <span>${serializeMarkdownInline(item.children)}</span></span></li>`;
+          }
+          return `<li class="${markdownClasses.listItem}">${serializeMarkdownInline(item.children)}</li>`;
+        }).join('');
+        return `<${tag} class="${markdownClasses.list} ${markerClass}">${items}</${tag}>`;
+      }
+      case 'paragraph':
+        return `<p class="${markdownClasses.paragraph}">${block.lines.map(serializeMarkdownInline).join('<br />')}</p>`;
+    }
+  }).join('');
+}
+
+function serializeMarkdownInline(nodes: MarkdownInlineNode[]): string {
+  return nodes.map((node) => {
+    switch (node.type) {
+      case 'text':
+        return escapeBasic(node.text);
+      case 'code':
+        return `<code class="${markdownClasses.inlineCode}">${escapeBasic(node.code)}</code>`;
+      case 'image':
+        return `<img alt="${escapeBasic(node.alt)}" src="${escapeBasic(node.src)}" class="${markdownClasses.inlineImage}" />`;
+      case 'fileReference':
+        return `<span class="markdown-file-reference"><code>${escapeBasic(node.label)}</code><code>${escapeBasic(node.path)}</code></span>`;
+      case 'link':
+        return `<a href="${escapeBasic(node.href)}" target="_blank" rel="noreferrer" class="${markdownClasses.inlineLink}">${serializeMarkdownInline(node.children)}</a>`;
+      case 'strong':
+        return `<strong>${serializeMarkdownInline(node.children)}</strong>`;
+      case 'del':
+        return `<del>${serializeMarkdownInline(node.children)}</del>`;
+      case 'em':
+        return `<em>${serializeMarkdownInline(node.children)}</em>`;
+    }
+  }).join('');
+}
+
+function pushInlineText(nodes: MarkdownInlineNode[], chunk: string) {
+  if (!chunk) return;
+  const last = nodes[nodes.length - 1];
+  if (last?.type === 'text') {
+    last.text += chunk;
+    return;
+  }
+  nodes.push({ type: 'text', text: chunk });
+}
+
+function isSafeMarkdownHttpUrl(value: string): boolean {
+  if (!value || unsafeMarkdownUrlCharPattern.test(value) || !/^https?:\/\//i.test(value)) return false;
+  if (typeof URL !== 'function') {
+    return /^https?:\/\/[^/\s?#]+(?:[/?#][^\s]*)?$/i.test(value);
+  }
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeMarkdownImageUrl(value: string): boolean {
+  if (!value || unsafeMarkdownUrlCharPattern.test(value)) return false;
+  if (safeMarkdownDataImagePattern.test(value)) return true;
+  if (/^blob:/i.test(value)) {
+    const rest = value.slice(5);
+    if (!rest) return false;
+    if (typeof URL !== 'function') return /^[^)\s]+$/.test(rest);
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'blob:' && Boolean(parsed.pathname);
+    } catch {
+      return false;
+    }
+  }
+  return isSafeMarkdownHttpUrl(value);
+}
+
+type InlineScanMemo = {
+  codeCloseMatches: Map<number, number> | null;
+  noSingleClose: Record<'*' | '_', { from: number; until: number }>;
+  bracketMatches: Map<number, number> | null;
+  parenMatches: Map<number, number> | null;
+  bracketSpanEnd: Map<number, number>;
+};
+
+function createInlineScanMemo(): InlineScanMemo {
+  return {
+    codeCloseMatches: null,
+    noSingleClose: {
+      '*': { from: -1, until: -1 },
+      _: { from: -1, until: -1 },
+    },
+    bracketMatches: null,
+    parenMatches: null,
+    bracketSpanEnd: new Map<number, number>(),
   };
-
-  let html = escapeBasic(text);
-  html = html.replace(/`([^`\n]+)`/g, (_match, code) => (
-    stash(`<code class="rounded bg-muted px-1 py-0.5 font-mono text-[0.92em]">${code}</code>`)
-  ));
-  html = html.replace(/!\[([^\]]*)\]\((blob:[^) \t]+|https?:\/\/[^) \t]+|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+)\)/g, (_match, alt, src) => (
-    stash(`<img alt="${alt}" src="${src}" class="mt-2 max-h-64 rounded-lg border border-border object-contain" />`)
-  ));
-  html = html.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (match, label, path) => (
-    isMarkdownWorkspacePath(path)
-      ? stash(`<span class="markdown-file-reference"><code>${label}</code><code>${path}</code></span>`)
-      : match
-  ));
-  html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^) \t]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer" class="font-medium underline decoration-border underline-offset-2 hover:text-foreground">$1</a>');
-  html = html.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '<strong>$2</strong>');
-  html = html.replace(/(~~)(?=\S)([\s\S]*?\S)\1/g, '<del>$2</del>');
-  html = html.replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/g, '$1<em>$2</em>');
-  html = html.replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1<em>$2</em>');
-
-  return stashed.reduce((out, value, itemIndex) => out.replace(new RegExp(`\\u0000MD${itemIndex}\\u0000`, 'g'), () => value), html);
 }
 
-function headingClass(level: number) {
-  if (level <= 1) return 'my-3 text-base font-semibold leading-snug text-foreground';
-  if (level === 2) return 'my-3 text-[15px] font-semibold leading-snug text-foreground';
-  return 'my-2 text-sm font-semibold leading-snug text-foreground';
+function getInlineCodeCloseMatches(text: string, memo: InlineScanMemo): Map<number, number> {
+  if (memo.codeCloseMatches) return memo.codeCloseMatches;
+  const matches = new Map<number, number>();
+  let nextTick = -1;
+  for (let pos = text.length - 1; pos >= 0; pos -= 1) {
+    const ch = text[pos];
+    if (ch === '\n' || ch === '\r') {
+      nextTick = -1;
+      continue;
+    }
+    if (ch === '`') {
+      if (nextTick > pos + 1) {
+        matches.set(pos, nextTick);
+      }
+      nextTick = pos;
+    }
+  }
+  memo.codeCloseMatches = matches;
+  return matches;
 }
 
-function renderMarkdownHeading(level: number, title: string) {
-  return `<h${level} class="${headingClass(level)}">${renderInlineMarkdown(title)}</h${level}>`;
+function findInlineCodeClose(text: string, openIndex: number, memo: InlineScanMemo): number {
+  const closePos = getInlineCodeCloseMatches(text, memo).get(openIndex);
+  return closePos === undefined ? -1 : closePos;
 }
 
-function renderMarkdownParagraph(lines: string[], repairJoinedHeadings: boolean) {
-  const blocks: string[] = [];
+function getInlineBracketMatches(text: string, memo: InlineScanMemo): Map<number, number> {
+  if (memo.bracketMatches) return memo.bracketMatches;
+  const matches = new Map<number, number>();
+  const stack: number[] = [];
+  for (let pos = 0; pos < text.length; pos += 1) {
+    const ch = text[pos];
+    if (ch === '\n' || ch === '\r') {
+      stack.length = 0;
+      continue;
+    }
+    if (ch === '`') {
+      const closeTick = findInlineCodeClose(text, pos, memo);
+      if (closeTick !== -1) {
+        pos = closeTick;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      stack.push(pos);
+    } else if (ch === ']' && stack.length > 0) {
+      const openPos = stack.pop()!;
+      matches.set(openPos, pos);
+    }
+  }
+  memo.bracketMatches = matches;
+  return matches;
+}
+
+function getInlineParenMatches(text: string, memo: InlineScanMemo): Map<number, number> {
+  if (memo.parenMatches) return memo.parenMatches;
+  const matches = new Map<number, number>();
+  const stack: number[] = [];
+  for (let pos = 0; pos < text.length; pos += 1) {
+    const ch = text[pos];
+    if (ch === '\n' || ch === '\r') {
+      stack.length = 0;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push(pos);
+    } else if (ch === ')' && stack.length > 0) {
+      const openPos = stack.pop()!;
+      matches.set(openPos, pos);
+    }
+  }
+  memo.parenMatches = matches;
+  return matches;
+}
+
+function findInlineClosingBracket(
+  text: string,
+  openBracketIndex: number,
+  allowEmpty: boolean,
+  memo: InlineScanMemo,
+): number {
+  const closePos = getInlineBracketMatches(text, memo).get(openBracketIndex);
+  if (closePos === undefined) return -1;
+  return allowEmpty || closePos > openBracketIndex + 1 ? closePos : -1;
+}
+
+function findInlineClosingParen(
+  text: string,
+  openParenIndex: number,
+  memo: InlineScanMemo,
+): number {
+  const closePos = getInlineParenMatches(text, memo).get(openParenIndex);
+  return closePos === undefined ? -1 : closePos;
+}
+
+function trySkipInlineBracketSpan(text: string, index: number, memo: InlineScanMemo): number {
+  const cached = memo.bracketSpanEnd.get(index);
+  if (cached !== undefined) return cached;
+  const isImage = text[index] === '!' && text[index + 1] === '[';
+  const openBracket = isImage ? index + 1 : index;
+  if (text[openBracket] !== '[') {
+    memo.bracketSpanEnd.set(index, -1);
+    return -1;
+  }
+  const closeBracket = findInlineClosingBracket(text, openBracket, isImage, memo);
+  if (closeBracket === -1 || text[closeBracket + 1] !== '(') {
+    memo.bracketSpanEnd.set(index, -1);
+    return -1;
+  }
+  const closeParen = findInlineClosingParen(text, closeBracket + 1, memo);
+  if (closeParen === -1) {
+    memo.bracketSpanEnd.set(index, -1);
+    return -1;
+  }
+  const target = text.slice(closeBracket + 2, closeParen);
+  const valid = isImage
+    ? isSafeMarkdownImageUrl(target)
+    : isMarkdownWorkspacePath(target) || isSafeMarkdownHttpUrl(target);
+  const result = valid ? closeParen + 1 : -1;
+  memo.bracketSpanEnd.set(index, result);
+  return result;
+}
+
+function findClosingDoubleDelimiter(
+  text: string,
+  openIndex: number,
+  delim: '**' | '__' | '~~',
+  memo: InlineScanMemo,
+): number {
+  const ch = delim[0];
+  for (let pos = openIndex + 2; pos + 1 < text.length; pos += 1) {
+    if (text[pos] === '`') {
+      const closeTick = findInlineCodeClose(text, pos, memo);
+      if (closeTick !== -1) {
+        pos = closeTick;
+        continue;
+      }
+    }
+    if (text[pos] === '[' || (text[pos] === '!' && text[pos + 1] === '[')) {
+      const skipped = trySkipInlineBracketSpan(text, pos, memo);
+      if (skipped !== -1) {
+        pos = skipped - 1;
+        continue;
+      }
+    }
+    if (text[pos] === ch && text[pos + 1] === ch) {
+      let closePos = pos;
+      if (delim !== '~~' && text[openIndex + 2] === ch && text[closePos + 2] === ch && text[closePos + 3] !== ch) {
+        closePos += 1;
+      }
+      if (closePos > openIndex + 2 && !/\s/.test(text[closePos - 1])) {
+        if (delim === '__') {
+          const after = closePos + 2 < text.length ? text[closePos + 2] : '';
+          if (/\w/.test(after) || after === '_') continue;
+        }
+        return closePos;
+      }
+    }
+  }
+  return -1;
+}
+
+function findClosingSingleDelimiter(
+  text: string,
+  openIndex: number,
+  ch: '*' | '_',
+  memo: InlineScanMemo,
+): number {
+  const cachedMiss = memo.noSingleClose[ch];
+  if (openIndex >= cachedMiss.from && openIndex < cachedMiss.until) return -1;
+  for (let pos = openIndex + 1; pos < text.length; pos += 1) {
+    const current = text[pos];
+    if (current === '\n' || current === '\r') {
+      memo.noSingleClose[ch] = { from: openIndex, until: pos };
+      return -1;
+    }
+    if (current === '`') {
+      const closeTick = findInlineCodeClose(text, pos, memo);
+      if (closeTick !== -1) {
+        pos = closeTick;
+        continue;
+      }
+    }
+    if (current === '[' || (current === '!' && text[pos + 1] === '[')) {
+      const skipped = trySkipInlineBracketSpan(text, pos, memo);
+      if (skipped !== -1) {
+        pos = skipped - 1;
+        continue;
+      }
+    }
+    if (current === ch) {
+      if (text[pos + 1] === ch) {
+        while (pos + 1 < text.length && text[pos + 1] === ch) pos += 1;
+        continue;
+      }
+      if (pos > openIndex + 1 && !/\s/.test(text[pos - 1])) {
+        const after = pos + 1 < text.length ? text[pos + 1] : '';
+        if (!after || !/\w/.test(after)) return pos;
+      }
+    }
+  }
+  memo.noSingleClose[ch] = { from: openIndex, until: text.length };
+  return -1;
+}
+
+function parseInlineNodes(text: string, depth: number, allowLinks: boolean): MarkdownInlineNode[] {
+  if (!text) return [];
+  if (depth >= maxMarkdownInlineDepth) return [{ type: 'text', text }];
+
+  const nodes: MarkdownInlineNode[] = [];
+  const memo = createInlineScanMemo();
+  const noClosingDelimiter = new Set<string>();
+  let index = 0;
+
+  while (index < text.length) {
+    const ch = text[index];
+
+    if (ch === '`') {
+      const closeTick = findInlineCodeClose(text, index, memo);
+      if (closeTick !== -1) {
+        nodes.push({ type: 'code', code: text.slice(index + 1, closeTick) });
+        index = closeTick + 1;
+        continue;
+      }
+      pushInlineText(nodes, ch);
+      index += 1;
+      continue;
+    }
+
+    if (ch === '!' && text[index + 1] === '[') {
+      const closeBracket = findInlineClosingBracket(text, index + 1, true, memo);
+      if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
+        const closeParen = findInlineClosingParen(text, closeBracket + 1, memo);
+        if (closeParen !== -1) {
+          const alt = text.slice(index + 2, closeBracket);
+          const src = text.slice(closeBracket + 2, closeParen);
+          if (isSafeMarkdownImageUrl(src)) {
+            nodes.push({ type: 'image', alt, src });
+            index = closeParen + 1;
+            continue;
+          }
+          if (!alt.includes('[')) {
+            pushInlineText(nodes, text.slice(index, closeParen + 1));
+            index = closeParen + 1;
+            continue;
+          }
+        }
+      }
+      pushInlineText(nodes, ch);
+      index += 1;
+      continue;
+    }
+
+    if (ch === '[') {
+      const closeBracket = findInlineClosingBracket(text, index, false, memo);
+      if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
+        const closeParen = findInlineClosingParen(text, closeBracket + 1, memo);
+        if (closeParen !== -1) {
+          const rawLabel = text.slice(index + 1, closeBracket);
+          const rawTarget = text.slice(closeBracket + 2, closeParen);
+          if (isMarkdownWorkspacePath(rawTarget)) {
+            nodes.push({
+              type: 'fileReference',
+              label: rawLabel.replace(/^`([^`]+)`$/, '$1'),
+              path: rawTarget,
+            });
+            index = closeParen + 1;
+            continue;
+          }
+          if (allowLinks && isSafeMarkdownHttpUrl(rawTarget)) {
+            nodes.push({
+              type: 'link',
+              href: rawTarget,
+              children: parseInlineNodes(rawLabel, depth + 1, false),
+            });
+            index = closeParen + 1;
+            continue;
+          }
+          if (!rawLabel.includes('[')) {
+            pushInlineText(nodes, text.slice(index, closeParen + 1));
+            index = closeParen + 1;
+            continue;
+          }
+        }
+      }
+      pushInlineText(nodes, ch);
+      index += 1;
+      continue;
+    }
+
+    if ((ch === '*' || ch === '_' || ch === '~') && text[index + 1] === ch) {
+      const delim = `${ch}${ch}` as '**' | '__' | '~~';
+      const prev = index > 0 ? text[index - 1] : '';
+      const validOpenBoundary = delim !== '__' || (!/\w/.test(prev) && prev !== '_');
+      if (
+        validOpenBoundary
+        && !noClosingDelimiter.has(delim)
+        && index + 2 < text.length
+        && !/\s/.test(text[index + 2])
+      ) {
+        const closePos = findClosingDoubleDelimiter(text, index, delim, memo);
+        if (closePos !== -1) {
+          const children = parseInlineNodes(text.slice(index + 2, closePos), depth + 1, allowLinks);
+          nodes.push({ type: delim === '~~' ? 'del' : 'strong', children });
+          index = closePos + 2;
+          continue;
+        }
+        noClosingDelimiter.add(delim);
+      }
+      pushInlineText(nodes, ch);
+      index += 1;
+      continue;
+    }
+
+    if (ch === '*' || ch === '_') {
+      const prev = index > 0 ? text[index - 1] : '';
+      if (
+        (!prev || (!/\w/.test(prev) && prev !== ch))
+        && text[index + 1] !== ch
+        && index + 1 < text.length
+        && !/\s/.test(text[index + 1])
+      ) {
+        const closePos = findClosingSingleDelimiter(text, index, ch, memo);
+        if (closePos !== -1) {
+          const children = parseInlineNodes(text.slice(index + 1, closePos), depth + 1, allowLinks);
+          nodes.push({ type: 'em', children });
+          index = closePos + 1;
+          continue;
+        }
+      }
+      pushInlineText(nodes, ch);
+      index += 1;
+      continue;
+    }
+
+    pushInlineText(nodes, ch);
+    index += 1;
+  }
+
+  return nodes;
+}
+
+function buildMarkdownHeadingNode(level: number, title: string): MarkdownBlockNode {
+  const clamped = Math.min(6, Math.max(1, level)) as 1 | 2 | 3 | 4 | 5 | 6;
+  return { type: 'heading', level: clamped, children: parseInlineMarkdown(title) };
+}
+
+function buildMarkdownParagraphNodes(lines: string[], repairJoinedHeadings: boolean): MarkdownBlockNode[] {
+  const blocks: MarkdownBlockNode[] = [];
   let prose: string[] = [];
   const appendProse = () => {
-    if (prose.length) blocks.push(`<p class="${paragraphClass}">${prose.map(renderInlineMarkdown).join('<br />')}</p>`);
+    if (prose.length) {
+      blocks.push({ type: 'paragraph', lines: prose.map((line) => parseInlineMarkdown(line)) });
+    }
     prose = [];
   };
   for (const line of lines) {
@@ -1714,11 +2222,11 @@ function renderMarkdownParagraph(lines: string[], repairJoinedHeadings: boolean)
     }
     prose.push(joined.before);
     appendProse();
-    blocks.push(renderMarkdownHeading(joined.level, joined.title));
+    blocks.push(buildMarkdownHeadingNode(joined.level, joined.title));
     if (joined.after) prose.push(joined.after);
   }
   appendProse();
-  return blocks.join('');
+  return blocks;
 }
 
 function readJoinedMarkdownHeading(line: string) {
@@ -1839,19 +2347,19 @@ function markdownCodeLanguage(language: string, fileName: string | undefined, so
   return '';
 }
 
-function startsMarkdownBlock(lines: string[], index: number) {
+function startsMarkdownBlock(lines: string[], index: number, depth = 0) {
   const line = lines[index];
   return Boolean(readMarkdownFenceOpen(line))
     || Boolean(readMarkdownTable(lines, index))
     || /^\s{0,3}#{1,6}\s+/.test(line)
     || isHorizontalRule(line)
-    || /^\s{0,3}>\s?/.test(line)
+    || (depth < maxMarkdownBlockDepth && /^\s{0,3}>\s?/.test(line))
     || /^\s{0,3}(?:[-+*])\s+/.test(line)
     || /^\s{0,3}\d+[.)]\s+/.test(line);
 }
 
 type MarkdownTable = {
-  alignments: TableAlignment[];
+  alignments: MarkdownTableAlignment[];
   headers: string[];
   nextIndex: number;
   rows: string[][];
@@ -1881,25 +2389,17 @@ function readMarkdownTable(lines: string[], index: number): MarkdownTable | null
   };
 }
 
-function renderMarkdownTable(table: MarkdownTable) {
+function buildMarkdownTableNode(table: MarkdownTable): Extract<MarkdownBlockNode, { type: 'table' }> {
   const columnCount = Math.max(table.headers.length, table.alignments.length, ...table.rows.map((row) => row.length));
   const alignments = Array.from({ length: columnCount }, (_value, index) => table.alignments[index] || 'left');
-  const headerCells = Array.from({ length: columnCount }, (_value, index) => renderTableCell('th', table.headers[index] || '', alignments[index], tableHeadCellClass));
-  const bodyRows = table.rows.map((row, rowIndex) => {
-    const cellClass = rowIndex === table.rows.length - 1 ? tableCellClass : `${tableCellClass} border-b`;
-    const cells = Array.from({ length: columnCount }, (_value, index) => renderTableCell('td', row[index] || '', alignments[index], cellClass));
-    return `<tr>${cells.join('')}</tr>`;
-  }).join('');
-
-  return `<div class="${tableWrapClass}"><table class="${tableClass}"><thead><tr>${headerCells.join('')}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+  const headers = Array.from({ length: columnCount }, (_value, index) => parseInlineMarkdown((table.headers[index] || '').trim()));
+  const rows = table.rows.map((row) => (
+    Array.from({ length: columnCount }, (_value, index) => parseInlineMarkdown((row[index] || '').trim()))
+  ));
+  return { type: 'table', alignments, headers, rows };
 }
 
-function renderTableCell(tag: 'td' | 'th', content: string, alignment: TableAlignment, baseClass: string) {
-  const alignmentClass = alignment === 'right' ? 'text-right' : alignment === 'center' ? 'text-center' : 'text-left';
-  return `<${tag} class="${baseClass} ${alignmentClass}">${renderInlineMarkdown(content.trim())}</${tag}>`;
-}
-
-function markdownTableAlignment(cell: string): TableAlignment {
+function markdownTableAlignment(cell: string): MarkdownTableAlignment {
   const trimmed = cell.trim();
   if (trimmed.startsWith(':') && trimmed.endsWith(':')) return 'center';
   if (trimmed.endsWith(':')) return 'right';
@@ -1974,18 +2474,19 @@ function readMarkdownList(lines: string[], index: number): MarkdownList | null {
   return { items, nextIndex, ordered: firstOrdered };
 }
 
-function renderMarkdownList(list: MarkdownList) {
-  const tag = list.ordered ? 'ol' : 'ul';
-  const markerClass = list.ordered ? 'list-decimal' : 'list-disc';
-  const items = list.items.map((item) => `<li class="pl-1">${renderTaskListItem(item)}</li>`).join('');
-  return `<${tag} class="${listClass} ${markerClass}">${items}</${tag}>`;
-}
-
-function renderTaskListItem(item: string) {
-  const task = item.match(/^\[( |x|X)\]\s+(.+)$/);
-  if (!task) return renderInlineMarkdown(item);
-  const checked = task[1].toLowerCase() === 'x' ? ' checked' : '';
-  return `<span class="inline-flex items-start gap-2"><input type="checkbox" disabled${checked} class="mt-1 size-3 rounded border-border accent-primary" /> <span>${renderInlineMarkdown(task[2])}</span></span>`;
+function buildMarkdownListNode(list: MarkdownList): Extract<MarkdownBlockNode, { type: 'list' }> {
+  return {
+    type: 'list',
+    ordered: list.ordered,
+    items: list.items.map((item) => {
+      const task = item.match(/^\[( |x|X)\]\s+(.+)$/);
+      if (!task) return { children: parseInlineMarkdown(item) };
+      return {
+        children: parseInlineMarkdown(task[2]),
+        task: { checked: task[1].toLowerCase() === 'x' },
+      };
+    }),
+  };
 }
 
 export function readImageAttachment(file: File): Promise<ImageAttachment> {

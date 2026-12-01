@@ -61,6 +61,7 @@ import { beginStatsRequest, StatsTimeoutError } from '../lib/statsRequest';
 import { createRunReadRequests } from '../lib/runReadRequests';
 import { useOrchestrationDraft } from '../lib/orchestrationDrafts';
 import {
+  canPersistNavigationContinuity,
   forgetOrchestrationRun,
   isDefinitiveInvalidationError,
   isOwnedByAccount,
@@ -718,6 +719,7 @@ export function OrchestrationWorkspace({
   }, []);
 
   const persistScrollSnapshot = useCallback((runId: string, snapshot: TranscriptScrollSnapshot) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     const targetKey = orchestrationScrollTargetKey(runId);
     if (!targetKey) return;
     writeTranscriptScroll(user.id, targetKey, snapshot);
@@ -726,6 +728,7 @@ export function OrchestrationWorkspace({
   }, [user.id]);
 
   const persistBottomScrollForActiveRun = useCallback((targetRunId?: string) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     const runId = targetRunId || activeRunIdRef.current;
     if (!runId) return;
     const container = scrollRef.current;
@@ -740,9 +743,10 @@ export function OrchestrationWorkspace({
       clientHeight,
       updatedAt: Date.now(),
     });
-  }, [cancelScheduledScrollSave, persistScrollSnapshot]);
+  }, [cancelScheduledScrollSave, persistScrollSnapshot, user.id]);
 
   const scheduleScrollSnapshotSave = useCallback((runId: string, snapshot: TranscriptScrollSnapshot) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     lastCapturedScrollRef.current = { runId, snapshot };
     const now = Date.now();
     const elapsed = now - scrollLastSavedAtRef.current;
@@ -757,16 +761,16 @@ export function OrchestrationWorkspace({
         scrollSaveTimerRef.current = null;
         const queued = pendingScrollWriteRef.current;
         pendingScrollWriteRef.current = null;
-        if (!queued || loggingOutRef.current) return;
+        if (!queued || loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
         persistScrollSnapshot(queued.runId, queued.snapshot);
       }, Math.max(0, 100 - elapsed));
     }
-  }, [cancelScheduledScrollSave, persistScrollSnapshot]);
+  }, [cancelScheduledScrollSave, persistScrollSnapshot, user.id]);
 
   const flushActiveRunScrollSnapshot = useCallback(() => {
     const queued = pendingScrollWriteRef.current;
     cancelScheduledScrollSave();
-    if (loggingOutRef.current) return;
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
 
     const runId = activeRunIdRef.current;
     if (
@@ -797,7 +801,7 @@ export function OrchestrationWorkspace({
     if (lastCapturedScrollRef.current?.runId === runId) {
       persistScrollSnapshot(runId, lastCapturedScrollRef.current.snapshot);
     }
-  }, [cancelScheduledScrollSave, persistBottomScrollForActiveRun, persistScrollSnapshot]);
+  }, [cancelScheduledScrollSave, persistBottomScrollForActiveRun, persistScrollSnapshot, user.id]);
 
   useEffect(() => {
     const handlePageUnload = () => {
@@ -813,9 +817,14 @@ export function OrchestrationWorkspace({
 
   useLayoutEffect(() => {
     return () => {
+      if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) {
+        cancelScheduledScrollSave();
+        lastCapturedScrollRef.current = null;
+        return;
+      }
       flushActiveRunScrollSnapshot();
     };
-  }, [flushActiveRunScrollSnapshot]);
+  }, [cancelScheduledScrollSave, flushActiveRunScrollSnapshot, user.id]);
 
   const loadOlderEvents = useCallback(async () => {
     const runId = activeRunIdRef.current;
@@ -957,6 +966,9 @@ export function OrchestrationWorkspace({
     const next = update(previous);
     let stored = true;
     if (next.pendingSubmissions !== previous.pendingSubmissions) {
+      if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) {
+        return false;
+      }
       try {
         const others = loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== activeRunIdRef.current);
         saveUserInputStorage(sessionStorage, user.id, [...others, ...next.pendingSubmissions]);
@@ -1451,6 +1463,7 @@ export function OrchestrationWorkspace({
   }, []);
 
   const respondUserInput = useCallback((requestId: string, answers: Record<string, UserInputAnswer>) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     const ws = wsRef.current;
     const item = userInputsRef.current.items.find((entry) => entry.request.requestId === requestId);
     if (!ws || ws.readyState !== WebSocket.OPEN || receiptOnlySocketRef.current || !item || item.status !== 'pending' || item.request.runId !== activeRunIdRef.current) return;
@@ -2078,9 +2091,11 @@ export function OrchestrationWorkspace({
     setError('');
     try {
       await api(`/api/orchestrations/${encodeURIComponent(run.id)}`, { method: 'DELETE' });
-      try {
-        saveUserInputStorage(sessionStorage, user.id, loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== run.id));
-      } catch { /* A deleted run cannot accept further answers even if storage is unavailable. */ }
+      if (!loggingOutRef.current && canPersistNavigationContinuity(user.id)) {
+        try {
+          saveUserInputStorage(sessionStorage, user.id, loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== run.id));
+        } catch { /* A deleted run cannot accept further answers even if storage is unavailable. */ }
+      }
       setRuns((current) => current.filter((item) => item.id !== run.id));
       forgetOrchestrationRun(user.id, run.id, run.agentId);
       void loadRuns();
@@ -2128,13 +2143,23 @@ export function OrchestrationWorkspace({
   };
 
   const logout = async () => {
+    const previousHydratedRunId = hydratedScrollRunIdRef.current;
     loggingOutRef.current = true;
+    cancelScheduledScrollSave();
+    lastCapturedScrollRef.current = null;
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
     closeWS();
     try {
       await api('/api/logout', { method: 'POST', body: '{}' });
     } catch (err) {
-      loggingOutRef.current = false;
-      throw err;
+      if (!(err instanceof ApiError && err.status === 401)) {
+        loggingOutRef.current = false;
+        if (previousHydratedRunId && activeRunIdRef.current === previousHydratedRunId) {
+          hydratedScrollRunIdRef.current = previousHydratedRunId;
+        }
+        throw err;
+      }
     }
     cancelScheduledScrollSave();
     hydratedScrollRunIdRef.current = '';

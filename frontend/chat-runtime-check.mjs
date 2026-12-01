@@ -338,6 +338,71 @@ try {
   assert.equal(chatDraftStore.readChatDraft('user-c', 'session:s9').text, 'in-memory fallback');
   chatDraftStore.clearAccountChatDrafts('user-c');
   assert.equal(chatDraftStore.readChatDraft('user-c', 'session:s9').text, '');
+
+  // 6b. Cross-account reconciliation, foreign detection, memory cleanup & write fence
+  const reconcileStorage = makeMemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: reconcileStorage });
+  chatDraftStore.resetChatDraftMemoryForTest();
+  let reconcileNotifications = 0;
+  const unsubReconcile = chatDraftStore.subscribeChatDrafts(() => { reconcileNotifications += 1; });
+
+  chatDraftStore.writeChatDraft('user-a', 'session:s1', 'draft A1');
+  chatDraftStore.writeChatDraft('user-b', 'session:s1', 'draft B1');
+  assert.equal(chatDraftStore.hasForeignChatDrafts('user-a'), true);
+  assert.equal(chatDraftStore.hasForeignChatDrafts('user-b'), true);
+  assert.equal(chatDraftStore.hasForeignChatDrafts(null), true);
+
+  const beforeSwitchNotify = reconcileNotifications;
+  chatDraftStore.reconcileChatDraftsForAccount('user-b');
+  assert.ok(reconcileNotifications > beforeSwitchNotify, 'reconcile must notify subscribers');
+  assert.equal(chatDraftStore.hasForeignChatDrafts('user-b'), false);
+  assert.equal(chatDraftStore.canPersistChatDraftAccount('user-b'), true);
+  assert.equal(chatDraftStore.canPersistChatDraftAccount('user-a'), false);
+  assert.equal(reconcileStorage.getItem(chatDraftStore.chatDraftKey('user-a', 'session:s1')), null);
+  assert.equal(reconcileStorage.getItem(chatDraftStore.chatDraftKey('user-b', 'session:s1')), 'draft B1');
+  assert.equal(chatDraftStore.readChatDraft('user-b', 'session:s1').text, 'draft B1');
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s1').text, '');
+
+  // Fenced writes for former account must be ignored without touching storage or memory
+  const fencedWrite = chatDraftStore.writeChatDraft('user-a', 'session:s1', 'late resurrected draft');
+  assert.deepEqual(fencedWrite, { text: '', persisted: false });
+  assert.equal(reconcileStorage.getItem(chatDraftStore.chatDraftKey('user-a', 'session:s1')), null);
+  assert.equal(chatDraftStore.readChatDraft('user-a', 'session:s1').text, '');
+
+  // Active account writes remain allowed
+  chatDraftStore.writeChatDraft('user-b', 'session:s2', 'draft B2');
+  assert.equal(chatDraftStore.readChatDraft('user-b', 'session:s2').text, 'draft B2');
+
+  // Unauthenticated reconcile (null) purges ALL accounts and fences all writes
+  const beforeNullNotify = reconcileNotifications;
+  chatDraftStore.reconcileChatDraftsForAccount(null);
+  assert.ok(reconcileNotifications > beforeNullNotify);
+  assert.equal(reconcileStorage._map.size, 0);
+  assert.equal(chatDraftStore.canPersistChatDraftAccount('user-b'), false);
+  assert.deepEqual(
+    chatDraftStore.writeChatDraft('user-b', 'session:s2', 'blocked after logout'),
+    { text: '', persisted: false },
+  );
+  assert.equal(reconcileStorage._map.size, 0);
+
+  // removeItem failure tombstones in memory so re-login does not resurrect unremovable storage text
+  const removeFailStorage = {
+    ...makeMemoryStorage(),
+    _map: new Map(),
+    get length() { return this._map.size; },
+    key(index) { return [...this._map.keys()][index] ?? null; },
+    getItem(key) { return this._map.has(key) ? this._map.get(key) : null; },
+    setItem(key, value) { this._map.set(key, String(value)); },
+    removeItem() { throw new Error('SecurityError'); },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: removeFailStorage });
+  chatDraftStore.resetChatDraftMemoryForTest();
+  chatDraftStore.writeChatDraft('user-a', 'session:s1', 'stuck draft');
+  chatDraftStore.reconcileChatDraftsForAccount(null);
+  chatDraftStore.reconcileChatDraftsForAccount('user-a');
+  assert.deepEqual(chatDraftStore.readChatDraft('user-a', 'session:s1'), { text: '', persisted: false });
+  unsubReconcile();
+  chatDraftStore.resetChatDraftMemoryForTest();
 } finally {
   if (originalStorageDescriptor) {
     Object.defineProperty(globalThis, 'localStorage', originalStorageDescriptor);

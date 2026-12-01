@@ -770,6 +770,32 @@ export function clearPendingTaskRunStorage(storage: Storage, userId?: string): v
   }
 }
 
+export function clearPendingTaskRunStorageExcept(
+  storage: Storage,
+  keepUserId?: string | null,
+): boolean {
+  const cleanKeep = typeof keepUserId === 'string' ? keepUserId.trim() : '';
+  const keepKey = cleanKeep ? PROJECT_TASK_PENDING_STORAGE_PREFIX + cleanKeep : '';
+  let keys: Array<string | null> = [];
+  try {
+    keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+  } catch {
+    return false;
+  }
+  let foundForeign = false;
+  for (const key of keys) {
+    if (key?.startsWith(PROJECT_TASK_PENDING_STORAGE_PREFIX) && key !== keepKey) {
+      foundForeign = true;
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Continue clearing any remaining keys when one removal fails.
+      }
+    }
+  }
+  return foundForeign;
+}
+
 function hasReviewRequiredCapability(capability: BridgeCLICapability | undefined | null): boolean {
   return (
     capability?.available === true &&

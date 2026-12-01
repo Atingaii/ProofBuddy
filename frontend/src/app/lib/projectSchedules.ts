@@ -1038,6 +1038,32 @@ export function clearPendingScheduleCreateStorage(storage: Storage, userId?: str
   }
 }
 
+export function clearPendingScheduleCreateStorageExcept(
+  storage: Storage,
+  keepUserId?: string | null,
+): boolean {
+  const cleanKeep = typeof keepUserId === 'string' ? keepUserId.trim() : '';
+  const keepKey = cleanKeep ? PROJECT_SCHEDULE_CREATE_PENDING_STORAGE_PREFIX + cleanKeep : '';
+  let keys: Array<string | null> = [];
+  try {
+    keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+  } catch {
+    return false;
+  }
+  let foundForeign = false;
+  for (const key of keys) {
+    if (key?.startsWith(PROJECT_SCHEDULE_CREATE_PENDING_STORAGE_PREFIX) && key !== keepKey) {
+      foundForeign = true;
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Continue clearing any remaining keys when one removal fails.
+      }
+    }
+  }
+  return foundForeign;
+}
+
 // Run-now idempotent submission & account-scoped sessionStorage persistence.
 
 /**
@@ -1324,6 +1350,32 @@ export function clearPendingScheduleRunNowStorage(storage: Storage, userId?: str
   }
 }
 
+export function clearPendingScheduleRunNowStorageExcept(
+  storage: Storage,
+  keepUserId?: string | null,
+): boolean {
+  const cleanKeep = typeof keepUserId === 'string' ? keepUserId.trim() : '';
+  const keepKey = cleanKeep ? PROJECT_SCHEDULE_RUN_NOW_PENDING_STORAGE_PREFIX + cleanKeep : '';
+  let keys: Array<string | null> = [];
+  try {
+    keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+  } catch {
+    return false;
+  }
+  let foundForeign = false;
+  for (const key of keys) {
+    if (key?.startsWith(PROJECT_SCHEDULE_RUN_NOW_PENDING_STORAGE_PREFIX) && key !== keepKey) {
+      foundForeign = true;
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Continue clearing any remaining keys when one removal fails.
+      }
+    }
+  }
+  return foundForeign;
+}
+
 /**
  * Unified logout/session-cleanup helper: clears BOTH pending create and pending
  * run-now schedule entries (either for one userId or for every user).
@@ -1331,6 +1383,15 @@ export function clearPendingScheduleRunNowStorage(storage: Storage, userId?: str
 export function clearPendingScheduleStorage(storage: Storage, userId?: string): void {
   clearPendingScheduleCreateStorage(storage, userId);
   clearPendingScheduleRunNowStorage(storage, userId);
+}
+
+export function clearPendingScheduleStorageExcept(
+  storage: Storage,
+  keepUserId?: string | null,
+): boolean {
+  const removedCreate = clearPendingScheduleCreateStorageExcept(storage, keepUserId);
+  const removedRunNow = clearPendingScheduleRunNowStorageExcept(storage, keepUserId);
+  return removedCreate || removedRunNow;
 }
 
 // Friendly interval conversion & formatting helpers.

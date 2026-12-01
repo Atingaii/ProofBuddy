@@ -57,20 +57,97 @@ const aliases: ReadonlyMap<string, Grammar> = new Map([
   ['ts', 'typescript'], ['tsx', 'typescript'], ['html', 'xml'], ['svg', 'xml'], ['yml', 'yaml'],
 ]);
 
-export async function highlightMarkdownCode({ source, language }: MarkdownCodeBlock) {
-  if (!source || source.length > 24_000) return;
+export type HighlightedCodeNode =
+  | string
+  | { className: string; children: HighlightedCodeNode[] };
+
+type HighlightTokenTreeNode =
+  | string
+  | { scope?: string; children?: HighlightTokenTreeNode[] };
+
+type HighlightTokenTreeEmitter = {
+  rootNode?: HighlightTokenTreeNode;
+  options?: { classPrefix?: string };
+};
+
+const safeHighlightClassTokenPattern = /^[A-Za-z0-9_-]+$/;
+
+function scopeToCSSClass(name: string, prefix: string): string {
+  if (name.startsWith('language:')) {
+    return name.replace('language:', 'language-');
+  }
+  if (name.includes('.')) {
+    const pieces = name.split('.');
+    return [
+      `${prefix}${pieces.shift()}`,
+      ...pieces.map((piece, index) => `${piece}${'_'.repeat(index + 1)}`),
+    ].join(' ');
+  }
+  return `${prefix}${name}`;
+}
+
+function sanitizeHighlightClassName(rawClassName: string): string {
+  return rawClassName
+    .split(/\s+/)
+    .filter((token) => safeHighlightClassTokenPattern.test(token))
+    .join(' ');
+}
+
+function convertHighlightTree(
+  node: HighlightTokenTreeNode | undefined,
+  classPrefix: string,
+): HighlightedCodeNode[] {
+  if (typeof node === 'string') {
+    return node ? [node] : [];
+  }
+  if (!node || !Array.isArray(node.children)) {
+    return [];
+  }
+  const children: HighlightedCodeNode[] = [];
+  for (const child of node.children) {
+    children.push(...convertHighlightTree(child, classPrefix));
+  }
+  if (!node.scope) {
+    return children;
+  }
+  const className = sanitizeHighlightClassName(scopeToCSSClass(node.scope, classPrefix));
+  if (!className) {
+    return children;
+  }
+  return [{ className, children }];
+}
+
+async function resolveHighlightLanguage(language: string): Promise<string | undefined> {
   const label = language.toLowerCase();
   const formal = label === 'lean4' ? 'lean' : label === 'rocq' ? 'coq' : label;
   const proof = proofGrammars.get(formal);
   if (proof) {
     if (!hljs.getLanguage(formal)) hljs.registerLanguage(formal, proof);
-    return hljs.highlight(source, { language: formal, ignoreIllegals: true }).value;
+    return formal;
   }
   const grammar = aliases.get(label) || label;
-  if (!Object.hasOwn(grammars, grammar)) return;
+  if (!Object.hasOwn(grammars, grammar)) return undefined;
   if (!hljs.getLanguage(grammar)) {
     const { default: definition } = await grammars[grammar as Grammar]();
     if (!hljs.getLanguage(grammar)) hljs.registerLanguage(grammar, definition);
   }
-  return hljs.highlight(source, { language: grammar, ignoreIllegals: true }).value;
+  return grammar;
+}
+
+export async function highlightMarkdownCode({ source, language }: MarkdownCodeBlock) {
+  if (!source || source.length > 24_000) return;
+  const resolved = await resolveHighlightLanguage(language);
+  if (!resolved) return;
+  return hljs.highlight(source, { language: resolved, ignoreIllegals: true }).value;
+}
+
+export async function highlightMarkdownCodeTokens({ source, language }: MarkdownCodeBlock): Promise<HighlightedCodeNode[] | undefined> {
+  if (!source || source.length > 24_000) return;
+  const resolved = await resolveHighlightLanguage(language);
+  if (!resolved) return;
+  const result = hljs.highlight(source, { language: resolved, ignoreIllegals: true });
+  const emitter = result._emitter as unknown as HighlightTokenTreeEmitter | undefined;
+  if (!emitter?.rootNode) return;
+  const classPrefix = typeof emitter.options?.classPrefix === 'string' ? emitter.options.classPrefix : 'hljs-';
+  return convertHighlightTree(emitter.rootNode, classPrefix);
 }

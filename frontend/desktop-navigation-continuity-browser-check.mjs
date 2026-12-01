@@ -45,6 +45,13 @@ const LEGACY_KEYS = [
   'codexBridge.activeOrchestrationRunId',
   'codexBridge.activeOrchestrationRunByAgent',
 ];
+const PRIVATE_SESSION_PREFIXES = [
+  'codexBridge.nativeInputPending.v3:',
+  'codexBridge.projectTaskRunPending.v1:',
+  'codexBridge.projectScheduleCreatePending.v1:',
+  'codexBridge.projectScheduleRunNowPending.v1:',
+  'codexBridge.projectKnowledgeCandidatePending.v1:',
+];
 
 function resolveExecutablePath() {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
@@ -427,6 +434,8 @@ function createFixtureBackend() {
   const runDetailGates = new Map(); // runId -> { gate, hitGate }
   const deletedSessions = new Set();
   const deletedRuns = new Set();
+  let logoutStatus = 200;
+  let nextMeGate = null; // { hitGate, releaseGate, force401 }
 
   function activeAccount() {
     return currentUserId ? accounts.get(currentUserId) || null : null;
@@ -574,6 +583,9 @@ function createFixtureBackend() {
     }
     if (pathname === '/api/logout' && method === 'POST') {
       currentUserId = null;
+      if (logoutStatus === 401) {
+        return errorJson(401, 'UNAUTHORIZED', 'session already expired');
+      }
       return safeFulfill(route, { json: { ok: true } });
     }
     if (pathname === '/api/login' && method === 'POST') {
@@ -584,6 +596,16 @@ function createFixtureBackend() {
       return safeFulfill(route, { json: { user: structuredClone(found.user) } });
     }
     if (pathname === '/api/me' && method === 'GET') {
+      if (nextMeGate) {
+        const held = nextMeGate;
+        nextMeGate = null;
+        held.hitGate.release();
+        await held.releaseGate.promise;
+        if (held.force401) {
+          currentUserId = null;
+          return errorJson(401, 'UNAUTHORIZED', 'session expired');
+        }
+      }
       const acct = activeAccount();
       if (!acct) return errorJson(401, 'UNAUTHORIZED', 'not signed in');
       return safeFulfill(route, {
@@ -906,6 +928,18 @@ function createFixtureBackend() {
     restoreSession: (sid) => deletedSessions.delete(sid),
     deleteRun: (runId) => deletedRuns.add(runId),
     restoreRun: (runId) => deletedRuns.delete(runId),
+    setLogoutStatus: (status) => {
+      logoutStatus = status;
+    },
+    gateNextMe: (force401 = false) => {
+      const hitGate = createGate();
+      const releaseGate = createGate();
+      nextMeGate = { hitGate, releaseGate, force401 };
+      return {
+        waitUntilHit: () => hitGate.promise,
+        release: () => releaseGate.release(),
+      };
+    },
     gateRunDetail: (runId) => {
       const hitGate = createGate();
       const releaseGate = createGate();
@@ -1210,6 +1244,33 @@ async function readLocalStorageSnapshot(page) {
   });
 }
 
+async function readSessionStorageSnapshot(page) {
+  return page.evaluate(() => {
+    const entries = {};
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i);
+      if (k) entries[k] = sessionStorage.getItem(k);
+    }
+    return entries;
+  });
+}
+
+function listPrivateLocalKeys(snapshot) {
+  return Object.keys(snapshot).filter(
+    (k) =>
+      k.startsWith(NAV_CONTINUITY_NAMESPACE) ||
+      k.startsWith(CHAT_DRAFT_NAMESPACE) ||
+      k.startsWith(ORCH_DRAFT_NAMESPACE) ||
+      LEGACY_KEYS.includes(k),
+  );
+}
+
+function listPrivateSessionKeys(snapshot) {
+  return Object.keys(snapshot).filter((k) =>
+    PRIVATE_SESSION_PREFIXES.some((prefix) => k.startsWith(prefix)),
+  );
+}
+
 // ============================================================================
 // Suite A: Full Desktop Suite at 1440x900
 // ============================================================================
@@ -1225,8 +1286,8 @@ async function runFullDesktopSuite(browser, baseURL) {
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     const text = msg.text();
-    // Intentional 404 responses are tested explicitly for missing/deleted targets.
-    if (/Failed to load resource: the server responded with a status of 404\b/i.test(text)) return;
+    // Intentional 401/404 responses are tested explicitly for auth expiry and missing/deleted targets.
+    if (/Failed to load resource: the server responded with a status of (401|404)\b/i.test(text)) return;
     consoleErrors.push(text);
   });
 
@@ -1680,10 +1741,19 @@ async function runFullDesktopSuite(browser, baseURL) {
     await assertZeroMutationsAndPromptFrames(fixture, 'After Check 5');
 
     // ------------------------------------------------------------------------
-    // 6. Account Isolation (Account Switch without Logout + Explicit Logout from Chat & Orchestration)
+    // 6. Account Isolation, Non-Retention, Initial 401, Logout 401 & Authenticated 401 Unmount Non-Resurrection
     // ------------------------------------------------------------------------
-    console.log('  [6/6] Verifying account switch isolation and explicit logout from Chat & Orchestration...');
-    // Switch /api/me to user-b WITHOUT clicking logout!
+    console.log('  [6/6] Verifying non-retaining account switch, logout/401 purge, and authenticated 401 unmount non-resurrection...');
+    // Seed user-a sessionStorage pending entries before switching accounts to confirm sessionStorage purge too.
+    await page.evaluate(() => {
+      sessionStorage.setItem('codexBridge.nativeInputPending.v3:user-a', '[]');
+      sessionStorage.setItem('codexBridge.projectTaskRunPending.v1:user-a', '[]');
+      sessionStorage.setItem('codexBridge.projectScheduleCreatePending.v1:user-a', '[]');
+      sessionStorage.setItem('codexBridge.projectScheduleRunNowPending.v1:user-a', '[]');
+      sessionStorage.setItem('codexBridge.projectKnowledgeCandidatePending.v1:user-a', '[]');
+    });
+
+    // Switch /api/me to user-b WITHOUT clicking logout -> MUST purge ALL user-a storage immediately!
     fixture.setCurrentUserId('user-b');
     const reqIndexBeforeUserB = fixture.httpRequests.length;
     const wsIndexBeforeUserB = fixture.wsConnections.length;
@@ -1691,6 +1761,25 @@ async function runFullDesktopSuite(browser, baseURL) {
     await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
     await waitForChatReady(page, 'sess-b1', '');
     await assertFollowLatestAtBottom(page, CHAT_SCROLL_SELECTOR, '[sess-b1] Message #30', 'User B initial Chat sess-b1');
+
+    const localAfterSwitchToB = await readLocalStorageSnapshot(page);
+    const leakedUserALocal = Object.keys(localAfterSwitchToB).filter(
+      (k) =>
+        k.startsWith(`${NAV_CONTINUITY_NAMESPACE}user-a:`) ||
+        k.startsWith(`${CHAT_DRAFT_NAMESPACE}user-a:`) ||
+        k.startsWith(`${ORCH_DRAFT_NAMESPACE}user-a:`),
+    );
+    assert.deepEqual(
+      leakedUserALocal,
+      [],
+      `Switching to user-b must immediately purge ALL user-a localStorage keys: ${JSON.stringify(leakedUserALocal)}`,
+    );
+    const sessionAfterSwitchToB = await readSessionStorageSnapshot(page);
+    assert.deepEqual(
+      listPrivateSessionKeys(sessionAfterSwitchToB),
+      [],
+      `Switching to user-b must purge user-a sessionStorage pending keys: ${JSON.stringify(sessionAfterSwitchToB)}`,
+    );
 
     // Populate user-b's own draft and anchored scroll on sess-b1
     await scrollContainerToAnchorIndex(page, CHAT_SCROLL_SELECTOR, 9, 16);
@@ -1726,26 +1815,42 @@ async function runFullDesktopSuite(browser, baseURL) {
     const orchB1Scroll = await readScrollMetrics(page, ORCH_SCROLL_SELECTOR);
     await fillOrchDraft(page, 'Orch draft B1');
 
-    // Reload /orchestrate as user-b -> restores run-b1 + draft + scroll
+    // Same-account reload as user-b preserves user-b's own run-b1 + draft + scroll AND Chat draft/scroll
     await page.goto(`${baseURL}/orchestrate`, { waitUntil: 'domcontentloaded' });
     await waitForOrchRunReady(page, 'run-b1', 'Beta Run One', 'Orch draft B1');
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchB1Scroll, 'User B reload /orchestrate -> run-b1');
+    await page.locator('#orchestration-history button', { hasText: 'ProofBuddy' }).click();
+    await waitForChatReady(page, 'sess-b1', 'Chat draft B1');
+    await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatB1Scroll, 'User B Chat preserved across same-account nav');
 
-    // Switch back to user-a WITHOUT logout -> user-a's continuity, drafts, and scroll are STILL intact!
+    // Switch back to user-a WITHOUT logout -> purges ALL user-b data (and user-a's pre-switch data was already purged!)
     fixture.setCurrentUserId('user-a');
     await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
-    await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
-    await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2ScrollRestored, 'Switch back to user-a Chat');
+    await waitForChatReady(page, 'sess-a1', '');
+    const localAfterSwitchToA = await readLocalStorageSnapshot(page);
+    const leakedUserBLocal = Object.keys(localAfterSwitchToA).filter(
+      (k) =>
+        k.startsWith(`${NAV_CONTINUITY_NAMESPACE}user-b:`) ||
+        k.startsWith(`${CHAT_DRAFT_NAMESPACE}user-b:`) ||
+        k.startsWith(`${ORCH_DRAFT_NAMESPACE}user-b:`),
+    );
+    assert.deepEqual(
+      leakedUserBLocal,
+      [],
+      `Switching back to user-a must purge ALL user-b localStorage keys: ${JSON.stringify(leakedUserBLocal)}`,
+    );
+    assert.equal(localAfterSwitchToA['codexBridge.language'], 'en', 'account switch must preserve language preference');
 
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
-    await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Orch draft A2');
-    await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2ScrollRestored, 'Switch back to user-a Orch');
-
-    // Explicit Logout from Chat as user-a
-    await page.locator('#orchestration-history button', { hasText: 'ProofBuddy' }).click();
-    await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
-    await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2ScrollRestored, 'Pre-logout Chat sess-a2');
-
+    // Explicit Logout from Chat as user-a (with stray foreign keys + pending scroll throttle timer)
+    await selectChatSession(page, 'sess-a2');
+    await waitForChatReady(page, 'sess-a2', '');
+    await fillChatDraft(page, 'Pre-logout chat draft A2');
+    await page.evaluate(() => {
+      localStorage.setItem('codexBridge.chatDraft.v1:user-other:session:s1', 'foreign chat draft');
+      localStorage.setItem('codexBridge.orchestrationDraft.v1:user-other:run:r1', 'foreign orch draft');
+      localStorage.setItem('codexBridge.navContinuity.v1:user-other:chat', '{"version":1,"mode":"session","sessionId":"s1"}');
+      sessionStorage.setItem('codexBridge.nativeInputPending.v3:user-other', '[]');
+    });
     // Trigger a fresh scroll save right before logout to test pending throttle timer cancellation too!
     await scrollContainerToAnchorIndex(page, CHAT_SCROLL_SELECTOR, 10, 12);
     await page.locator('button', { hasText: 'Settings' }).first().click();
@@ -1756,112 +1861,141 @@ async function runFullDesktopSuite(browser, baseURL) {
     await pause(300);
 
     const storageAfterChatLogout = await readLocalStorageSnapshot(page);
-    const userAKeysAfterChatLogout = Object.keys(storageAfterChatLogout).filter(
-      (k) =>
-        k.startsWith(`${NAV_CONTINUITY_NAMESPACE}user-a:`) ||
-        k.startsWith(`${CHAT_DRAFT_NAMESPACE}user-a:`) ||
-        k.startsWith(`${ORCH_DRAFT_NAMESPACE}user-a:`),
+    assert.deepEqual(
+      listPrivateLocalKeys(storageAfterChatLogout),
+      [],
+      `Explicit logout from Chat must purge ALL accounts' continuity/scroll/draft/legacy keys (no unmount resurrection!): ${JSON.stringify(listPrivateLocalKeys(storageAfterChatLogout))}`,
     );
     assert.deepEqual(
-      userAKeysAfterChatLogout,
+      listPrivateSessionKeys(await readSessionStorageSnapshot(page)),
       [],
-      `Explicit logout from Chat must clear ALL user-a continuity/scroll/draft keys (no unmount resurrection!): ${JSON.stringify(userAKeysAfterChatLogout)}`,
+      'Explicit logout from Chat must purge ALL accounts sessionStorage pending keys',
     );
-    for (const legacyKey of [...LEGACY_KEYS, NAV_CONTINUITY_LEGACY_OWNER_KEY]) {
-      assert.equal(
-        storageAfterChatLogout[legacyKey],
-        undefined,
-        `Owned legacy key "${legacyKey}" must be removed on user-a logout from Chat`,
-      );
-    }
-    assert.ok(
-      storageAfterChatLogout[`${NAV_CONTINUITY_NAMESPACE}user-b:chat`],
-      'User B chat continuity must survive user-a logout from Chat',
-    );
-    assert.ok(
-      storageAfterChatLogout[`${NAV_CONTINUITY_NAMESPACE}user-b:orchestration`],
-      'User B orchestration continuity must survive user-a logout from Chat',
-    );
-    assert.ok(
-      storageAfterChatLogout[`${NAV_CONTINUITY_NAMESPACE}user-b:scroll`],
-      'User B scroll snapshots must survive user-a logout from Chat',
-    );
-    assert.equal(
-      storageAfterChatLogout[`${CHAT_DRAFT_NAMESPACE}user-b:session:sess-b1`],
-      'Chat draft B1',
-      'User B chat draft must survive user-a logout from Chat',
-    );
-    assert.equal(
-      storageAfterChatLogout[`${ORCH_DRAFT_NAMESPACE}user-b:run:run-b1`],
-      'Orch draft B1',
-      'User B orchestration draft must survive user-a logout from Chat',
-    );
+    assert.equal(storageAfterChatLogout['codexBridge.language'], 'en', 'Chat logout must preserve language preference');
 
-    // Explicit Logout from Orchestration as user-a
+    // Explicit Logout from Orchestration when POST /api/logout returns 401 (already expired on Hub)
     fixture.setCurrentUserId('user-a');
     await page.goto(`${baseURL}/orchestrate`, { waitUntil: 'domcontentloaded' });
     await selectOrchRun(page, 'run-a2', 'Alpha Run Two');
-    await fillOrchDraft(page, 'Orch logout test draft');
+    await fillOrchDraft(page, 'Orch logout 401 test draft');
     await scrollContainerToAnchorIndex(page, ORCH_SCROLL_SELECTOR, 12, 20);
-    // Confirm user-a keys exist before logging out from Orchestration
+    await page.evaluate(() => {
+      localStorage.setItem('codexBridge.orchestrationDraft.v1:user-other:run:r1', 'foreign orch draft');
+      sessionStorage.setItem('codexBridge.projectTaskRunPending.v1:user-a', '[]');
+    });
     const preOrchLogoutStorage = await readLocalStorageSnapshot(page);
     assert.ok(preOrchLogoutStorage[`${NAV_CONTINUITY_NAMESPACE}user-a:orchestration`]);
     assert.ok(preOrchLogoutStorage[`${NAV_CONTINUITY_NAMESPACE}user-a:scroll`]);
 
+    fixture.setLogoutStatus(401);
     await page.locator('#orchestration-history button', { hasText: 'Settings' }).click();
     const orchSettingsDialog = page.locator('[role="dialog"][aria-label="Settings"]');
     await orchSettingsDialog.waitFor({ state: 'visible' });
     await orchSettingsDialog.locator('button', { hasText: 'Logout' }).click();
     await page.locator('input[type="password"]').waitFor({ state: 'visible' });
+    fixture.setLogoutStatus(200);
     await pause(300);
 
+    assert.equal(new URL(page.url()).pathname, '/', '401 logout from Orchestration must reset private route to /');
     const storageAfterOrchLogout = await readLocalStorageSnapshot(page);
-    const userAKeysAfterOrchLogout = Object.keys(storageAfterOrchLogout).filter(
-      (k) =>
-        k.startsWith(`${NAV_CONTINUITY_NAMESPACE}user-a:`) ||
-        k.startsWith(`${CHAT_DRAFT_NAMESPACE}user-a:`) ||
-        k.startsWith(`${ORCH_DRAFT_NAMESPACE}user-a:`),
+    assert.deepEqual(
+      listPrivateLocalKeys(storageAfterOrchLogout),
+      [],
+      `401 logout from Orchestration must purge ALL continuity/scroll/draft/legacy keys (no unmount resurrection!): ${JSON.stringify(listPrivateLocalKeys(storageAfterOrchLogout))}`,
     );
     assert.deepEqual(
-      userAKeysAfterOrchLogout,
+      listPrivateSessionKeys(await readSessionStorageSnapshot(page)),
       [],
-      `Explicit logout from Orchestration must clear ALL user-a continuity/scroll/draft keys (no unmount resurrection!): ${JSON.stringify(userAKeysAfterOrchLogout)}`,
+      '401 logout from Orchestration must purge ALL sessionStorage pending keys',
     );
-    for (const legacyKey of [...LEGACY_KEYS, NAV_CONTINUITY_LEGACY_OWNER_KEY]) {
-      assert.equal(
-        storageAfterOrchLogout[legacyKey],
-        undefined,
-        `Owned legacy key "${legacyKey}" must be removed on user-a logout from Orchestration`,
-      );
-    }
-    assert.ok(
-      storageAfterOrchLogout[`${NAV_CONTINUITY_NAMESPACE}user-b:chat`],
-      'User B chat continuity must survive user-a logout from Orchestration',
+    assert.equal(storageAfterOrchLogout['codexBridge.language'], 'en', 'Orch logout must preserve language preference');
+
+    // Initial /api/me -> 401 preserves requested URL while purging prior-account storage
+    await page.evaluate(() => {
+      localStorage.setItem('codexBridge.chatDraft.v1:user-a:session:sess-a2', 'stale draft before 401');
+      localStorage.setItem('codexBridge.orchestrationDraft.v1:user-b:run:run-b1', 'stale orch draft before 401');
+      localStorage.setItem('codexBridge.navContinuity.v1:user-a:chat', '{"version":1,"mode":"session","sessionId":"sess-a2"}');
+      localStorage.setItem('codexBridge.navContinuity.v1:legacyOwner', 'user-a');
+      localStorage.setItem('codexBridge.selectedAgentId', 'agent-a');
+      sessionStorage.setItem('codexBridge.projectScheduleCreatePending.v1:user-a', '[]');
+    });
+    fixture.setCurrentUserId(null);
+    await page.goto(`${baseURL}/?sid=sess-a2`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[type="password"]').waitFor({ state: 'visible' });
+    assert.equal(page.url(), `${baseURL}/?sid=sess-a2`, 'initial 401 must preserve requested deep-link URL');
+    const storageAfterInitial401 = await readLocalStorageSnapshot(page);
+    assert.deepEqual(
+      listPrivateLocalKeys(storageAfterInitial401),
+      [],
+      `initial 401 must purge ALL private localStorage keys: ${JSON.stringify(listPrivateLocalKeys(storageAfterInitial401))}`,
     );
-    assert.ok(
-      storageAfterOrchLogout[`${NAV_CONTINUITY_NAMESPACE}user-b:orchestration`],
-      'User B orchestration continuity must survive user-a logout from Orchestration',
-    );
-    assert.ok(
-      storageAfterOrchLogout[`${NAV_CONTINUITY_NAMESPACE}user-b:scroll`],
-      'User B scroll snapshots must survive user-a logout from Orchestration',
-    );
-    assert.equal(
-      storageAfterOrchLogout[`${CHAT_DRAFT_NAMESPACE}user-b:session:sess-b1`],
-      'Chat draft B1',
-      'User B chat draft must survive user-a logout from Orchestration',
-    );
-    assert.equal(
-      storageAfterOrchLogout[`${ORCH_DRAFT_NAMESPACE}user-b:run:run-b1`],
-      'Orch draft B1',
-      'User B orchestration draft must survive user-a logout from Orchestration',
+    assert.deepEqual(
+      listPrivateSessionKeys(await readSessionStorageSnapshot(page)),
+      [],
+      'initial 401 must purge ALL private sessionStorage keys',
     );
 
-    // Double-check user-b's Chat scroll snapshot actually still restores cleanly after both user-a logouts!
-    fixture.setCurrentUserId('user-b');
-    await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
-    await waitForChatReady(page, 'sess-b1', 'Chat draft B1');
-    await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatB1Scroll, 'User B Chat intact after user-a logouts');
+    // Authenticated 401 & delayed unmount non-resurrection on Chat Workspace:
+    // Login succeeds -> follow-up GET /api/me is gated until Workspace mounts, writes draft & scrolls ->
+    // follow-up GET /api/me returns 401 -> Workspace unmounts WITHOUT resurrecting scroll snapshot!
+    const chatAuth401Gate = fixture.gateNextMe(true);
+    await page.locator('#username').fill('alice');
+    await page.locator('#password').fill('fixture-password');
+    await page.locator('form button[type="submit"]').click();
+    await chatAuth401Gate.waitUntilHit();
+    await waitForChatReady(page, 'sess-a2');
+    await fillChatDraft(page, 'Chat draft before auth 401');
+    await scrollContainerToAnchorIndex(page, CHAT_SCROLL_SELECTOR, 10, 18);
+    // Trigger an additional un-throttled scroll right before releasing 401 so a pending throttle timer exists!
+    await page.evaluate((sel) => {
+      const container = document.querySelector(sel);
+      if (container) {
+        container.scrollTop += 25;
+        container.dispatchEvent(new Event('scroll'));
+      }
+    }, CHAT_SCROLL_SELECTOR);
+    chatAuth401Gate.release();
+    await page.locator('input[type="password"]').waitFor({ state: 'visible' });
+    await pause(300);
+
+    assert.equal(page.url(), `${baseURL}/`, 'authenticated 401 on Chat must clear private route to /');
+    const storageAfterChatAuth401 = await readLocalStorageSnapshot(page);
+    assert.deepEqual(
+      listPrivateLocalKeys(storageAfterChatAuth401),
+      [],
+      `authenticated 401 on Chat must leave ZERO private keys after unmount & timer window: ${JSON.stringify(listPrivateLocalKeys(storageAfterChatAuth401))}`,
+    );
+
+    // Authenticated 401 & delayed unmount non-resurrection on OrchestrationWorkspace:
+    fixture.setCurrentUserId(null);
+    await page.goto(`${baseURL}/orchestrate/runs/run-a2`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[type="password"]').waitFor({ state: 'visible' });
+    const orchAuth401Gate = fixture.gateNextMe(true);
+    await page.locator('#username').fill('alice');
+    await page.locator('#password').fill('fixture-password');
+    await page.locator('form button[type="submit"]').click();
+    await orchAuth401Gate.waitUntilHit();
+    await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two');
+    await fillOrchDraft(page, 'Orch draft before auth 401');
+    await scrollContainerToAnchorIndex(page, ORCH_SCROLL_SELECTOR, 10, 18);
+    await page.evaluate((sel) => {
+      const container = document.querySelector(sel);
+      if (container) {
+        container.scrollTop += 25;
+        container.dispatchEvent(new Event('scroll'));
+      }
+    }, ORCH_SCROLL_SELECTOR);
+    orchAuth401Gate.release();
+    await page.locator('input[type="password"]').waitFor({ state: 'visible' });
+    await pause(300);
+
+    assert.equal(page.url(), `${baseURL}/`, 'authenticated 401 on Orchestration must clear private route to /');
+    const storageAfterOrchAuth401 = await readLocalStorageSnapshot(page);
+    assert.deepEqual(
+      listPrivateLocalKeys(storageAfterOrchAuth401),
+      [],
+      `authenticated 401 on Orchestration must leave ZERO private keys after unmount & timer window: ${JSON.stringify(listPrivateLocalKeys(storageAfterOrchAuth401))}`,
+    );
 
     await assertZeroMutationsAndPromptFrames(fixture, 'End of Suite A (1440x900)');
     assert.deepEqual(pageErrors, [], `1440x900 pageerrors detected: ${JSON.stringify(pageErrors)}`);
@@ -1887,8 +2021,8 @@ async function runCompactDesktopSuite(browser, baseURL) {
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     const text = msg.text();
-    // Intentional 404 responses are tested explicitly for missing/deleted targets.
-    if (/Failed to load resource: the server responded with a status of 404\b/i.test(text)) return;
+    // Intentional 401/404 responses are tested explicitly for auth expiry and missing/deleted targets.
+    if (/Failed to load resource: the server responded with a status of (401|404)\b/i.test(text)) return;
     consoleErrors.push(text);
   });
 

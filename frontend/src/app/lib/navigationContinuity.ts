@@ -51,9 +51,17 @@ type MemoryStorageEntry = {
 };
 
 const memoryStorage = new Map<string, MemoryStorageEntry>();
+let activeAccountGate: string | null | undefined = undefined;
 
 function normalizeId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+export function canPersistNavigationContinuity(userId: string): boolean {
+  const normalizedUserId = normalizeId(userId);
+  if (!normalizedUserId) return false;
+  if (activeAccountGate === undefined) return true;
+  return activeAccountGate === normalizedUserId;
 }
 
 function getBrowserStorage(): Storage | null {
@@ -238,7 +246,7 @@ function sanitizeScrollSnapshot(value: unknown): TranscriptScrollSnapshot | null
 
 function claimLegacyOwnership(userId: string): void {
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return;
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) return;
   const previousOwner = normalizeId(readRawStorage(NAV_CONTINUITY_LEGACY_OWNER_KEY));
   if (previousOwner && previousOwner !== normalizedUserId) {
     for (const legacyKey of LEGACY_CONTINUITY_KEYS) {
@@ -250,9 +258,95 @@ function claimLegacyOwnership(userId: string): void {
 
 export function canReadLegacyContinuity(userId: string): boolean {
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return false;
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) return false;
   const legacyOwner = normalizeId(readRawStorage(NAV_CONTINUITY_LEGACY_OWNER_KEY));
   return legacyOwner === '' || legacyOwner === normalizedUserId;
+}
+
+export type ReconcileNavigationContinuityOptions = {
+  hasForeignDrafts?: boolean;
+  previousUserId?: string | null;
+};
+
+export function reconcileNavigationContinuityForAccount(
+  activeUserId: string | null | undefined,
+  options?: ReconcileNavigationContinuityOptions,
+): void {
+  const normalizedUserId = normalizeId(activeUserId);
+  const normalizedPreviousUserId = normalizeId(options?.previousUserId);
+  activeAccountGate = normalizedUserId || null;
+
+  const ownPrefix = normalizedUserId ? accountPrefix(normalizedUserId) : '';
+  const keysToRemove = new Set<string>();
+  let foundForeignContinuity = false;
+
+  if (normalizedPreviousUserId && normalizedPreviousUserId !== normalizedUserId) {
+    keysToRemove.add(chatStorageKey(normalizedPreviousUserId));
+    keysToRemove.add(orchestrationStorageKey(normalizedPreviousUserId));
+    keysToRemove.add(scrollStorageKey(normalizedPreviousUserId));
+  }
+
+  for (const [key, entry] of memoryStorage.entries()) {
+    if (!key.startsWith(NAV_CONTINUITY_NAMESPACE)) continue;
+    if (!normalizedUserId) {
+      keysToRemove.add(key);
+      continue;
+    }
+    if (key === NAV_CONTINUITY_LEGACY_OWNER_KEY) continue;
+    if (key.startsWith(ownPrefix)) continue;
+    keysToRemove.add(key);
+    if (entry.value !== null) {
+      foundForeignContinuity = true;
+    }
+  }
+
+  const storage = getBrowserStorage();
+  if (storage) {
+    try {
+      for (let index = 0; index < storage.length; index += 1) {
+        const key = storage.key(index);
+        if (!key || !key.startsWith(NAV_CONTINUITY_NAMESPACE)) continue;
+        if (!normalizedUserId) {
+          keysToRemove.add(key);
+          continue;
+        }
+        if (key === NAV_CONTINUITY_LEGACY_OWNER_KEY) continue;
+        if (key.startsWith(ownPrefix)) continue;
+        keysToRemove.add(key);
+        const cached = memoryStorage.get(key);
+        if (!(cached && !cached.persisted && cached.value === null)) {
+          foundForeignContinuity = true;
+        }
+      }
+    } catch {
+      // Memory keys and known suffixes are still purged when storage enumeration fails.
+    }
+  }
+
+  if (!normalizedUserId) {
+    keysToRemove.add(NAV_CONTINUITY_LEGACY_OWNER_KEY);
+    for (const legacyKey of LEGACY_CONTINUITY_KEYS) {
+      keysToRemove.add(legacyKey);
+    }
+  } else {
+    const legacyOwner = normalizeId(readRawStorage(NAV_CONTINUITY_LEGACY_OWNER_KEY));
+    const hasForeignLegacyOwner = legacyOwner !== '' && legacyOwner !== normalizedUserId;
+    const switchedFromDifferentAccount =
+      normalizedPreviousUserId !== '' && normalizedPreviousUserId !== normalizedUserId;
+    const isTaintedUnownedLegacy =
+      legacyOwner === '' &&
+      (foundForeignContinuity || Boolean(options?.hasForeignDrafts) || switchedFromDifferentAccount);
+    if (hasForeignLegacyOwner || isTaintedUnownedLegacy) {
+      keysToRemove.add(NAV_CONTINUITY_LEGACY_OWNER_KEY);
+      for (const legacyKey of LEGACY_CONTINUITY_KEYS) {
+        keysToRemove.add(legacyKey);
+      }
+    }
+  }
+
+  keysToRemove.forEach((key) => {
+    removeRawStorage(key);
+  });
 }
 
 export function clearAccountNavigationContinuity(userId: string): void {
@@ -423,7 +517,9 @@ export function rememberChatSession(
   sessionId: string,
 ): ChatContinuityRecord {
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return emptyChatContinuity();
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) {
+    return emptyChatContinuity();
+  }
   const current = readChatContinuity(normalizedUserId);
   const normalizedSessionId = normalizeId(sessionId);
   const normalizedAgentId = normalizeId(agentId);
@@ -465,7 +561,9 @@ export function rememberChatAgentSelection(
   options?: { clearActiveSession?: boolean },
 ): ChatContinuityRecord {
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return emptyChatContinuity();
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) {
+    return emptyChatContinuity();
+  }
   const current = readChatContinuity(normalizedUserId);
   const normalizedAgentId = normalizeId(agentId);
   const clearActive = Boolean(options?.clearActiveSession);
@@ -497,7 +595,9 @@ export function forgetChatSession(
 ): ChatContinuityRecord {
   void agentId;
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return emptyChatContinuity();
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) {
+    return emptyChatContinuity();
+  }
   const current = readChatContinuity(normalizedUserId);
   const normalizedSessionId = normalizeId(sessionId);
   if (!normalizedSessionId) {
@@ -754,7 +854,9 @@ export function rememberOrchestrationRun(
   runId: string,
 ): OrchestrationContinuityRecord {
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return emptyOrchestrationContinuity();
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) {
+    return emptyOrchestrationContinuity();
+  }
   const current = readOrchestrationContinuity(normalizedUserId);
   const normalizedRunId = normalizeId(runId);
   const normalizedAgentId = normalizeId(agentId);
@@ -796,7 +898,9 @@ export function rememberOrchestrationNewDraft(
   agentId: string,
 ): OrchestrationContinuityRecord {
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return emptyOrchestrationContinuity();
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) {
+    return emptyOrchestrationContinuity();
+  }
   const current = readOrchestrationContinuity(normalizedUserId);
   const normalizedAgentId = normalizeId(agentId);
 
@@ -826,7 +930,9 @@ export function forgetOrchestrationRun(
 ): OrchestrationContinuityRecord {
   void agentId;
   const normalizedUserId = normalizeId(userId);
-  if (!normalizedUserId) return emptyOrchestrationContinuity();
+  if (!normalizedUserId || !canPersistNavigationContinuity(normalizedUserId)) {
+    return emptyOrchestrationContinuity();
+  }
   const current = readOrchestrationContinuity(normalizedUserId);
   const normalizedRunId = normalizeId(runId);
   if (!normalizedRunId) {
@@ -939,7 +1045,13 @@ export function writeTranscriptScroll(
 ): void {
   const normalizedUserId = normalizeId(userId);
   const normalizedTargetKey = normalizeId(targetKey);
-  if (!normalizedUserId || !normalizedTargetKey) return;
+  if (
+    !normalizedUserId ||
+    !normalizedTargetKey ||
+    !canPersistNavigationContinuity(normalizedUserId)
+  ) {
+    return;
+  }
   const sanitized = sanitizeScrollSnapshot(snapshot);
   if (!sanitized) return;
 
@@ -972,7 +1084,13 @@ export function writeTranscriptScroll(
 export function deleteTranscriptScroll(userId: string, targetKey: string): void {
   const normalizedUserId = normalizeId(userId);
   const normalizedTargetKey = normalizeId(targetKey);
-  if (!normalizedUserId || !normalizedTargetKey) return;
+  if (
+    !normalizedUserId ||
+    !normalizedTargetKey ||
+    !canPersistNavigationContinuity(normalizedUserId)
+  ) {
+    return;
+  }
 
   const map = readScrollMap(normalizedUserId);
   if (!(normalizedTargetKey in map)) return;
@@ -988,4 +1106,5 @@ export function deleteTranscriptScroll(userId: string, targetKey: string): void 
 
 export function resetNavigationContinuityMemoryForTest(): void {
   memoryStorage.clear();
+  activeAccountGate = undefined;
 }

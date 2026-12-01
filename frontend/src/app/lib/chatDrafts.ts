@@ -8,11 +8,14 @@ import {
 
 export {
   CHAT_DRAFT_NAMESPACE,
+  canPersistChatDraftAccount,
   chatDraftAccountPrefix,
   chatDraftKey,
   chatDraftTarget,
   clearAccountChatDrafts,
+  hasForeignChatDrafts,
   readChatDraft,
+  reconcileChatDraftsForAccount,
   subscribeChatDrafts,
   writeChatDraft,
   type ChatDraftSnapshot,

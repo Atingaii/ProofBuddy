@@ -1323,24 +1323,53 @@ try {
   assert.match(statsBody, /\$0\.400000\*/, 'partial positive cost must preserve $0.400000*');
 
   // =========================================================================
-  // 6. Account-scoped Chat Draft Cleanup on Logout
+  // 6. Full Private Storage Cleanup on Logout (Zero Cross-Account Retention)
   // =========================================================================
   await page.goto(baseURL, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('chat-usage-toggle').waitFor({ state: 'visible' });
   await page.evaluate(() => {
-    localStorage.setItem('codexBridge.chatDraft.v1:user-other:session:s1', 'keep other user draft');
+    localStorage.setItem('codexBridge.chatDraft.v1:user-other:session:s1', 'foreign user draft');
+    localStorage.setItem('codexBridge.navContinuity.v1:user-other:chat', '{"version":1,"mode":"session","sessionId":"s1"}');
+    sessionStorage.setItem('codexBridge.nativeInputPending.v3:user-other', '[]');
   });
   await page.locator('aside button[aria-label="Settings"], aside button:has-text("Settings")').first().click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).waitFor({ state: 'visible' });
-  const remainingDrafts = await page.evaluate(() =>
-    Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('codexBridge.chatDraft.v1:'))),
+  const storageAfterLogout = await page.evaluate(() => ({
+    drafts: Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('codexBridge.chatDraft.v1:'))),
+    continuity: Object.fromEntries(
+      Object.entries(localStorage).filter(
+        ([k]) =>
+          k.startsWith('codexBridge.navContinuity.v1:') ||
+          k === 'codexBridge.selectedAgentId' ||
+          k === 'codexBridge.activeSessionByAgent' ||
+          k === 'codexBridge.activeOrchestrationRunId' ||
+          k === 'codexBridge.activeOrchestrationRunByAgent',
+      ),
+    ),
+    pendingSession: Object.fromEntries(
+      Object.entries(sessionStorage).filter(([k]) => k.startsWith('codexBridge.nativeInputPending.v3:')),
+    ),
+    language: localStorage.getItem('codexBridge.language'),
+    theme: localStorage.getItem('codexBridge.theme'),
+  }));
+  assert.deepEqual(
+    storageAfterLogout.drafts,
+    {},
+    `logout must clear ALL accounts' chat drafts: ${JSON.stringify(storageAfterLogout.drafts)}`,
   );
-  assert.ok(
-    Object.keys(remainingDrafts).every((k) => !k.startsWith('codexBridge.chatDraft.v1:user-fixture-a:')),
-    `logout did not clear user-fixture-a chat drafts: ${JSON.stringify(remainingDrafts)}`,
+  assert.deepEqual(
+    storageAfterLogout.continuity,
+    {},
+    `logout must clear ALL accounts' continuity and legacy keys: ${JSON.stringify(storageAfterLogout.continuity)}`,
   );
-  assert.equal(remainingDrafts['codexBridge.chatDraft.v1:user-other:session:s1'], 'keep other user draft');
+  assert.deepEqual(
+    storageAfterLogout.pendingSession,
+    {},
+    `logout must clear ALL accounts' pending sessionStorage keys: ${JSON.stringify(storageAfterLogout.pendingSession)}`,
+  );
+  assert.equal(storageAfterLogout.language, 'en', 'logout must preserve language preference');
+  assert.equal(storageAfterLogout.theme, 'dark', 'logout must preserve theme preference');
 
   assert.deepEqual(pageErrors, [], `unexpected pageerrors: ${pageErrors.join('\n')}`);
   assert.deepEqual(consoleWarnings, [], `unexpected console errors / Recharts warnings: ${consoleWarnings.join('\n')}`);
