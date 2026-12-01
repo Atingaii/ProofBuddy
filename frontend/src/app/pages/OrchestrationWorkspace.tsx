@@ -2500,39 +2500,6 @@ export function OrchestrationWorkspace({
           </div>
         </div>
         <div className="p-3 space-y-2">
-          {canOpenMain && (
-            <Button variant="ghost" className="w-full justify-start gap-2 h-9 rounded-lg" onClick={() => navigate('/')}>
-              <ArrowLeft className="h-4 w-4" />
-              {t.codexBridge}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
-            onClick={() => { setMobileHistoryOpen(false); navigate('/work'); }}
-            data-testid="orchestration-work-btn"
-          >
-            <FolderKanban className="h-4 w-4 shrink-0" />
-            <span className="truncate">{t.work}</span>
-          </Button>
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
-            onClick={() => { setMobileHistoryOpen(false); navigate('/inbox'); }}
-            data-testid="orchestration-inbox-btn"
-          >
-            <Inbox className="h-4 w-4 shrink-0" />
-            <span className="truncate">{actionInboxNavLabel(language)}</span>
-          </Button>
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
-            onClick={() => { setMobileHistoryOpen(false); navigate('/workspace'); }}
-            data-testid="orchestration-assistant-btn"
-          >
-            <Sparkles className="h-4 w-4 shrink-0" />
-            <span className="truncate">{t.assistant}</span>
-          </Button>
           <Button variant="secondary" className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border shadow-sm" onClick={() => { startDraftRun(); openMobilePanel('configuration'); }}>
             <Plus className="h-4 w-4" />
             {t.newRun}

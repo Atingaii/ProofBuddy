@@ -195,7 +195,7 @@ async function safeFulfill(route, response) {
 }
 
 async function ensureWorkSidebarOpen(page) {
-  const surfaceChat = page.getByTestId('work-surface-chat');
+  const surfaceChat = page.getByTestId('shell-nav-chat');
   if (!(await surfaceChat.isVisible())) {
     await page.getByTestId('work-desktop-sidebar-toggle').click();
     await surfaceChat.waitFor({ state: 'visible' });
@@ -323,7 +323,7 @@ async function auditStrictHonestyAndNav(page, label) {
     const panel = document.querySelector('[data-testid="work-handoff-panel"]');
     const panelText = (panel?.innerText || '').trim();
     const leakedAgentInPanel = /\bagents?\b/i.test(panelText);
-    const navButtons = Array.from(document.querySelectorAll('.work-surface-switcher button')).map(
+    const navButtons = Array.from(document.querySelectorAll('.workspace-shell-rail-nav button')).map(
       (btn) => btn.getAttribute('data-testid') || '',
     );
     return { violations, leakedAgentWord, leakedAgentInPanel, navButtons };
@@ -348,11 +348,11 @@ async function auditStrictHonestyAndNav(page, label) {
     assert.deepEqual(
       report.navButtons,
       [
-        'work-surface-assistant',
-        'work-surface-chat',
-        'work-surface-orchestration',
-        'work-surface-work',
-        'work-nav-inbox',
+        'shell-nav-chat',
+        'shell-nav-orchestration',
+        'shell-nav-work',
+        'shell-nav-assistant',
+        'shell-nav-inbox',
       ],
       `${label}: exact 5 top-level nav rail buttons required (zero new top-level entry)`,
     );
@@ -390,12 +390,12 @@ async function loginViaUi(page, username, password = 'qa-test-password') {
   await page.locator('#username').fill(username);
   await page.locator('#password').fill(password);
   await page.locator('form button[type="submit"]').click();
-  await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
 }
 
 async function logoutViaChatSettingsUi(page) {
   await ensureWorkSidebarOpen(page);
-  await page.getByTestId('work-surface-chat').click();
+  await page.getByTestId('shell-nav-chat').click();
   await page.getByRole('button', { name: /Settings|设置/ }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: /Settings|设置/ }).click();
   await page.getByRole('button', { name: /Logout|退出登录/ }).waitFor({ state: 'visible' });
@@ -1795,7 +1795,7 @@ async function main() {
     // Return to 1440x900, switch to Dark theme -> capture Screenshot #1 (verified ready, dark theme)
     await page.setViewportSize({ width: 1440, height: 900 });
     await ensureWorkSidebarOpen(page);
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')));
     await assertNoHorizontalOverflow(page, '1440x900 EN Dark ready');
     await assertHandoffGeometryNotClipped(page, '1440x900 EN Dark ready');
@@ -1804,7 +1804,7 @@ async function main() {
     const shot1 = await saveScreenshotIfConfigured(page, 'pb12-1440x900-dark-ready.png');
 
     // Switch to ZH Dark @ 1440x900
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-handoff-panel').innerText()).includes('跨机器交付预检'),
     );
@@ -1821,9 +1821,9 @@ async function main() {
     // Return to 1440x900, switch back to EN Light
     await page.setViewportSize({ width: 1440, height: 900 });
     await ensureWorkSidebarOpen(page);
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')));
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-handoff-panel').innerText()).includes('Cross-machine delivery preflight'),
     );
@@ -1989,7 +1989,7 @@ async function main() {
 
     // Capture Screenshot #2 at 1024x768 light theme on commit_unavailable (target)
     await page.setViewportSize({ width: 1024, height: 768 });
-    await page.getByTestId('work-surface-chat').waitFor({ state: 'hidden' });
+    await page.getByTestId('shell-nav-chat').waitFor({ state: 'hidden' });
     await assertNoHorizontalOverflow(page, '1024x768 EN Light commit_unavailable target');
     await assertHandoffGeometryNotClipped(page, '1024x768 EN Light commit_unavailable target');
     await page.getByTestId('work-handoff-panel').scrollIntoViewIfNeeded();
@@ -2025,9 +2025,9 @@ async function main() {
         'repository_mismatch',
     );
     await ensureWorkSidebarOpen(page);
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')));
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-handoff-result').innerText()).includes('双端不一致'),
     );
@@ -2038,8 +2038,8 @@ async function main() {
     const shot3 = await saveScreenshotIfConfigured(page, 'pb12-1440x900-zh-dark-mismatch.png');
 
     // Switch back to EN Light and verify Retry button recovers from non-ready -> ready
-    await page.getByTestId('work-lang-toggle').click();
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')));
 
     fixture.state.nextHandoffResponse = null; // back to `ready`
@@ -2233,8 +2233,8 @@ async function main() {
     await waitUntil(() => fixture.state.heldHandoffChecks.length === 1);
 
     await ensureWorkSidebarOpen(page);
-    await page.getByTestId('work-surface-chat').click();
-    await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-chat').click();
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
     await waitUntil(
       () => abortedUrls.slice(abortsBeforeRouteLeave).some((u) => u.url.includes('/handoff-check')),
       'Route leave (Work -> Chat) mid-flight must abort in-flight preflight check',
@@ -2242,7 +2242,7 @@ async function main() {
     releaseAllHeldChecks();
     await new Promise((resolve) => setTimeout(resolve, 150));
 
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     await ensureWorkSidebarOpen(page);
     await page.getByTestId('work-project-item-prj_src').click();
@@ -2371,7 +2371,7 @@ async function main() {
     fixture.state.nextHandoffResponse = null;
     await loginViaUi(page, 'bob');
     assert.equal(fixture.getActiveAccount(), 'account_b');
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     await ensureWorkSidebarOpen(page);
     await page.getByTestId('work-project-item-prj_src').click();

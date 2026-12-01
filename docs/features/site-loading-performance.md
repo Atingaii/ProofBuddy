@@ -214,6 +214,10 @@ Run the routes in rotating order. Browser requests are limited to loopback
 during measurement. Asset counts include completed embedded resource transfers
 at the observation point.
 
+The table uses the `legacy-nav` landmarks. Work and Orchestration wait for a
+page navigation button. Inbox waits for the initial summary. Use that profile
+to reproduce this table with its original release.
+
 | Route | Median and range over five samples | Embedded transfer bytes |
 | --- | --- | --- |
 | Work | 336 ms, 282–415 ms | 1,023,719 |
@@ -228,8 +232,14 @@ Build the desired release artifact and set its absolute path, checksum and
 PB_BASELINE_HUB=/absolute/path/to/codex-bridge \
 PB_BASELINE_HUB_SHA256="$artifact_sha256" \
 PB_BASELINE_VERSION="$release_version" \
+PB_BASELINE_LANDMARKS=legacy-nav \
   node scripts/benchmark-browser-shell.cjs > browser-shell.jsonl
 ```
+
+For the workspace redesign, the default `route-content` profile waits for the
+Work workspace, Inbox summary or Orchestration main panel. These landmarks
+exist in both releases. Keep the profile consistent across the compared
+artifacts. The JSON header identifies the profile and exact selectors.
 
 For optimization decisions, compare interleaved baseline and candidate runs
 under the same workload. Recheck authenticated loaded projects, concurrent

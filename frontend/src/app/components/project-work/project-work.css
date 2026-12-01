@@ -21,8 +21,8 @@
 .work-sidebar {
   display: flex;
   flex-direction: column;
-  flex: 0 0 272px;
-  width: 272px;
+  flex: 0 0 248px;
+  width: 248px;
   min-width: 0;
   border-right: 1px solid var(--sidebar-border);
   background: var(--sidebar);
@@ -63,8 +63,8 @@
 .work-inspector {
   display: flex;
   flex-direction: column;
-  flex: 0 0 448px;
-  width: 448px;
+  flex: 0 0 424px;
+  width: 424px;
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--border);
@@ -80,13 +80,13 @@
 
 @media (max-width: 1399px) and (min-width: 768px) {
   .work-sidebar {
-    flex-basis: 256px;
-    width: 256px;
+    flex-basis: 236px;
+    width: 236px;
   }
 
   .work-inspector {
-    flex-basis: 400px;
-    width: 400px;
+    flex-basis: 384px;
+    width: 384px;
   }
 }
 

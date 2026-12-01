@@ -2,24 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   Folder,
   FolderKanban,
   GitBranch,
   GitCommitHorizontal,
-  Globe,
   HelpCircle,
   Inbox,
   Info,
   MessageSquare,
-  Moon,
   PackageCheck,
   RefreshCw,
+  Search,
   Server,
   Shield,
   ShieldCheck,
-  Sparkles,
-  Sun,
   X,
 } from 'lucide-react';
 import type { Agent, UserAccount } from '../lib/types';
@@ -56,6 +55,7 @@ import {
   type KnowledgeReviewProposal,
 } from '../lib/knowledgeReview';
 import { formatKnowledgeReviewText, knowledgeReviewText } from '../lib/knowledgeReviewI18n';
+import { isEditableEventTarget } from '../lib/workspaceShell';
 import {
   KnowledgeReviewCard,
   KnowledgeReviewsUnavailableBanner,
@@ -66,10 +66,9 @@ import {
   ScheduleIssueCard,
   ScheduleIssuesUnavailableBanner,
 } from '../components/action-inbox/ScheduleIssueCard';
-import { BrandIcon } from '../components/BrandIcon';
-import { MobileViewport } from '../components/MobileSurface';
+import { useWorkspaceShell } from '../components/shell/WorkspaceShellContext';
 import { Button } from '../components/ui';
-import { cn } from '../lib/utils';
+import { cn, copyText } from '../lib/utils';
 
 type ActionInboxWorkspaceProps = {
   user: UserAccount;
@@ -149,12 +148,17 @@ function formatClock(date: Date, language: Language): string {
 
 export function ActionInboxWorkspace({
   user,
-  isDarkMode,
-  setIsDarkMode,
+  isDarkMode: _isDarkMode,
+  setIsDarkMode: _setIsDarkMode,
   language,
-  setLanguage,
+  setLanguage: _setLanguage,
   navigate,
 }: ActionInboxWorkspaceProps) {
+  void _isDarkMode;
+  void _setIsDarkMode;
+  void _setLanguage;
+  const { reportInboxCount } = useWorkspaceShell();
+  const zh = language === 'zh';
   const copy = getActionInboxText(language);
   const krCopy = knowledgeReviewText[language];
   const knowledgeReviewEnabled = hasScheduledKnowledgeReviewFeature(user.features);
@@ -169,6 +173,9 @@ export function ActionInboxWorkspace({
   const [error, setError] = useState('');
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActionInboxFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedItemId, setSelectedItemId] = useState('');
+  const [copiedInspectorKey, setCopiedInspectorKey] = useState('');
 
   // Ownership-scoped scheduled knowledge review UI state (wiped on account switch or rollout off).
   const [krStateUserId, setKrStateUserId] = useState(user.id);
@@ -377,6 +384,103 @@ export function ActionInboxWorkspace({
     [items, scopedActiveFilter],
   );
 
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return filteredItems;
+    return filteredItems.filter((item) => {
+      const parts: string[] = [item.kind, item.id];
+      if (item.kind === 'approval') {
+        const m = resolveInboxMachine(item.agentId, scopedAgents);
+        parts.push(
+          item.runTitle,
+          item.runId,
+          item.approval.requestId,
+          item.approval.command || '',
+          item.approval.cwd || '',
+          item.approval.reason || '',
+          m.name,
+        );
+      } else if (item.kind === 'question') {
+        const m = resolveInboxMachine(item.agentId, scopedAgents);
+        const preview = firstQuestionPreview(item.question);
+        parts.push(
+          item.runTitle,
+          item.runId,
+          item.question.requestId,
+          preview.header || '',
+          preview.question,
+          m.name,
+        );
+      } else if (item.kind === 'delivery') {
+        parts.push(
+          item.delivery.title,
+          item.delivery.projectId,
+          item.delivery.taskId,
+          item.delivery.deliveryId,
+          item.delivery.gitHead,
+          item.delivery.runId,
+        );
+      } else if (item.kind === 'schedule_issue') {
+        parts.push(
+          item.issue.projectName,
+          item.issue.taskTitle,
+          item.issue.reason,
+          item.issue.state,
+          item.issue.projectId,
+        );
+      } else {
+        parts.push(
+          item.proposal.projectName,
+          item.proposal.entryTitle,
+          item.proposal.entryId,
+          item.proposal.id,
+        );
+      }
+      return parts.join(' ').toLowerCase().includes(q);
+    });
+  }, [filteredItems, scopedAgents, searchQuery]);
+
+  const selectedItem = useMemo(() => {
+    if (visibleItems.length === 0) return null;
+    return visibleItems.find((item) => item.id === selectedItemId) || visibleItems[0];
+  }, [selectedItemId, visibleItems]);
+
+  useEffect(() => {
+    if (scopedHasLoaded && !scopedUnsupported && !scopedError) {
+      reportInboxCount(user.id, counts.all);
+    } else if (scopedUnsupported || scopedError) {
+      reportInboxCount(user.id, null);
+    }
+  }, [counts.all, reportInboxCount, scopedError, scopedHasLoaded, scopedUnsupported, user.id]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableEventTarget(event.target)) return;
+      if (event.key === 'r' || event.key === 'R') {
+        event.preventDefault();
+        void loadInbox();
+        return;
+      }
+      if (visibleItems.length === 0) return;
+      const currentIdx = Math.max(
+        0,
+        visibleItems.findIndex((item) => item.id === selectedItem?.id),
+      );
+      if (event.key === 'j' || event.key === 'J') {
+        event.preventDefault();
+        const next = visibleItems[(currentIdx + 1) % visibleItems.length];
+        if (next) setSelectedItemId(next.id);
+      } else if (event.key === 'k' || event.key === 'K') {
+        event.preventDefault();
+        const prev = visibleItems[(currentIdx - 1 + visibleItems.length) % visibleItems.length];
+        if (prev) setSelectedItemId(prev.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [loadInbox, selectedItem?.id, visibleItems]);
+
   const liveStatusText = useMemo(() => {
     if (scopedLoading) return copy.statusLoading;
     if (scopedUnsupported) return copy.statusUnsupported;
@@ -583,13 +687,22 @@ export function ActionInboxWorkspace({
 
   const renderApprovalCard = (item: ActionInboxApprovalItem) => {
     const { approval } = item;
+    const isSelected = selectedItem?.id === item.id;
     return (
       <li key={item.id}>
         <article
           data-testid={`inbox-item-approval-${approval.requestId}`}
           data-inbox-kind="approval"
           data-inbox-priority={item.priority}
-          className="rounded-xl border border-amber-500/40 bg-card shadow-xs transition-colors"
+          data-selected={isSelected ? 'true' : 'false'}
+          onClick={() => setSelectedItemId(item.id)}
+          style={{ ['--inbox-accent' as string]: 'var(--signal-approval)' }}
+          className={cn(
+            'inbox-priority-strip cursor-pointer rounded-xl border bg-card shadow-2xs transition-colors',
+            isSelected
+              ? 'border-[var(--brand-border)] ring-1 ring-[var(--brand-border)]'
+              : 'border-amber-500/35 hover:border-amber-500/55',
+          )}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/[0.06] px-4 py-2.5 rounded-t-xl">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -673,6 +786,7 @@ export function ActionInboxWorkspace({
     const { question, blocking } = item;
     const preview = firstQuestionPreview(question);
     const participant = formatInboxParticipant(question.cli, question.workerId);
+    const isSelected = selectedItem?.id === item.id;
     const countLabel =
       preview.totalCount === 1
         ? copy.questionCountSingle
@@ -685,9 +799,16 @@ export function ActionInboxWorkspace({
           data-inbox-kind="question"
           data-inbox-priority={item.priority}
           data-inbox-blocking={blocking ? 'true' : 'false'}
+          data-selected={isSelected ? 'true' : 'false'}
+          onClick={() => setSelectedItemId(item.id)}
+          style={{ ['--inbox-accent' as string]: blocking ? 'var(--signal-question)' : 'var(--border)' }}
           className={cn(
-            'rounded-xl border bg-card shadow-xs transition-colors',
-            blocking ? 'border-blue-500/40' : 'border-border',
+            'inbox-priority-strip cursor-pointer rounded-xl border bg-card shadow-2xs transition-colors',
+            isSelected
+              ? 'border-[var(--brand-border)] ring-1 ring-[var(--brand-border)]'
+              : blocking
+                ? 'border-blue-500/35 hover:border-blue-500/55'
+                : 'border-border hover:border-foreground/25',
           )}
         >
           <div
@@ -787,6 +908,7 @@ export function ActionInboxWorkspace({
   const renderDeliveryCard = (item: ActionInboxDeliveryItem) => {
     const { delivery } = item;
     const sha = shortGitSha(delivery.gitHead);
+    const isSelected = selectedItem?.id === item.id;
 
     return (
       <li key={item.id}>
@@ -794,7 +916,15 @@ export function ActionInboxWorkspace({
           data-testid={`inbox-item-delivery-${delivery.deliveryId}`}
           data-inbox-kind="delivery"
           data-inbox-priority={item.priority}
-          className="rounded-xl border border-emerald-500/35 bg-card shadow-xs transition-colors"
+          data-selected={isSelected ? 'true' : 'false'}
+          onClick={() => setSelectedItemId(item.id)}
+          style={{ ['--inbox-accent' as string]: 'var(--signal-verified)' }}
+          className={cn(
+            'inbox-priority-strip cursor-pointer rounded-xl border bg-card shadow-2xs transition-colors',
+            isSelected
+              ? 'border-[var(--brand-border)] ring-1 ring-[var(--brand-border)]'
+              : 'border-emerald-500/35 hover:border-emerald-500/55',
+          )}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/20 bg-emerald-500/[0.06] px-4 py-2.5 rounded-t-xl">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -919,22 +1049,349 @@ export function ActionInboxWorkspace({
     );
   };
 
+  const copyInspectorValue = (value: string, key: string) => {
+    void copyText(value).then((ok) => {
+      if (!ok) return;
+      setCopiedInspectorKey(key);
+      window.setTimeout(() => {
+        setCopiedInspectorKey((current) => (current === key ? '' : current));
+      }, 1500);
+    });
+  };
+
+  const renderInspectorPanel = () => {
+    if (!selectedItem) return null;
+    const targetPath =
+      selectedItem.kind === 'knowledge_review' ? null : selectedItem.targetPath;
+
+    return (
+      <aside
+        data-testid="inbox-detail-inspector"
+        aria-label={zh ? '待办详情检查器' : 'Action item inspector'}
+        className="inbox-inspector-sticky hidden lg:flex flex-col rounded-xl border border-border bg-card text-card-foreground shadow-2xs overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {zh ? '当前选中条目' : 'Selected item'}
+            </div>
+            <h2 className="mt-0.5 truncate text-sm font-semibold text-foreground">
+              {selectedItem.kind === 'approval'
+                ? selectedItem.runTitle || copy.untitledRun
+                : selectedItem.kind === 'question'
+                  ? selectedItem.runTitle || copy.untitledRun
+                  : selectedItem.kind === 'delivery'
+                    ? selectedItem.delivery.title || copy.untitledDelivery
+                    : selectedItem.kind === 'schedule_issue'
+                      ? selectedItem.issue.taskTitle || selectedItem.issue.projectName
+                      : selectedItem.proposal.entryTitle || selectedItem.proposal.entryId}
+            </h2>
+          </div>
+          <span className="shrink-0 rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+            P{selectedItem.priority}
+          </span>
+        </div>
+
+        <div className="p-4 space-y-4 text-xs">
+          {selectedItem.kind === 'approval' && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                {renderMachineChip(selectedItem.agentId)}
+                {selectedItem.approval.kind && (
+                  <span className="rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-[11px]">
+                    {selectedItem.approval.kind}
+                  </span>
+                )}
+              </div>
+              {selectedItem.approval.command && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      {copy.approvalCommandLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyInspectorValue(selectedItem.approval.command!, `cmd:${selectedItem.id}`)
+                      }
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      {copiedInspectorKey === `cmd:${selectedItem.id}` ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      <span>{copiedInspectorKey === `cmd:${selectedItem.id}` ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}</span>
+                    </button>
+                  </div>
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-muted/50 p-3 font-mono text-[11.5px] text-foreground elegant-scrollbar">
+                    {selectedItem.approval.command}
+                  </pre>
+                </div>
+              )}
+              {selectedItem.approval.cwd && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    {copy.approvalCwdLabel}
+                  </div>
+                  <code className="block break-all rounded-md border border-border bg-muted/35 px-2.5 py-1.5 font-mono text-[11.5px]">
+                    {selectedItem.approval.cwd}
+                  </code>
+                </div>
+              )}
+              {selectedItem.approval.reason && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    {copy.approvalReasonLabel}
+                  </div>
+                  <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 leading-relaxed text-foreground/90">
+                    {selectedItem.approval.reason}
+                  </p>
+                </div>
+              )}
+            </>
+          )}
+
+          {selectedItem.kind === 'question' && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                {renderMachineChip(selectedItem.agentId)}
+                <span className="rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium">
+                  {selectedItem.blocking ? copy.questionBlockingTag : copy.questionNonBlockingTag}
+                </span>
+                {formatInboxParticipant(selectedItem.question.cli, selectedItem.question.workerId) && (
+                  <span className="rounded border border-border bg-muted/50 px-2 py-0.5 font-mono text-[11px]">
+                    {formatInboxParticipant(selectedItem.question.cli, selectedItem.question.workerId)}
+                  </span>
+                )}
+              </div>
+              <div className="space-y-2">
+                {(selectedItem.question.questions || []).map((q, idx) => (
+                  <div
+                    key={q.id || idx}
+                    className="rounded-lg border border-border bg-muted/30 p-3 space-y-1"
+                  >
+                    {q.header && (
+                      <div className="text-[11px] font-semibold text-muted-foreground">{q.header}</div>
+                    )}
+                    <p className="text-xs leading-relaxed text-foreground">{q.question}</p>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {selectedItem.kind === 'delivery' && (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5">
+                  <div className="text-[10.5px] uppercase tracking-wide text-muted-foreground">
+                    {zh ? '需求版本' : 'Requirement'}
+                  </div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold">
+                    v{selectedItem.delivery.requirementVersion}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5 min-w-0">
+                  <div className="flex items-center justify-between gap-1 text-[10.5px] uppercase tracking-wide text-muted-foreground">
+                    <span>Git HEAD</span>
+                    {selectedItem.delivery.gitHead && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyInspectorValue(selectedItem.delivery.gitHead, `sha:${selectedItem.id}`)
+                        }
+                        className="inline-flex items-center gap-0.5 text-[10.5px] hover:text-foreground"
+                      >
+                        {copiedInspectorKey === `sha:${selectedItem.id}` ? (
+                          <Check className="h-3 w-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-sm font-semibold">
+                    {shortGitSha(selectedItem.delivery.gitHead) || '—'}
+                  </div>
+                </div>
+              </div>
+              <dl className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3 font-mono text-[11px]">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">{copy.deliveryProjectIdLabel}</dt>
+                  <dd className="truncate text-foreground">{selectedItem.delivery.projectId}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">{copy.deliveryTaskIdLabel}</dt>
+                  <dd className="truncate text-foreground">{selectedItem.delivery.taskId}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">{copy.deliveryIdLabel}</dt>
+                  <dd className="truncate text-foreground">{selectedItem.delivery.deliveryId}</dd>
+                </div>
+              </dl>
+            </>
+          )}
+
+          {selectedItem.kind === 'schedule_issue' && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full border border-border bg-muted px-2 py-0.5 font-medium">
+                  {selectedItem.issue.state}
+                </span>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  req v{selectedItem.issue.requirementVersion}
+                </span>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-1">
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  {selectedItem.issue.projectName}
+                </div>
+                <div className="font-mono text-xs text-foreground break-all">
+                  {selectedItem.issue.reason}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {selectedItem.kind === 'knowledge_review' && (
+            <div className="space-y-2.5">
+              <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-1.5">
+                <div className="font-medium text-foreground">{selectedItem.proposal.projectName}</div>
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  v{selectedItem.proposal.baseVersion} → req v{selectedItem.proposal.targetVersion}
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {zh
+                    ? '在左侧卡片展开详情以审阅来源变化、补充说明并批准或驳回。'
+                    : 'Expand the card on the left to inspect source diffs, edit rationale, and approve or reject.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {targetPath && (
+            <div className="space-y-2 border-t border-border pt-3">
+              <div className="text-[10.5px] font-medium uppercase tracking-wide text-muted-foreground">
+                {zh ? '权威处理入口' : 'Authoritative route'}
+              </div>
+              <code className="block truncate rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                {targetPath}
+              </code>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="w-full gap-1.5 rounded-lg"
+                data-testid="inbox-inspector-open-btn"
+                onClick={() => navigate(targetPath)}
+              >
+                <span>
+                  {selectedItem.kind === 'approval'
+                    ? copy.approvalOpenAction
+                    : selectedItem.kind === 'question'
+                      ? copy.questionOpenAction
+                      : selectedItem.kind === 'delivery'
+                        ? copy.deliveryOpenProjectAction
+                        : zh ? '在工作台中打开' : 'Open in Work'}
+                </span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2 text-[11px] text-muted-foreground">
+          <span>{zh ? '快捷键' : 'Keys'}</span>
+          <span className="font-mono text-[10.5px]">
+            {zh ? 'J/K 切换 · R 刷新' : 'J/K select · R refresh'}
+          </span>
+        </div>
+      </aside>
+    );
+  };
+
   const scheduleIssuesCount = scopedSnapshot.scheduleIssuesUnavailable ? '—' : counts.scheduleIssues;
   const knowledgeReviewsCount = scopedSnapshot.knowledgeReviewsUnavailable
     ? '—'
     : counts.knowledgeReviews;
-  const filterTabs: Array<{ key: ActionInboxFilter; label: string; count: number | string }> = [
-    { key: 'all', label: copy.filterAll, count: counts.all },
-    { key: 'approvals', label: copy.filterApprovals, count: counts.approvals },
-    { key: 'questions', label: copy.filterQuestions, count: counts.questions },
-    { key: 'deliveries', label: copy.filterDeliveries, count: counts.deliveries },
-    { key: 'schedule_issues', label: copy.filterScheduleIssues, count: scheduleIssuesCount },
+  const filterTabs: Array<{
+    key: ActionInboxFilter;
+    label: string;
+    count: number | string;
+    countTestId: string;
+    dotClass: string;
+    subText?: string;
+  }> = [
+    {
+      key: 'all',
+      label: copy.filterAll,
+      count: counts.all,
+      countTestId: 'inbox-count-all',
+      dotClass: counts.all > 0 ? 'bg-[var(--brand)]' : 'bg-muted-foreground/40',
+      subText:
+        counts.unavailableRuns > 0
+          ? formatActionInboxText(copy.summaryUnavailable, { count: counts.unavailableRuns })
+          : undefined,
+    },
+    {
+      key: 'approvals',
+      label: copy.filterApprovals,
+      count: counts.approvals,
+      countTestId: 'inbox-count-approvals',
+      dotClass: counts.approvals > 0 ? 'bg-amber-500' : 'bg-muted-foreground/40',
+    },
+    {
+      key: 'questions',
+      label: copy.filterQuestions,
+      count: counts.questions,
+      countTestId: 'inbox-count-questions',
+      dotClass: counts.questions > 0 ? 'bg-blue-500' : 'bg-muted-foreground/40',
+      subText:
+        counts.blockingQuestions > 0
+          ? formatActionInboxText(copy.summaryBlockingCount, { count: counts.blockingQuestions })
+          : undefined,
+    },
+    {
+      key: 'deliveries',
+      label: copy.filterDeliveries,
+      count: counts.deliveries,
+      countTestId: 'inbox-count-deliveries',
+      dotClass: counts.deliveries > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40',
+    },
+    {
+      key: 'schedule_issues',
+      label: copy.filterScheduleIssues,
+      count: scheduleIssuesCount,
+      countTestId: 'inbox-count-schedule-issues',
+      dotClass:
+        counts.blockedScheduleIssues > 0
+          ? 'bg-rose-500'
+          : counts.scheduleIssues > 0 || scopedSnapshot.scheduleIssuesUnavailable
+            ? 'bg-amber-500'
+            : 'bg-muted-foreground/40',
+      subText:
+        counts.blockedScheduleIssues > 0
+          ? formatActionInboxText(copy.summaryBlockedCount, { count: counts.blockedScheduleIssues })
+          : scopedSnapshot.scheduleIssuesUnavailable
+            ? copy.summaryScheduleIssuesUnavailable
+            : undefined,
+    },
     ...(knowledgeReviewEnabled
       ? [
           {
             key: 'knowledge_reviews' as const,
             label: copy.filterKnowledgeReviews,
             count: knowledgeReviewsCount,
+            countTestId: 'inbox-count-knowledge-reviews',
+            dotClass: scopedSnapshot.knowledgeReviewsUnavailable
+              ? 'bg-amber-500'
+              : counts.knowledgeReviews > 0
+                ? 'bg-violet-500'
+                : 'bg-muted-foreground/40',
+            subText: scopedSnapshot.knowledgeReviewsUnavailable
+              ? copy.summaryKnowledgeReviewsUnavailable
+              : undefined,
           },
         ]
       : []),
@@ -949,70 +1406,51 @@ export function ActionInboxWorkspace({
   const emptyBodyText = knowledgeReviewEnabled ? copy.emptyBodyWithKnowledgeReviews : copy.emptyBody;
 
   return (
-    <div className="phone-page min-h-screen bg-background text-foreground flex flex-col overflow-x-clip font-sans">
-      <MobileViewport />
-      <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
-        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6 sm:min-h-14">
-          <div className="flex min-w-0 items-center gap-2">
-            <BrandIcon size={24} className="shrink-0" />
-            <span className="text-sm font-semibold tracking-tight">{copy.brand}</span>
-            <span className="text-border" aria-hidden="true">/</span>
-            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground truncate">
-              <Inbox className="h-4 w-4 shrink-0 text-foreground" aria-hidden="true" />
-              <span className="truncate">{copy.pageTitle}</span>
-            </span>
+    <div className="phone-page min-h-full bg-background text-foreground flex flex-col overflow-x-clip font-sans">
+      <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:px-6 sm:min-h-14">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--brand-border)] bg-[var(--brand-surface)] text-[var(--brand)]">
+              <Inbox className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-semibold tracking-tight">{copy.pageTitle}</h1>
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="inbox-live-status"
+                className="truncate text-[11px] text-muted-foreground tabular-nums"
+              >
+                {scopedLoading
+                  ? copy.statusLoading
+                  : scopedLastUpdatedAt && !scopedError && !scopedUnsupported
+                    ? `${liveStatusText} · ${formatActionInboxText(copy.lastUpdated, { time: formatClock(scopedLastUpdatedAt, language) })}`
+                    : liveStatusText}
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
-              data-testid="inbox-nav-chat"
-              onClick={() => navigate('/')}
-            >
-              <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{copy.navChat}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
-              data-testid="inbox-nav-orchestration"
-              onClick={() => navigate('/orchestrate')}
-            >
-              <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{copy.navOrchestration}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
-              data-testid="inbox-nav-work"
-              onClick={() => navigate('/work')}
-            >
-              <FolderKanban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{copy.navWork}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
-              data-testid="inbox-nav-assistant"
-              onClick={() => navigate('/workspace')}
-            >
-              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{copy.navAssistant}</span>
-            </Button>
+          <div className="flex flex-1 sm:flex-initial items-center justify-end gap-2 min-w-[200px]">
+            <div className="relative flex-1 sm:w-56 sm:flex-initial">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={zh ? '筛选待办、运行、机器…' : 'Filter items, runs, machines…'}
+                aria-label={zh ? '筛选待办条目' : 'Filter inbox items'}
+                data-testid="inbox-search-input"
+                className="h-9 sm:h-8 w-full rounded-lg border border-border bg-card pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+            </div>
             <Button
               type="button"
               variant="secondary"
               size="sm"
-              className="min-h-11 sm:min-h-8 gap-1.5 rounded-lg px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+              className="min-h-11 sm:min-h-8 shrink-0 gap-1.5 rounded-lg px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="inbox-refresh-btn"
               disabled={scopedLoading}
               onClick={() => void loadInbox()}
@@ -1020,59 +1458,20 @@ export function ActionInboxWorkspace({
               <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', scopedLoading && 'animate-spin')} aria-hidden="true" />
               <span>{scopedLoading ? copy.refreshing : copy.refresh}</span>
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="min-h-11 min-w-11 sm:h-8 sm:w-8 sm:min-h-8 sm:min-w-8 rounded-lg focus-visible:ring-2 focus-visible:ring-ring"
-              data-testid="inbox-theme-toggle"
-              aria-label={isDarkMode ? copy.toggleThemeLight : copy.toggleThemeDark}
-              title={isDarkMode ? copy.toggleThemeLight : copy.toggleThemeDark}
-              onClick={() => setIsDarkMode(!isDarkMode)}
-            >
-              {isDarkMode ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-8 gap-1 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
-              data-testid="inbox-language-toggle"
-              aria-label={copy.switchLanguageAria}
-              onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}
-            >
-              <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{copy.switchLanguage}</span>
-            </Button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-4 sm:px-6 sm:py-6 space-y-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">{copy.pageTitle}</h1>
-            <p className="text-sm text-muted-foreground">{pageSubtitleText}</p>
-          </div>
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="inbox-live-status"
-            className="text-xs text-muted-foreground tabular-nums"
-          >
-            {scopedLoading
-              ? copy.statusLoading
-              : scopedLastUpdatedAt && !scopedError && !scopedUnsupported
-                ? `${liveStatusText} · ${formatActionInboxText(copy.lastUpdated, { time: formatClock(scopedLastUpdatedAt, language) })}`
-                : liveStatusText}
-          </div>
+      <main className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-6 sm:py-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <p className="min-w-0 leading-relaxed">{pageSubtitleText}</p>
         </div>
 
         <div
           data-testid="inbox-readonly-note"
-          className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground"
+          className="flex items-start gap-2.5 rounded-lg border border-border bg-card/65 px-3.5 py-2 text-xs text-muted-foreground"
         >
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-foreground/70" aria-hidden="true" />
+          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
           <p className="min-w-0 leading-relaxed">{readOnlyNoticeText}</p>
         </div>
 
@@ -1245,215 +1644,61 @@ export function ActionInboxWorkspace({
             <section
               aria-label={copy.summaryTotal}
               data-testid="inbox-summary-strip"
-              className={cn(
-                'grid grid-cols-2 gap-2.5 sm:grid-cols-3',
-                knowledgeReviewEnabled ? 'lg:grid-cols-6' : 'lg:grid-cols-5',
-              )}
+              className="border-b border-border pb-3"
             >
-              <div className="min-w-0 rounded-xl border border-border bg-card px-3.5 py-3">
-                <div className="truncate text-xs text-muted-foreground">{copy.summaryTotal}</div>
-                <div className="mt-1 text-2xl font-semibold tabular-nums" data-testid="inbox-count-all">
-                  {counts.all}
-                </div>
-                {counts.unavailableRuns > 0 && (
-                  <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 tabular-nums break-words">
-                    {formatActionInboxText(copy.summaryUnavailable, { count: counts.unavailableRuns })}
-                  </div>
-                )}
-              </div>
-
-              <div className="min-w-0 rounded-xl border border-amber-500/30 bg-card px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span
-                    className={cn(
-                      'h-2 w-2 shrink-0 rounded-full',
-                      counts.approvals > 0 ? 'bg-amber-500' : 'bg-muted-foreground/40',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{copy.summaryApprovals}</span>
-                </div>
-                <div className="mt-1 text-2xl font-semibold tabular-nums" data-testid="inbox-count-approvals">
-                  {counts.approvals}
-                </div>
-              </div>
-
-              <div className="min-w-0 rounded-xl border border-blue-500/30 bg-card px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span
-                    className={cn(
-                      'h-2 w-2 shrink-0 rounded-full',
-                      counts.questions > 0 ? 'bg-blue-500' : 'bg-muted-foreground/40',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{copy.summaryQuestions}</span>
-                </div>
-                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-2xl font-semibold tabular-nums" data-testid="inbox-count-questions">
-                    {counts.questions}
-                  </span>
-                  {counts.blockingQuestions > 0 && (
-                    <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300 tabular-nums">
-                      {formatActionInboxText(copy.summaryBlockingCount, {
-                        count: counts.blockingQuestions,
-                      })}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="min-w-0 rounded-xl border border-emerald-500/30 bg-card px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span
-                    className={cn(
-                      'h-2 w-2 shrink-0 rounded-full',
-                      counts.deliveries > 0 ? 'bg-emerald-500' : 'bg-muted-foreground/40',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{copy.summaryDeliveries}</span>
-                </div>
-                <div className="mt-1 text-2xl font-semibold tabular-nums" data-testid="inbox-count-deliveries">
-                  {counts.deliveries}
-                </div>
-              </div>
-
               <div
-                className={cn(
-                  'min-w-0 rounded-xl border bg-card px-3.5 py-3',
-                  !knowledgeReviewEnabled && 'col-span-2 sm:col-span-1',
-                  counts.blockedScheduleIssues > 0
-                    ? 'border-rose-500/35'
-                    : counts.scheduleIssues > 0 || scopedSnapshot.scheduleIssuesUnavailable
-                      ? 'border-amber-500/35'
-                      : 'border-border',
-                )}
+                role="tablist"
+                aria-label={copy.filterAriaLabel}
+                data-testid="inbox-filter-tabs"
+                className="flex flex-wrap items-stretch gap-2"
               >
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span
-                    className={cn(
-                      'h-2 w-2 shrink-0 rounded-full',
-                      counts.blockedScheduleIssues > 0
-                        ? 'bg-rose-500'
-                        : counts.scheduleIssues > 0 || scopedSnapshot.scheduleIssuesUnavailable
-                          ? 'bg-amber-500'
-                          : 'bg-muted-foreground/40',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{copy.summaryScheduleIssues}</span>
-                </div>
-                <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span
-                    className="text-2xl font-semibold tabular-nums"
-                    data-testid="inbox-count-schedule-issues"
-                  >
-                    {scheduleIssuesCount}
-                  </span>
-                  {counts.blockedScheduleIssues > 0 && (
-                    <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300 tabular-nums">
-                      {formatActionInboxText(copy.summaryBlockedCount, {
-                        count: counts.blockedScheduleIssues,
-                      })}
-                    </span>
-                  )}
-                </div>
-                {scopedSnapshot.scheduleIssuesUnavailable && (
-                  <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 break-words">
-                    {copy.summaryScheduleIssuesUnavailable}
-                  </div>
-                )}
-              </div>
-
-              {knowledgeReviewEnabled && (
-                <div
-                  className={cn(
-                    'min-w-0 rounded-xl border bg-card px-3 py-3',
-                    scopedSnapshot.knowledgeReviewsUnavailable
-                      ? 'border-amber-500/35'
-                      : counts.knowledgeReviews > 0
-                        ? 'border-violet-500/35'
-                        : 'border-border',
-                  )}
-                >
-                  <div
-                    className="flex items-center gap-1.5 text-xs text-muted-foreground"
-                    title={copy.summaryKnowledgeReviews}
-                  >
-                    <span
+                {filterTabs.map((tab) => {
+                  const selected = scopedActiveFilter === tab.key;
+                  const tabId = filterTabId(tab.key);
+                  return (
+                    <button
+                      key={tab.key}
+                      ref={(el) => {
+                        tabRefs.current[tab.key] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      id={tabId}
+                      aria-selected={selected}
+                      aria-controls="inbox-tabpanel"
+                      data-testid={tabId}
+                      onClick={() => setActiveFilter(tab.key)}
+                      onKeyDown={(event) => handleTabKeyDown(event, tab.key)}
                       className={cn(
-                        'h-2 w-2 shrink-0 rounded-full',
-                        scopedSnapshot.knowledgeReviewsUnavailable
-                          ? 'bg-amber-500'
-                          : counts.knowledgeReviews > 0
-                            ? 'bg-violet-500'
-                            : 'bg-muted-foreground/40',
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{copy.summaryKnowledgeReviews}</span>
-                  </div>
-                  <div
-                    className="mt-1 text-2xl font-semibold tabular-nums"
-                    data-testid="inbox-count-knowledge-reviews"
-                  >
-                    {knowledgeReviewsCount}
-                  </div>
-                  {scopedSnapshot.knowledgeReviewsUnavailable && (
-                    <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 break-words">
-                      {copy.summaryKnowledgeReviewsUnavailable}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-
-            <div
-              role="tablist"
-              aria-label={copy.filterAriaLabel}
-              data-testid="inbox-filter-tabs"
-              className="flex flex-wrap items-center gap-2 border-b border-border pb-3"
-            >
-              {filterTabs.map((tab) => {
-                const selected = scopedActiveFilter === tab.key;
-                const tabId = filterTabId(tab.key);
-                return (
-                  <button
-                    key={tab.key}
-                    ref={(el) => {
-                      tabRefs.current[tab.key] = el;
-                    }}
-                    type="button"
-                    role="tab"
-                    id={tabId}
-                    aria-selected={selected}
-                    aria-controls="inbox-tabpanel"
-                    data-testid={tabId}
-                    onClick={() => setActiveFilter(tab.key)}
-                    onKeyDown={(event) => handleTabKeyDown(event, tab.key)}
-                    className={cn(
-                      'inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                      selected
-                        ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                        : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                    )}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={cn(
-                        'rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums leading-none',
+                        'inline-flex min-h-11 sm:min-h-10 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
                         selected
-                          ? 'bg-primary-foreground/20 text-primary-foreground'
-                          : 'bg-muted text-foreground',
+                          ? 'border-[var(--brand-border)] bg-[var(--brand-surface)] text-foreground shadow-2xs'
+                          : 'border-border bg-card text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                       )}
                     >
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                      <span className={cn('h-2 w-2 shrink-0 rounded-full', tab.dotClass)} aria-hidden="true" />
+                      <span>{tab.label}</span>
+                      <span
+                        data-testid={tab.countTestId}
+                        className={cn(
+                          'rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums leading-none',
+                          selected
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-muted text-foreground',
+                        )}
+                      >
+                        {tab.count}
+                      </span>
+                      {tab.subText && (
+                        <span className="text-[10.5px] font-medium text-muted-foreground tabular-nums">
+                          {tab.subText}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
             {scopedSnapshot.unavailableRunIds.length > 0 && (
               <section
@@ -1627,7 +1872,7 @@ export function ActionInboxWorkspace({
                     </Button>
                   </div>
                 </section>
-              ) : filteredItems.length === 0 ? (
+              ) : visibleItems.length === 0 ? (
                 <section
                   data-testid="inbox-filter-empty-state"
                   className="rounded-xl border border-border bg-card px-6 py-8 text-center space-y-3"
@@ -1639,15 +1884,21 @@ export function ActionInboxWorkspace({
                     variant="secondary"
                     size="sm"
                     className="min-h-11 sm:min-h-9 rounded-lg px-4 focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => setActiveFilter('all')}
+                    onClick={() => {
+                      setActiveFilter('all');
+                      setSearchQuery('');
+                    }}
                   >
                     {copy.showAllItems}
                   </Button>
                 </section>
               ) : (
-                <ol className="space-y-3" data-testid="inbox-items-list">
-                  {filteredItems.map(renderItem)}
-                </ol>
+                <div className="inbox-split-layout" data-testid="inbox-split-layout">
+                  <ol className="space-y-3" data-testid="inbox-items-list">
+                    {visibleItems.map(renderItem)}
+                  </ol>
+                  {renderInspectorPanel()}
+                </div>
               )}
             </div>
           </>

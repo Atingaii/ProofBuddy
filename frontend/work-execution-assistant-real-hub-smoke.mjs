@@ -859,7 +859,7 @@ async function main() {
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     await assertSurfaceButtonsVisibleNoTruncation(
       page,
-      ['work-surface-assistant', 'work-surface-chat', 'work-surface-orchestration', 'work-surface-work', 'work-nav-inbox'],
+      ['shell-nav-assistant', 'shell-nav-chat', 'shell-nav-orchestration', 'shell-nav-work', 'shell-nav-inbox'],
       'Real Hub /work 5-surface sidebar',
     );
     console.log('[pass][REAL HUB+SQLITE] 2. Real cookie login (/api/login) succeeded on /work & all 5 surface controls verified');
@@ -1002,12 +1002,12 @@ async function main() {
     assert.equal(await page.getByTestId(`work-delivery-evidence-badge-${deliveryId}`).getAttribute('data-evidence-state'), 'current_ready');
 
     // 4a. BEFORE accepting: visit real Action Inbox (/inbox) via Work 5-surface sidebar
-    await page.getByTestId('work-nav-inbox').click();
-    await waitUntil(() => new URL(page.url()).pathname === '/inbox', 'work-nav-inbox did not navigate to /inbox');
+    await page.getByTestId('shell-nav-inbox').click();
+    await waitUntil(() => new URL(page.url()).pathname === '/inbox', 'shell-nav-inbox did not navigate to /inbox');
     await page.getByTestId('inbox-summary-strip').waitFor({ state: 'visible' });
     await assertSurfaceButtonsVisibleNoTruncation(
       page,
-      ['inbox-nav-chat', 'inbox-nav-orchestration', 'inbox-nav-work', 'inbox-nav-assistant'],
+      ['shell-nav-chat', 'shell-nav-orchestration', 'shell-nav-work', 'shell-nav-assistant'],
       'Real Hub /inbox header navigation',
     );
     await assertNoHorizontalOverflow(page, 'Real Hub /inbox 1440x900');
@@ -1127,7 +1127,7 @@ async function main() {
     assert.equal(await page.getByTestId(`work-delivery-accept-btn-${deliveryId}`).count(), 0);
     await saveShot(page, 'qa-1-work-task-verified-delivery.png');
 
-    await page.getByTestId('work-nav-inbox').click();
+    await page.getByTestId('shell-nav-inbox').click();
     await waitUntil(() => new URL(page.url()).pathname === '/inbox');
     await page.getByTestId('inbox-summary-strip').waitFor({ state: 'visible' });
     assert.equal(
@@ -1366,12 +1366,12 @@ async function main() {
       }
     });
 
-    await page.getByTestId('work-surface-assistant').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-setup-card').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/workspace');
     await assertSurfaceButtonsVisibleNoTruncation(
       page,
-      ['assistant-surface-assistant', 'assistant-surface-chat', 'assistant-surface-orchestration', 'assistant-surface-work', 'assistant-surface-inbox'],
+      ['shell-nav-assistant', 'shell-nav-chat', 'shell-nav-orchestration', 'shell-nav-work', 'shell-nav-inbox'],
       'Real Hub /workspace 5-surface topbar',
     );
 
@@ -1475,7 +1475,7 @@ async function main() {
     assert.equal(bridgeA.dispatchedOrchestrations.length, dispatchesBeforeRoutes, 'unsolicited Bridge dispatch on current route proposal!');
 
     // Return to /workspace and inspect both routes
-    await page.getByTestId('workspace-assistant-btn').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId(`assistant-route-card-${staleRouteId}`).waitFor({ state: 'visible' });
     await page.getByTestId(`assistant-route-card-${currentRouteId}`).waitFor({ state: 'visible' });
 
@@ -1684,7 +1684,7 @@ async function main() {
     await addNewerSessions('return');
     const beforeReturn = await apiJson(hub.hubURL, ownerAuth.cookie, '/api/sessions');
     assert.equal(beforeReturn.json.sessions.some((session) => session.id === olderOffListSid), false);
-    const returnToChat = () => page.getByTestId('work-surface-chat').click();
+    const returnToChat = () => page.getByTestId('shell-nav-chat').click();
     await expectChatReconnect(returnToChat, olderOffListSid, 'returning to Chat with an off-list session');
     console.log('[pass][REAL HUB+SQLITE] 10c. Returning from Work restored the same off-list chat and transcript');
 

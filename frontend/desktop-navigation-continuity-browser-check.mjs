@@ -1327,7 +1327,7 @@ async function runFullDesktopSuite(browser, baseURL) {
     await fillChatDraft(page, 'Chat draft A2');
 
     // Navigate to Orchestration via real sidebar button
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await page.locator('#orchestration-history [data-run-id="run-a1"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1440x900 Orchestration initial');
 
@@ -1354,7 +1354,7 @@ async function runFullDesktopSuite(browser, baseURL) {
     // ------------------------------------------------------------------------
     console.log('  [2/6] Verifying bidirectional navigation across Chat/Settings/Work/Inbox/Assistant/Orchestration...');
     // Orchestration (run-a2) -> Chat (/)
-    await page.locator('#orchestration-history button', { hasText: 'ProofBuddy' }).click();
+    await page.getByTestId('shell-nav-chat').click();
     await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, 'Orch -> Chat sess-a2');
 
@@ -1364,18 +1364,18 @@ async function runFullDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, 'Chat Settings close sess-a2');
 
     // Chat (sess-a2) -> Work -> Inbox -> Assistant
-    await page.locator('[data-testid="sidebar-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1440x900 Work');
     await assertZeroBackgroundWsOnOtherSurface(fixture, 'Chat -> Work');
 
-    await page.locator('[data-testid="work-nav-inbox"]').click();
-    await page.locator('[data-testid="inbox-nav-assistant"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="shell-nav-inbox"]').click();
+    await page.locator('[data-testid="shell-nav-assistant"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1440x900 Inbox');
     await assertZeroBackgroundWsOnOtherSurface(fixture, 'Work -> Inbox');
 
-    await page.locator('[data-testid="inbox-nav-assistant"]').click();
-    await page.locator('[data-testid="assistant-surface-chat"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="shell-nav-assistant"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1440x900 Assistant');
     await assertZeroBackgroundWsOnOtherSurface(fixture, 'Inbox -> Assistant');
 
@@ -1384,7 +1384,7 @@ async function runFullDesktopSuite(browser, baseURL) {
     fixture.appendChatMessage('sess-a2', 'CHAT_A2_NEW_TAIL_MARKER');
 
     // Assistant -> Chat (/)
-    await page.locator('[data-testid="assistant-surface-chat"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').click();
     await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
     await page.getByText('CHAT_A2_NEW_TAIL_MARKER', { exact: false }).first().waitFor({ state: 'attached' });
     const afterGrowthChatA2 = await assertAnchoredScrollPreserved(
@@ -1415,7 +1415,7 @@ async function runFullDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, 'Switch back to sess-a2');
 
     // Chat (sess-a2) -> Orchestration (/orchestrate -> /orchestrate/runs/run-a2)
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Orch draft A2');
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2Scroll, 'Chat -> Orchestration run-a2');
 
@@ -1425,16 +1425,16 @@ async function runFullDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2Scroll, 'Orch Settings close run-a2');
 
     // Orchestration (run-a2) -> Work -> Inbox -> Assistant -> Chat -> Orchestration
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
     await assertZeroBackgroundWsOnOtherSurface(fixture, 'Orch -> Work');
 
-    await page.locator('[data-testid="work-nav-inbox"]').click();
-    await page.locator('[data-testid="inbox-nav-assistant"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="shell-nav-inbox"]').click();
+    await page.locator('[data-testid="shell-nav-assistant"]').waitFor({ state: 'visible' });
     await assertZeroBackgroundWsOnOtherSurface(fixture, 'Orch -> Work -> Inbox');
 
-    await page.locator('[data-testid="inbox-nav-assistant"]').click();
-    await page.locator('[data-testid="assistant-surface-chat"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="shell-nav-assistant"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').waitFor({ state: 'visible' });
     await assertZeroBackgroundWsOnOtherSurface(fixture, 'Orch -> Work -> Inbox -> Assistant');
 
     // While away from Orchestration, append NEW events to BOTH run-a1 and run-a2!
@@ -1442,12 +1442,12 @@ async function runFullDesktopSuite(browser, baseURL) {
     fixture.appendOrchestrationTurn('run-a2', 'ORCH_A2_NEW_TURN_MARKER');
 
     // Assistant -> Chat (/) -> verify sess-a2 still intact
-    await page.locator('[data-testid="assistant-surface-chat"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').click();
     await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, 'Full loop Chat sess-a2');
 
     // Chat -> Orchestration (/orchestrate)
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Orch draft A2');
     await page.getByText('ORCH_A2_NEW_TURN_MARKER', { exact: false }).first().waitFor({ state: 'attached' });
     const afterGrowthOrchA2 = await assertAnchoredScrollPreserved(
@@ -1478,20 +1478,20 @@ async function runFullDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2Scroll, 'Switch back to run-a2');
 
     // Return to Chat (/) from Orchestration -> STILL restores sess-a2 + draft + scroll!
-    await page.locator('#orchestration-history button', { hasText: 'ProofBuddy' }).click();
+    await page.getByTestId('shell-nav-chat').click();
     await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, 'Orch -> Chat return check');
 
     // Explicit New Run continuity: New Run -> draft -> /work -> /orchestrate -> reload /orchestrate
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Orch draft A2');
     await page.locator('#orchestration-history button', { hasText: 'New Run' }).click();
     await waitUntil(async () => new URL(page.url()).pathname === '/orchestrate', 'New Run must navigate to /orchestrate');
     await fillOrchDraft(page, 'Fresh new run draft');
 
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
-    await page.locator('[data-testid="work-surface-orchestration"]').click();
+    await page.locator('[data-testid="shell-nav-orchestration"]').click();
     await page.locator('#orchestration-history [data-run-id="run-a2"]').waitFor({ state: 'visible' });
     await pause(250);
     assert.equal(new URL(page.url()).pathname, '/orchestrate', 'Returning to /orchestrate must preserve explicit New Run');
@@ -1582,12 +1582,12 @@ async function runFullDesktopSuite(browser, baseURL) {
     // ------------------------------------------------------------------------
     console.log('  [4/6] Verifying gated hydration and stale deleted-target pruning + fallback...');
     // Gate GET /api/orchestrations/run-a2 during /work -> /orchestrate
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
 
     const wsBeforeGated = fixture.wsConnections.length;
     const runGate = fixture.gateRunDetail('run-a2');
-    await page.locator('[data-testid="work-surface-orchestration"]').click();
+    await page.locator('[data-testid="shell-nav-orchestration"]').click();
     await runGate.waitUntilHit();
     await pause(120);
 
@@ -1613,11 +1613,11 @@ async function runFullDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2Scroll, 'Post-gate run-a2 hydration');
 
     // Stale deleted Orchestration target pruning: delete run-a2 while away -> /orchestrate falls back to run-a1
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
     fixture.deleteRun('run-a2');
 
-    await page.locator('[data-testid="work-surface-orchestration"]').click();
+    await page.locator('[data-testid="shell-nav-orchestration"]').click();
     await waitForOrchRunReady(page, 'run-a1', 'Alpha Run One', 'Orch draft A1');
     await assertFollowLatestAtBottom(page, ORCH_SCROLL_SELECTOR, 'ORCH_A1_NEW_TURN_MARKER', 'Pruned run-a2 fallback -> run-a1');
     const storageAfterOrchPrune = await readLocalStorageSnapshot(page);
@@ -1629,9 +1629,9 @@ async function runFullDesktopSuite(browser, baseURL) {
 
     // Restore run-a2 and re-anchor it for Check 5
     fixture.restoreRun('run-a2');
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
-    await page.locator('[data-testid="work-surface-orchestration"]').click();
+    await page.locator('[data-testid="shell-nav-orchestration"]').click();
     await waitForOrchRunReady(page, 'run-a1', 'Alpha Run One');
     await selectOrchRun(page, 'run-a2', 'Alpha Run Two');
     await assertFollowLatestAtBottom(page, ORCH_SCROLL_SELECTOR, 'ORCH_A2_NEW_TURN_MARKER', 'Restored run-a2 before re-anchor');
@@ -1640,11 +1640,11 @@ async function runFullDesktopSuite(browser, baseURL) {
     const orchA2ScrollRestored = await readScrollMetrics(page, ORCH_SCROLL_SELECTOR);
 
     // Stale deleted Chat target pruning: delete sess-a2 while away -> / falls back to sess-a1
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
     fixture.deleteSession('sess-a2');
 
-    await page.locator('[data-testid="work-surface-chat"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').click();
     await waitForChatReady(page, 'sess-a1', 'Chat draft A1');
     await assertFollowLatestAtBottom(page, CHAT_SCROLL_SELECTOR, 'CHAT_A1_NEW_TAIL_MARKER', 'Pruned sess-a2 fallback -> sess-a1');
     const storageAfterChatPrune = await readLocalStorageSnapshot(page);
@@ -1656,9 +1656,9 @@ async function runFullDesktopSuite(browser, baseURL) {
 
     // Restore sess-a2 and re-anchor it for Check 5
     fixture.restoreSession('sess-a2');
-    await page.locator('[data-testid="sidebar-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
-    await page.locator('[data-testid="work-surface-chat"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').click();
     await waitForChatReady(page, 'sess-a1');
     await selectChatSession(page, 'sess-a2');
     await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
@@ -1700,11 +1700,11 @@ async function runFullDesktopSuite(browser, baseURL) {
     await waitForChatReady(page, 'sess-a2', 'Chat draft A2');
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2ScrollRestored, 'Back-test start on /');
 
-    await page.locator('[data-testid="sidebar-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/work');
 
-    await page.locator('[data-testid="work-surface-orchestration"]').click();
+    await page.locator('[data-testid="shell-nav-orchestration"]').click();
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Orch draft A2');
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2ScrollRestored, 'Back-test arrived at run-a2');
 
@@ -1787,7 +1787,7 @@ async function runFullDesktopSuite(browser, baseURL) {
     await fillChatDraft(page, 'Chat draft B1');
 
     // Navigate to /orchestrate as user-b: MUST NOT fetch user-a's run-a2 or see user-a's draft!
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await page.locator('#orchestration-history [data-run-id="run-b1"]').waitFor({ state: 'visible' });
     await pause(250);
     assert.equal(
@@ -1819,7 +1819,7 @@ async function runFullDesktopSuite(browser, baseURL) {
     await page.goto(`${baseURL}/orchestrate`, { waitUntil: 'domcontentloaded' });
     await waitForOrchRunReady(page, 'run-b1', 'Beta Run One', 'Orch draft B1');
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchB1Scroll, 'User B reload /orchestrate -> run-b1');
-    await page.locator('#orchestration-history button', { hasText: 'ProofBuddy' }).click();
+    await page.getByTestId('shell-nav-chat').click();
     await waitForChatReady(page, 'sess-b1', 'Chat draft B1');
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatB1Scroll, 'User B Chat preserved across same-account nav');
 
@@ -2057,7 +2057,7 @@ async function runCompactDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, '1024x768 Chat Settings close');
 
     // Chat -> Orchestration -> two runs
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await ensureOrchHistoryVisible(page);
     await page.locator('#orchestration-history [data-run-id="run-a1"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1024x768 Orchestration initial');
@@ -2082,18 +2082,18 @@ async function runCompactDesktopSuite(browser, baseURL) {
 
     // Bidirectional navigation across Work, Inbox, Assistant with new messages & events appended while away
     await ensureOrchHistoryVisible(page);
-    await page.locator('[data-testid="orchestration-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1024x768 Work');
     await assertZeroBackgroundWsOnOtherSurface(fixture, '1024x768 Work');
 
-    await page.locator('[data-testid="work-nav-inbox"]').click();
-    await page.locator('[data-testid="inbox-nav-assistant"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="shell-nav-inbox"]').click();
+    await page.locator('[data-testid="shell-nav-assistant"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1024x768 Inbox');
     await assertZeroBackgroundWsOnOtherSurface(fixture, '1024x768 Inbox');
 
-    await page.locator('[data-testid="inbox-nav-assistant"]').click();
-    await page.locator('[data-testid="assistant-surface-chat"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="shell-nav-assistant"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '1024x768 Assistant');
     await assertZeroBackgroundWsOnOtherSurface(fixture, '1024x768 Assistant');
 
@@ -2103,7 +2103,7 @@ async function runCompactDesktopSuite(browser, baseURL) {
     fixture.appendOrchestrationTurn('run-a2', 'COMPACT_ORCH_A2_NEW');
 
     // Assistant -> Chat (/) -> check anchored sess-a2 + follow-latest sess-a1 + back to sess-a2
-    await page.locator('[data-testid="assistant-surface-chat"]').click();
+    await page.locator('[data-testid="shell-nav-chat"]').click();
     await waitForChatReady(page, 'sess-a2', 'Compact Chat A2');
     await assertNoHorizontalOverflow(page, '1024x768 Chat returned');
     await assertAnchoredScrollPreserved(
@@ -2123,7 +2123,7 @@ async function runCompactDesktopSuite(browser, baseURL) {
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, '1024x768 Chat back to sess-a2');
 
     // Chat -> Orchestration -> check anchored run-a2 + follow-latest run-a1 + back to run-a2
-    await page.locator('button', { hasText: 'Orchestration' }).first().click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Compact Orch A2');
     await assertNoHorizontalOverflow(page, '1024x768 Orch returned');
     await assertAnchoredScrollPreserved(
@@ -2172,9 +2172,9 @@ async function runCompactDesktopSuite(browser, baseURL) {
     await waitForChatReady(page, 'sess-a2', 'Compact Chat A2');
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, chatA2Scroll, '1024x768 reload /');
 
-    await page.locator('[data-testid="sidebar-work-btn"]').click();
+    await page.locator('[data-testid="shell-nav-work"]').click();
     await page.locator('[data-testid="work-workspace"]').waitFor({ state: 'visible' });
-    await page.locator('[data-testid="work-surface-orchestration"]').click();
+    await page.locator('[data-testid="shell-nav-orchestration"]').click();
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two', 'Compact Orch A2');
     await assertAnchoredScrollPreserved(page, ORCH_SCROLL_SELECTOR, orchA2Scroll, '1024x768 Work -> Orch run-a2');
 
@@ -2229,7 +2229,7 @@ async function runRecoveryRegression(browser, baseURL, viewport) {
     await fillChatDraft(page, 'Restored only after Chat history');
     await scrollContainerToAnchorIndex(page, CHAT_SCROLL_SELECTOR, 7, 14);
     const before = await readScrollMetrics(page, CHAT_SCROLL_SELECTOR);
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await work.waitFor();
     const listStarted = createGate();
     const releaseList = createGate();
@@ -2239,9 +2239,9 @@ async function runRecoveryRegression(browser, baseURL, viewport) {
       await route.fallback();
     }, { times: 1 });
     const socketCount = fixture.wsConnections.length;
-    await page.getByTestId('work-surface-chat').click();
+    await page.getByTestId('shell-nav-chat').click();
     await listStarted.promise;
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await work.waitFor();
     const completedListRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions');
     releaseList.release();
@@ -2256,7 +2256,7 @@ async function runRecoveryRegression(browser, baseURL, viewport) {
       await releaseHistory.promise;
       await route.fallback();
     }, { times: 1 });
-    await page.getByTestId('work-surface-chat').click();
+    await page.getByTestId('shell-nav-chat').click();
     await historyStarted.promise;
     const composer = page.locator('main form textarea');
     assert.equal(await composer.isDisabled(), true);
@@ -2266,11 +2266,11 @@ async function runRecoveryRegression(browser, baseURL, viewport) {
     await assertAnchoredScrollPreserved(page, CHAT_SCROLL_SELECTOR, before, 'leaving during refresh preserves the saved chat');
 
     // A legacy Hub may omit the remembered session from both supported reads.
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await work.waitFor();
     fixture.deleteSession('sess-a2');
     await page.route('**/api/sessions/sess-a2', (route) => route.fulfill({ status: 405 }));
-    await page.getByTestId('work-surface-chat').click();
+    await page.getByTestId('shell-nav-chat').click();
     await waitForChatReady(page, 'sess-a1');
     assert.equal(page.url(), `${baseURL}/`, 'legacy lookup must retain normal Chat navigation');
     await page.unroute('**/api/sessions/sess-a2');
@@ -2278,10 +2278,10 @@ async function runRecoveryRegression(browser, baseURL, viewport) {
 
     await page.goto(`${baseURL}/orchestrate/runs/run-a2`);
     await waitForOrchRunReady(page, 'run-a2', 'Alpha Run Two');
-    await page.getByTestId('orchestration-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await work.waitFor();
     await page.route('**/api/orchestrations/run-a2', (route) => route.fulfill({ status: 503, json: { message: 'Unavailable' } }), { times: 1 });
-    await page.getByTestId('work-surface-orchestration').click();
+    await page.getByTestId('shell-nav-orchestration').click();
     const unresolved = page.getByTestId('orchestration-deeplink-unresolved');
     await unresolved.waitFor();
     assert.equal(await unresolved.getAttribute('data-requested-run-id'), 'run-a2');

@@ -1207,7 +1207,7 @@ async function main() {
     assert.equal(otherInbox.status, 200);
     assert.deepEqual(otherInbox.json.scheduleIssues, []);
 
-    await page.getByTestId('work-nav-inbox').click();
+    await page.getByTestId('shell-nav-inbox').click();
     const issueLink = page.getByTestId(`inbox-open-schedule-issue-${blockedOccId}`);
     await issueLink.waitFor({ state: 'visible' });
     await issueLink.click();

@@ -5,20 +5,13 @@ import {
   Check,
   Copy,
   ExternalLink,
-  FolderKanban,
-  GitBranch,
-  Globe,
-  Inbox,
-  Menu,
   MessageSquare,
-  Moon,
   RefreshCw,
   Route,
   Send,
   Server,
   Sparkles,
   Square,
-  Sun,
   X,
 } from 'lucide-react';
 import type {
@@ -33,7 +26,6 @@ import type {
   UserAccount,
 } from '../lib/types';
 import type { UIText } from '../lib/i18n';
-import { actionInboxNavLabel } from '../lib/actionInboxI18n';
 import {
   listProjectMachines,
   listProjects,
@@ -74,8 +66,7 @@ import {
   startWSHeartbeat,
   waitForOpen,
 } from '../lib/utils';
-import { BrandIcon } from '../components/BrandIcon';
-import { MobileSurface, MobileViewport } from '../components/MobileSurface';
+import { MobileViewport } from '../components/MobileSurface';
 import { ApprovalCard } from '../components/chat/ApprovalCard';
 import { MessageItem, ToolItem } from '../components/chat/MessageItem';
 import { TakeoverHint } from '../components/chat/TakeoverHint';
@@ -151,7 +142,6 @@ export function AssistantWorkspace({
   const zh = language === 'zh';
 
   // Mobile / compact navigation state
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileView, setMobileView] = useState<'chat' | 'routes'>('chat');
 
   // Core workspace data
@@ -1061,11 +1051,6 @@ export function AssistantWorkspace({
     wsRef.current.send(JSON.stringify({ type: 'cancel', sid }));
   };
 
-  const navigateSurface = (target: string) => {
-    setMobileNavOpen(false);
-    navigate(target);
-  };
-
   const connectionStatusText = useMemo(() => {
     if (isGenerating) return activeRun?.status === 'canceling' ? t.stopping : et.assistantChatWaiting;
     if (connectionState === 'connecting') return et.assistantChatConnecting;
@@ -1086,7 +1071,6 @@ export function AssistantWorkspace({
   ]);
 
   const chatPath = assistant ? chatSessionPath(assistant.id) : '/';
-  const surfaceChatLabel = zh ? '单聊' : 'Chat';
 
   return (
     <div
@@ -1095,120 +1079,26 @@ export function AssistantWorkspace({
     >
       <MobileViewport />
 
-      {/* Top Navigation Rail */}
-      <header className="assistant-topbar shrink-0 flex items-center justify-between gap-2 px-3 md:px-4 z-10">
-        <div className="flex items-center gap-2 min-w-0">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="phone-only asst-icon-btn shrink-0 text-muted-foreground"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label={zh ? '切换页面与设置' : 'Navigation and preferences'}
-          >
-            <Menu className="h-5 w-5" />
-          </Button>
-          <div className="flex items-center gap-2 min-w-0 font-medium">
-            <BrandIcon size={22} className="shrink-0" />
-            <span className="text-sm tracking-tight truncate">{et.assistantPageTitle}</span>
-          </div>
+      {/* Clean Top Bar (global surface navigation, theme, language, and settings live in WorkspaceShell) */}
+      <header className="assistant-topbar shrink-0 flex items-center justify-between gap-2 px-3 md:px-5 z-10">
+        <div className="flex items-center gap-2.5 min-w-0 font-medium">
+          <Sparkles className="h-4 w-4 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+          <span className="text-sm font-semibold tracking-tight truncate">{et.assistantPageTitle}</span>
+          {assistant && boundMachine && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  boundMachine.online ? 'bg-emerald-500' : 'bg-amber-500',
+                )}
+                aria-hidden="true"
+              />
+              <span className="truncate max-w-[160px]">{boundMachine.name || boundMachine.hostname}</span>
+              <span className="opacity-60">·</span>
+              <span>{runtimeDisplayLabel(assistant.runtime, language)}</span>
+            </span>
+          )}
         </div>
-
-        {/* Desktop inline switcher + controls; becomes full-screen MobileSurface drawer on phone */}
-        <MobileSurface
-          open={mobileNavOpen}
-          onClose={() => setMobileNavOpen(false)}
-          title={et.assistantPageTitle}
-          closeLabel={et.close}
-          className="flex items-center gap-2 shrink-0"
-          bodyClassName="flex flex-col gap-3 p-4"
-        >
-          <nav
-            aria-label={zh ? '工作台切换' : 'Workbench surfaces'}
-            className="asst-surface-switcher flex-col md:flex-row w-full md:w-auto"
-          >
-            <button
-              type="button"
-              className="asst-surface-btn w-full md:w-auto"
-              data-active="true"
-              aria-current="page"
-              onClick={() => navigateSurface('/workspace')}
-              data-testid="assistant-surface-assistant"
-            >
-              <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span>{t.assistant}</span>
-            </button>
-            <button
-              type="button"
-              className="asst-surface-btn w-full md:w-auto"
-              data-active="false"
-              onClick={() => navigateSurface('/')}
-              data-testid="assistant-surface-chat"
-            >
-              <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-              <span>{surfaceChatLabel}</span>
-            </button>
-            <button
-              type="button"
-              className="asst-surface-btn w-full md:w-auto"
-              data-active="false"
-              onClick={() => navigateSurface('/orchestrate')}
-              data-testid="assistant-surface-orchestration"
-            >
-              <GitBranch className="h-3.5 w-3.5 shrink-0" />
-              <span>{t.orchestration}</span>
-            </button>
-            <button
-              type="button"
-              className="asst-surface-btn w-full md:w-auto"
-              data-active="false"
-              onClick={() => navigateSurface('/work')}
-              data-testid="assistant-surface-work"
-            >
-              <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-              <span>{t.work}</span>
-            </button>
-            <button
-              type="button"
-              className="asst-surface-btn w-full md:w-auto"
-              data-active="false"
-              onClick={() => navigateSurface('/inbox')}
-              data-testid="assistant-surface-inbox"
-            >
-              <Inbox className="h-3.5 w-3.5 shrink-0" />
-              <span>{actionInboxNavLabel(language)}</span>
-            </button>
-          </nav>
-
-          <div className="flex items-center gap-1.5 w-full md:w-auto">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 text-xs text-muted-foreground flex-1 md:flex-none"
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              aria-label={t.theme}
-              title={isDarkMode ? t.light : t.dark}
-              data-testid="assistant-theme-btn"
-            >
-              {isDarkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              <span className="md:hidden">{isDarkMode ? t.light : t.dark}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 text-xs text-muted-foreground flex-1 md:flex-none"
-              onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}
-              aria-label={t.language}
-              title={language === 'zh' ? 'English' : '中文'}
-              data-testid="assistant-lang-btn"
-            >
-              <Globe className="h-3.5 w-3.5" />
-              <span>{language === 'zh' ? 'EN' : '中文'}</span>
-            </Button>
-          </div>
-        </MobileSurface>
 
         <Button
           type="button"
