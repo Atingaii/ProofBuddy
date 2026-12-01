@@ -72,8 +72,10 @@ stderr until cancellation or the exit timeout to preserve the provider error.
 The stdout reader has an exit deadline and closes when the last turn releases
 it. On Linux and macOS, the Bridge observes the leader's exit and cleans up
 the group while the leader's PID is reserved. It reaps the leader afterward.
-Cancellation stops the active reader. Reopening an exited slot verifies the
-saved transcript before launching the next process.
+Cancellation stops the active reader. Reopening an exited slot waits for
+group cleanup and verifies the saved transcript before launching the next
+process. The Bridge clears buffered stderr when it starts a turn on a reused
+process.
 
 Active-writer, transport, and missing-final retries have separate counters. An
 active-writer response cannot be merged with stream recovery because Codex

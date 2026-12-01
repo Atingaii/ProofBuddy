@@ -63,6 +63,12 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
 func claudeSessionExited(claude *orchestrationClaudeSession) bool {
 	if claude == nil || claude.exited == nil {
 		return false
@@ -75,11 +81,14 @@ func claudeSessionExited(claude *orchestrationClaudeSession) bool {
 	}
 }
 
-func (claude *orchestrationClaudeSession) waitForExit(ctx context.Context) {
+func (claude *orchestrationClaudeSession) waitForExit(ctx context.Context) error {
 	select {
 	case <-claude.reaped:
+		return nil
 	case <-ctx.Done():
+		return ctx.Err()
 	case <-time.After(10 * time.Second):
+		return errors.New("timed out cleaning up the previous Claude process")
 	}
 }
 
@@ -91,6 +100,7 @@ func (claude *orchestrationClaudeSession) beginTurn() bool {
 	if claudeSessionExited(claude) {
 		return false
 	}
+	claude.stderr.Reset()
 	claude.stdoutTurns++
 	return true
 }
@@ -125,7 +135,7 @@ func (claude *orchestrationClaudeSession) close(ctx context.Context) {
 	_ = claude.stdoutPipe.Close()
 	_ = claude.stderrPipe.Close()
 	claude.stopGroup()
-	claude.waitForExit(ctx)
+	_ = claude.waitForExit(ctx)
 	if claude.release != nil {
 		claude.release()
 	}
@@ -178,14 +188,33 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 	if err != nil {
 		return "", nil, "claude-profile-error", err
 	}
+	var claude *orchestrationClaudeSession
 	session.mu.Lock()
-	if err := ctx.Err(); err != nil {
-		session.mu.Unlock()
-		return "", nil, "claude-interactive-error", err
+	for {
+		if err := ctx.Err(); err != nil {
+			session.mu.Unlock()
+			return "", nil, "claude-interactive-error", err
+		}
+		claude = session.claudeSessionLocked(workerSlot)
+		if claude == nil || claude.beginTurn() {
+			break
+		}
+		select {
+		case <-claude.reaped:
+			claude = nil
+		default:
+			// Group cleanup may still be finishing after leader exit.
+			session.mu.Unlock()
+			if err := claude.waitForExit(ctx); err != nil {
+				return "", nil, "claude-interactive-error", err
+			}
+			session.mu.Lock()
+			continue
+		}
+		break
 	}
-	claude := session.claudeSessionLocked(workerSlot)
 	transcriptMissing := false
-	if claude == nil || !claude.beginTurn() {
+	if claude == nil {
 		// A new process needs the actual transcript even if the last turn
 		// completed successfully in an earlier process.
 		if state.claudeStarted(workerSlot) {

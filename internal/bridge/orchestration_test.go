@@ -2331,6 +2331,109 @@ func TestClaudeInteractivePreservesCapacityErrorWhenPromptWriteFails(t *testing.
 	}
 }
 
+func TestClaudeInteractiveWaitsForPreviousGroupCleanup(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/bin/sh
+touch launched
+IFS= read -r prompt
+printf '%s\n' '{"type":"result","result":"replacement ready"}'
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_wait_for_cleanup"
+	native := manager.nativeSession(runID, workspace)
+	exited := make(chan struct{})
+	close(exited)
+	previous := &orchestrationClaudeSession{exited: exited, reaped: make(chan struct{})}
+	native.mu.Lock()
+	native.setClaudeSessionLocked(orchestrationClaudeDefaultSlot, previous)
+	native.mu.Unlock()
+	t.Cleanup(func() {
+		native.mu.Lock()
+		if native.claudeSessionLocked(orchestrationClaudeDefaultSlot) == previous {
+			native.setClaudeSessionLocked(orchestrationClaudeDefaultSlot, nil)
+		}
+		native.mu.Unlock()
+		native.close()
+	})
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _, _, err := manager.runClaudeInteractive(ctx, payload, "turn_1", "implementer", "wait", state)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for the old group returned %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "launched")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement launched before cleanup: %v", err)
+	}
+	close(previous.reaped)
+	content, _, _, err := manager.runClaudeInteractive(context.Background(), payload, "turn_2", "implementer", "start", state)
+	if err != nil || content != "replacement ready" {
+		t.Fatalf("replacement result = %q, %v", content, err)
+	}
+}
+
+func TestClaudeInteractiveScopesStderrOnReuse(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/usr/bin/env python3
+import os
+import signal
+import sys
+
+sys.stdin.readline()
+os.close(0)
+print("Selected model is at capacity. Please try a different model.", file=sys.stderr, flush=True)
+os.close(2)
+print('{"type":"result","result":"first turn completed"}', flush=True)
+signal.pause()
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_stderr_reuse"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	content, _, _, err := manager.runClaudeInteractive(context.Background(), payload, "turn_1", "implementer", "first", state)
+	if err != nil || content != "first turn completed" {
+		t.Fatalf("first result = %q, %v", content, err)
+	}
+	native.mu.Lock()
+	session := native.claudeSessionLocked(orchestrationClaudeDefaultSlot)
+	native.mu.Unlock()
+	select {
+	case <-session.stderrDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first turn stderr was not drained")
+	}
+	if !strings.Contains(session.stderr.String(), "at capacity") {
+		t.Fatal("fixture did not buffer the first turn warning")
+	}
+	_, _, _, err = manager.runClaudeInteractive(context.Background(), payload, "turn_2", "implementer", "second", state)
+	if !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("second turn did not report the current pipe error: %v", err)
+	}
+}
+
 func TestClaudeInteractiveCancellationStopsErrorDrain(t *testing.T) {
 	workspace := t.TempDir()
 	claudePath := filepath.Join(workspace, "claude")
