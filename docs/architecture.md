@@ -111,6 +111,10 @@ persisted messages/runs, and receives any in-flight assistant buffer from
 `internal/hub/ws_browser.go:handleBrowserWS`.
 The Bridge can signal a bounded transcript in `prompt_complete`. The Hub
 validates the turn identity and sends browsers the same completion it stores.
+When a canceled Codex Chat turn has observed its first native thread, the Bridge
+can include that ID in its cancellation receipt. The Hub settles the matching
+run and its first thread binding in one SQLite transaction. See
+[ADR 049](adr/049-chat-native-binding-on-cancel.md).
 
 For orchestration, a transient reverse Bridge WebSocket loss is transport state,
 not task cancellation. `internal/bridge/client.go:connectOnce` detaches the

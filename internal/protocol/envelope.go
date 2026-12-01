@@ -327,11 +327,12 @@ type PromptCompletePayload struct {
 }
 
 type ErrorPayload struct {
-	Message  string          `json:"message"`
-	Code     string          `json:"code,omitempty"`
-	RunID    string          `json:"runId,omitempty"`
-	PromptID string          `json:"promptId,omitempty"`
-	Usage    json.RawMessage `json:"usage,omitempty"`
+	Message               string          `json:"message"`
+	Code                  string          `json:"code,omitempty"`
+	RunID                 string          `json:"runId,omitempty"`
+	PromptID              string          `json:"promptId,omitempty"`
+	Usage                 json.RawMessage `json:"usage,omitempty"`
+	CanceledCodexThreadID string          `json:"canceledCodexThreadId,omitempty"`
 }
 
 type ApprovalRequestPayload struct {

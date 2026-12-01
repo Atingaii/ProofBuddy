@@ -61,6 +61,46 @@ func (s *Store) FailActiveChatRun(ctx context.Context, sessionID, runID, status,
 	return updated > 0, err
 }
 
+type ChatRunCancellation struct {
+	PromptID       string
+	Reason         string
+	UsageJSON      string
+	ObservedThread string
+}
+
+func (s *Store) CancelActiveChatRun(ctx context.Context, sessionID, runID string, receipt ChatRunCancellation) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().Unix()
+	result, err := tx.ExecContext(ctx, `
+		UPDATE runs SET status = ?, error = ?, usage_json = ?, finished_at = ?, updated_at = ?
+		WHERE id = ? AND session_id = ? AND prompt_id = ? AND status IN ('queued','running')
+	`, RunCanceled, nullString(receipt.Reason), nullString(receipt.UsageJSON), now, now, runID, sessionID, receipt.PromptID)
+	if err != nil {
+		return false, err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, err
+	}
+	if receipt.ObservedThread != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET remote_thread_id = ?, updated_at = ?
+			WHERE id = ? AND COALESCE(runtime, '') = '' AND COALESCE(remote_thread_id, '') = ''
+		`, receipt.ObservedThread, now, sessionID); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ListChatUsageRuns reads only the terminal run snapshots. Assistant message
 // copies of the same usage are intentionally excluded.
 func (s *Store) ListChatUsageRuns(ctx context.Context, sessionID string, beforeCreatedAt int64, beforeID string, limit int) ([]Run, error) {

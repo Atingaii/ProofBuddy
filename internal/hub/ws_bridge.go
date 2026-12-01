@@ -555,20 +555,37 @@ func (s *Server) handleBridgeError(ctx context.Context, env protocol.Envelope) b
 		return false
 	}
 	if payload.RunID == "" {
-		return true
+		return payload.CanceledCodexThreadID == ""
 	}
-	status := store.RunFailed
-	if payload.Code == "CANCELED" {
-		status = store.RunCanceled
+	var settled bool
+	if payload.Code == "CANCELED" && payload.CanceledCodexThreadID != "" {
+		if payload.PromptID == "" {
+			return false
+		}
+		threadID := payload.CanceledCodexThreadID
+		if !protocol.ValidNativeCLIIdentity(threadID) {
+			threadID = ""
+		}
+		settled, err = s.store.CancelActiveChatRun(ctx, env.Sid, payload.RunID, store.ChatRunCancellation{
+			PromptID:       payload.PromptID,
+			Reason:         payload.Message,
+			UsageJSON:      string(payload.Usage),
+			ObservedThread: threadID,
+		})
+	} else {
+		status := store.RunFailed
+		if payload.Code == "CANCELED" {
+			status = store.RunCanceled
+		}
+		settled, err = s.store.FailActiveChatRun(ctx, env.Sid, payload.RunID, status, payload.Message, string(payload.Usage))
 	}
-	failed, err := s.store.FailActiveChatRun(ctx, env.Sid, payload.RunID, status, payload.Message, string(payload.Usage))
 	if err != nil {
 		slog.Error("[hub] update run error failed", "run_id", payload.RunID, "error", err)
 	}
-	if failed {
+	if settled {
 		s.clearAssistantBuffer(env.Sid, payload.RunID)
 	}
-	return failed
+	return settled
 }
 
 func (s *Server) updateSessionRemoteThreadBySID(ctx context.Context, sid, remoteThreadID string) error {

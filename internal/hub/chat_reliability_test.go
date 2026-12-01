@@ -224,6 +224,91 @@ func TestChatSettlesOnlyTheMatchingOutputBuffer(t *testing.T) {
 	}
 }
 
+func TestChatCancellationBindsOnlyTheMatchingActiveCodexPrompt(t *testing.T) {
+	s, st := newAuthTestServer(t)
+	session, first := newAssistantBufferRun(t, st, "native-cancel-receipt")
+	ctx := t.Context()
+	receipt := protocol.ErrorPayload{
+		Code: "CANCELED", RunID: first.ID, PromptID: first.PromptID,
+		CanceledCodexThreadID: "first-thread",
+	}
+	receive := func(agentID string, receipt protocol.ErrorPayload) {
+		t.Helper()
+		s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeError, session.ID, receipt))
+	}
+	expect := func(runID, status, threadID string) {
+		t.Helper()
+		gotRun, err := st.RunByID(ctx, runID)
+		if err != nil || gotRun.Status != status {
+			t.Fatalf("run status = %q, want %q (%v)", gotRun.Status, status, err)
+		}
+		gotSession, err := st.SessionByID(ctx, session.ID, session.UserID)
+		if err != nil || gotSession.RemoteThreadID != threadID {
+			t.Fatalf("thread = %q, want %q (%v)", gotSession.RemoteThreadID, threadID, err)
+		}
+	}
+
+	receive("other-bridge", receipt)
+	expect(first.ID, first.Status, "")
+	mismatched := receipt
+	mismatched.PromptID = "other-prompt"
+	receive(session.AgentID, mismatched)
+	expect(first.ID, first.Status, "")
+	mismatched.PromptID = ""
+	receive(session.AgentID, mismatched)
+	expect(first.ID, first.Status, "")
+	receive(session.AgentID, receipt)
+	expect(first.ID, store.RunCanceled, "first-thread")
+
+	second, err := st.CreateRun(ctx, session.ID, "next-prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.CanceledCodexThreadID = "different-thread"
+	receive(session.AgentID, receipt)
+	expect(first.ID, store.RunCanceled, "first-thread")
+	expect(second.ID, second.Status, "first-thread")
+	receipt.RunID, receipt.PromptID = second.ID, second.PromptID
+	receive(session.AgentID, receipt)
+	expect(second.ID, store.RunCanceled, "first-thread")
+}
+
+func TestChatCancellationWithoutValidNativeObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtime, threadID string
+	}{
+		{name: "legacy receipt"},
+		{name: "invalid ID", threadID: "../invalid-thread"},
+		{name: "ACP session", runtime: protocol.ChatRuntimeAntigravity, threadID: "codex-thread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st := newAuthTestServer(t)
+			existing, _ := newAssistantBufferRun(t, st, "cancel-without-binding")
+			ctx := t.Context()
+			session, err := st.CreateSessionWithRuntime(ctx, existing.UserID, existing.AgentID, "Secondary session", tc.runtime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := st.CreateRun(ctx, session.ID, "cancel-prompt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{
+				Code: "CANCELED", RunID: run.ID, PromptID: run.PromptID, CanceledCodexThreadID: tc.threadID,
+			})
+			s.handleBridgeEnvelope(ctx, session.AgentID, frame)
+			gotRun, err := st.RunByID(ctx, run.ID)
+			if err != nil || gotRun.Status != store.RunCanceled {
+				t.Fatalf("cancellation did not settle: %+v, %v", gotRun, err)
+			}
+			gotSession, err := st.SessionByID(ctx, session.ID, session.UserID)
+			if err != nil || gotSession.RemoteThreadID != "" {
+				t.Fatalf("cancellation bound an unverified thread: %q, %v", gotSession.RemoteThreadID, err)
+			}
+		})
+	}
+}
+
 func TestDeleteSessionCascadesAndClosesBridgeSession(t *testing.T) {
 	t.Parallel()
 

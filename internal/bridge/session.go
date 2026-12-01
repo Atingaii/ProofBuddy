@@ -292,17 +292,21 @@ func (m *SessionManager) Prompt(parent context.Context, sid string, payload prot
 	m.mu.Unlock()
 
 	if err != nil {
-		code := "RUNNER_ERROR"
+		payload := protocol.ErrorPayload{
+			Code: "RUNNER_ERROR", Message: err.Error(),
+			RunID: runID, PromptID: promptID, Usage: recognizedChatTurnUsage(result.Usage),
+		}
 		if errors.Is(err, context.Canceled) {
-			code = "CANCELED"
+			payload.Code = "CANCELED"
+			payload.Message = "canceled by user"
+			switch s.runner.(type) {
+			case *CodexExecRunner, *CodexAppServerRunner:
+				if remoteThreadID == "" && runID != "" && promptID != "" && protocol.ValidNativeCLIIdentity(result.RemoteThreadID) {
+					payload.CanceledCodexThreadID = result.RemoteThreadID
+				}
+			}
 		}
-		message := err.Error()
-		if code == "CANCELED" {
-			message = "canceled by user"
-		}
-		m.sendSessionEnvelope(sid, protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{
-			Code: code, Message: message, RunID: runID, PromptID: promptID, Usage: recognizedChatTurnUsage(result.Usage),
-		}))
+		m.sendSessionEnvelope(sid, protocol.MustEnvelope(protocol.TypeError, sid, payload))
 		return
 	}
 	if strings.TrimSpace(result.Content) == "" {
@@ -555,19 +559,11 @@ func (m *SessionManager) AttachOut(out chan<- protocol.Envelope) {
 
 func (m *SessionManager) Cancel(sid, runID, promptID string) {
 	var cancel context.CancelFunc
-	var currentRunID string
-	var currentPromptID string
 	m.mu.Lock()
-	if s := m.sessions[sid]; s != nil {
+	if s := m.sessions[sid]; s != nil &&
+		(runID == "" || s.runID == runID) &&
+		(promptID == "" || s.promptID == promptID) {
 		cancel = s.cancel
-		currentRunID = s.runID
-		currentPromptID = s.promptID
-		if runID == "" {
-			runID = currentRunID
-		}
-		if promptID == "" {
-			promptID = currentPromptID
-		}
 	}
 	m.mu.Unlock()
 	if cancel != nil {

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -22,10 +21,8 @@ const finalNativeMaintenanceTimeout = 5 * time.Second
 const claudeTranscriptStableWait = 2 * time.Second
 const claudeTranscriptStablePoll = 100 * time.Millisecond
 
-var nativeCLIIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-
 func validNativeCLIIdentity(id string) bool {
-	return nativeCLIIdentityPattern.MatchString(id)
+	return protocol.ValidNativeCLIIdentity(id)
 }
 
 func validateOrchestrationNativeCLIIdentities(payload protocol.OrchestrationStartPayload) error {
