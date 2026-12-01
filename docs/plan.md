@@ -1,8 +1,7 @@
 # ProofBuddy Plan
 
-The current expansion is tracked in the
-[14-section multi-agent plan](features/proofbuddy-multi-agent-roadmap.md).
-The phases below record the shipped baseline that the expansion inherits.
+The [14-section multi-agent roadmap](features/proofbuddy-multi-agent-roadmap.md)
+tracks PB-00 through PB-13 and the [implementation order after takeover](features/proofbuddy-multi-agent-roadmap.md#接管后的实施顺序).
 
 Native Mac installation: platform downloads and cross-builds are implemented;
 actual Mac install/link validation remains an operator exit gate. See
@@ -10,17 +9,56 @@ actual Mac install/link validation remains an operator exit gate. See
 
 ## Goal
 
-Let a single user talk from any browser to Codex CLI running on a private machine.
+Help an owner turn requirements into accepted, verifiable work on their own
+machines. They can continue a native conversation, assign work to one runtime or
+a bounded team, and review delivery against an exact code revision. The
+Assistant coordinates authorized work and brings decisions to Inbox. An owner
+can see what ran, why it ran, where it stopped and how to continue it. Approved
+knowledge can inform subsequent work with its source and version intact.
 
-## Resource Budget
+Chat remains a direct entry point. Expose machine selection, collaboration,
+scheduling and knowledge governance when needed. Desktop is the current release
+target. Phone, Android, enterprise connectors and unattended cross-machine work
+have separate acceptance gates.
 
-- One public Hub process and one private Bridge process
-- SQLite with a single open DB connection
-- One reverse WebSocket between Bridge and Hub
-- Native browser UI embedded with `go:embed`
-- No React/Vite runtime, Redis, Postgres, queue, vector store, or file projection
+## Current baseline
 
-## Phases
+- The Go Hub persists authentication, project state, scheduling and evidence in
+  SQLite. It embeds the React/Vite output. Each private Bridge connects over a
+  reverse WebSocket and owns native processes, credentials and workspace access.
+  [Architecture](architecture.md)
+- The 2026-12-01 takeover found the standard site serving `dev-8dc942a92e09`.
+  The product checkpoint `8a9ab9264f19` was on the remote development branch,
+  64 commits ahead of `main` at `9e538062e705`, with zero commits unique to
+  `main`. The merge candidate spans 332 files outside generated static assets.
+  Recheck the live refs and artifact, and review the integration by affected
+  contract before the next merge.
+- Local verification of that checkout passed the Go suite, 33 frontend logic
+  checks and two statistics checks. The compiled Hub with embedded UI and
+  SQLite passed the Work/Assistant browser journey with fixture Bridges. A
+  separate integration test passed with two actual Bridge clients on one host.
+  The live application journey across two physical machines remains open.
+  [Verification record](reviews/proofbuddy-expansion-baseline.md#接管基线复验)
+- Scheduled knowledge review has an isolated desktop and Go acceptance record
+  and is documented as off in production. Cross-machine delivery preflight
+  compares repository identity, commit and root tree. Full offline checkout,
+  cross-machine execution and active native-session migration require their
+  own evidence and authorization.
+- Keep the single-connection SQLite baseline and monitor write wait, job delay
+  and backup recovery. Evaluate Go worker separation, Redis, SQL alternatives
+  or a broker when those measurements justify the operational cost.
+  [Capacity plan](features/proofbuddy-capacity-evolution.md)
+
+The key review boundaries are the task graph's dispatch and native binding
+(`internal/hub/task_graph.go:dispatchReadyTaskGraph`,
+`internal/store/task_graph.go:PreviousTaskNativeBinding`), the SQLite schema
+(`internal/store/store.go:Migrate`), Inbox (`internal/hub/inbox.go:handleInbox`)
+and the workspace handoff check
+(`internal/hub/project_handoff.go:handleProjectHandoffCheck`). Review the
+deployable UI alongside source changes. An earlier PB-12 candidate passed
+source checks before the desktop path reached its embedded bundle.
+
+## Historical foundation phases
 
 | Phase | Target | Status |
 | --- | --- | --- |
@@ -56,6 +94,11 @@ Let a single user talk from any browser to Codex CLI running on a private machin
 | P10.8 | [Lightweight Android host and shared phone presentation](features/android-mobile-redesign.md) | software published 2026-10-08 on codex.sparkon.cn; signed Android 1.1.0 available; actual-device footprint/memory acceptance pending |
 
 ## Engineering Workflow
+
+The [autonomous development and release workflow](dev-workflow.md#autonomous-development-and-release)
+defines the active verification, review and release rules. The
+[reuse ledger](reuse-ledger.md) links the original design reference and pinned
+upstream evidence. The following entries record the earlier MCP introduction.
 
 Implemented on feature branch: [MCP access, verification Skill and submission-level email notifications](features/mcp-skill-task-notifications.md). The 2026-11-06 work implements the 20-tool contract, [ADR-029](adr/029-hub-mcp-and-submission-notifications.md), and [source/document audit](reviews/proofbridge-mcp-current-state.md). Product implementation is under local acceptance; laboratory/VPN deployment has not started. Execution remains on user-owned Bridge endpoints.
 

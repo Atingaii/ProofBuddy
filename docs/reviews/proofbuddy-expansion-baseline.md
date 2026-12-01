@@ -201,3 +201,23 @@ agy Neon XHigh 对 `382905e` 的独立评测确认常态续接并复现退出后
   审查范围为此次发布差异。
 - 预检查验 GitHub origin、本地提交和根树。离线检出还需要子树和文件对象。若打开面板时机器列表的初次请求失败，
   可在面板内刷新重试。本次更新的是标准网站 Hub，两个实体宿主机间的应用联调仍待验收。
+
+## 接管基线复验
+
+2026-12-01 接管时，远端开发分支和本地的业务基线均为 `8a9ab9264f19`。
+远端 `main` 为 `9e538062e705`，`git rev-list --left-right --count origin/main...HEAD`
+在接管提交前返回 `0 64`。开发分支的最近一次业务构建为 `8dc942a92e09`，后续
+`8a9ab92` 只修改文档。公网 `/health` 报告 `dev-8dc942a92e09`。接管只读取线上。
+
+| 验证环境及命令 | 结论与限界 |
+| --- | --- |
+| Linux ARM64，Go 1.25.7，`go test ./... -count=1` | 通过。此前发布候选的竞态和回退结果见上节，这次复验使用常规 Go 套件。 |
+| Node 22.23.5，`npm test`、`npm run test:stats` | 通过。33 项前端逻辑及两项统计检查。 |
+| `USE_EMBEDDED_STATIC=1 npm run test:work-execution-assistant-real-hub` | 通过。浏览器读取编译 Hub 嵌入资源，执行真实登录、同一运行续接、交付验收、知识版本回放和账号切换。Bridge 为协议夹具，SQLite 为临时库。 |
+| `USE_EMBEDDED_STATIC=1 npm run test:project-schedules-real-hub` | 通过。验证计划暂停、补偿、需求版本变化、同一运行续接及定向批次链接，使用编译 Hub、临时 SQLite 和协议夹具 Bridge。 |
+| `TEST_STATIC_DIR=../internal/web/static` 下运行 `test:project-handoff-preflight-browser` 和 `test:scheduled-knowledge-review-browser` | 通过。Playwright 使用已提交静态资源，预检 50 次请求，复核覆盖两档桌面宽度、双语及双主题。HTTP 使用受控夹具。 |
+| `go test ./internal/hub -run '^TestProjectHandoffThroughTwoBridges$' -count=1` | 通过。两套实际 Bridge 客户端和 Git 目录在同一物理机运行。跨实体宿主机的应用验收仍为下一项。 |
+
+下一步按[接管顺序](../features/proofbuddy-multi-agent-roadmap.md#接管后的实施顺序)
+审核累计开发差异，再走 PR、必要 CI 和主分支发布。仓库保留既有安全报告范围。
+接管复验未重新运行全仓安全审查，也未更改线上功能开关。

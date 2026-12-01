@@ -48,6 +48,71 @@ in the user's Codex skills directory, together with its `grilling` dependency.
 Use `$grill-me` for a requirements interview; these user-level skills are not
 bundled in this repository. New Codex turns can discover the installed skills.
 
+## Autonomous development and release
+
+The owner starts each finite `/goal` in a session with an allowed model and
+explicit effort. Begin with [the current product plan](plan.md)
+and the next unmet exit gate in the [roadmap](features/proofbuddy-multi-agent-roadmap.md#接管后的实施顺序).
+Use `pstack:poteto-mode` to select the smallest applicable playbooks. Before
+changing code, verify the branch, immutable base, worktree owners, current
+delegations, remote and deployed revision. Resume existing work on its owned
+slice. For substantive contracts, update the existing ADR or feature design
+before implementing. Keep Go as the backend language and reuse the current
+package and vendor protocol boundaries.
+
+### Development model seats
+
+Use pstack's native `~/.config/pstack/models.md` override on each development
+host. Validate the lead's actual settings and each delegated seat against the
+T3 provider catalog before use.
+
+| Role | Explicit seat |
+| --- | --- |
+| Feature and refactoring, bug fixes, performance, hillclimb, judgment and prose, hardest tasks, how explainer, why synthesizer, reflect judgment/divergent/synthesizer | `codex/gpt-6.2-sol`, `reasoningEffort=xhigh` |
+| How explorer, why investigators, reflect tooling, swarm workers | `antigravity/gemini-4-neon`, `thought_level=xhigh` |
+| Arena runners and cross-judges, architect runners, interrogate reviewers | One explicitly configured seat from each row above |
+
+The user's model policy allows GPT-6.2 Sol High or above and requires Gemini
+4 Neon XHigh. The role configuration pins XHigh for both. Before dispatch,
+check the provider, model ID and effort for each seat, including workers inside
+Antigravity native Swarm and security reviews. Prefer the two different model
+families for major decisions and complex failures. Require provider/task
+evidence before counting a review. If an approved setting is unavailable or
+unverifiable, stop that dispatch and continue eligible independent work. The
+repo rule overrides inherited settings, dynamic model or effort selection and
+fallback described in generic pstack skills. The native override configures
+roles. Model enforcement depends on these explicit dispatch checks. Keep the
+development policy separate from the product's configurable runtime directory.
+
+### Slice, merge and deploy
+
+1. Take the next independent, reviewable slice. Verify observable behavior with
+   [$verify-proofbuddy](../.agents/skills/verify-proofbuddy/SKILL.md), then run
+   the affected package and UI regressions. If frontend source changed, build
+   and test the same embedded assets the release will serve. Update the
+   affected feature and the recorded evidence. Use the R6 commit format.
+2. Commit and push each accepted slice promptly to the development branch.
+   Open or update its PR to `main` when that slice is ready. Run focused checks
+   locally for interim changes and the full suite for release candidates,
+   compatibility changes or mandatory checks. Honor branch protection and
+   required review/CI. Keep existing PR and main triggers. Use the current
+   official Codex Security plugin for the defensive audit of the final source
+   and record the plugin version, immutable scope, disposition and gaps.
+3. Confirm the tested source and committed embedded UI match the exact merged
+   candidate. Validate any differences introduced by merging. Build its
+   host-architecture Hub, back up and verify SQLite, and preserve the previous
+   artifact. Deploy accepted product milestones to the authorized standard
+   site. Verify public build identity, health, active asset hashes and the
+   changed journey using the authorized scope. Record the tested rollback
+   boundary. See [deployment scope](deployment.md#default-deployment-scope).
+4. Keep requirements and boundaries in the roadmap and feature/ADR docs.
+   Record the latest verified commit, evidence links, live revision, outstanding
+   approvals and the next gate in the existing roadmap or Trellis task when
+   active. Record limits such as fixture Bridges, read-only health checks or
+   unsupported targets. Keep credentials, unredacted traces and environment
+   secrets out of Git. Recover from these records and the live Git/T3 state
+   after a context change.
+
 ## Additional Administrators
 
 The bootstrap username remains an administrator. To grant the same privileges

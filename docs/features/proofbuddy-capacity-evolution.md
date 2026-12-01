@@ -43,6 +43,11 @@ Go 为后端主语言。Hub、Bridge、调度器、消息生产者和业务消�
    [RabbitMQ quorum queue](https://www.rabbitmq.com/docs/quorum-queues) ·
    [RocketMQ 延迟消息](https://rocketmq.apache.org/docs/featureBehavior/02delaymessage/) ·
    [RocketMQ 消费重试](https://rocketmq.apache.org/docs/featureBehavior/10consumerretrypolicy/)
+   如果需求局限于同库事务入队和 Go 后台作业，也评估 River。它以 PostgreSQL 为主，
+   SQLite 驱动基于现用的 `modernc.org/sqlite`，上游仍标为实验性。
+   试点需比较现有调度的补偿、恢复、事务边界与 SQLite 单写压力，并核对 MPL-2.0
+   和持久定时等 Pro 能力的边界。[SQLite 驱动](https://riverqueue.com/docs/sqlite) ·
+   [River 仓库](https://github.com/riverqueue/river)
 4. **MySQL 或 PostgreSQL 接管权威业务数据。** 如果数据库写入、备份窗口或多个 Hub 的
    写入需要超出 SQLite 的能力，在同一套数据和压测下对两种方案做选型，只迁移到选中的
    一种。验证索引、时间和字符串比较规则、唯一约束、外键、事务隔离以及死锁重试。

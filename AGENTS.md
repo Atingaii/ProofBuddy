@@ -15,18 +15,22 @@ Session/task auto-commit is disabled; retain the commit contract in R6.
 
 ## Positioning
 
-Single-user remote access, from any browser, to Codex and Claude Code CLIs
-running on a private machine. Two surfaces: 1:1 chat with a single CLI, and
-multi-CLI orchestration that relays turns between one long-lived native Codex
-session and one long-lived native Claude Code session (with opt-in formal-proof
-prompt guidance). The public Hub is only a transport, auth, static UI, and SQLite
-persistence layer. The private Bridge owns workspace access and model
-credentials.
+ProofBuddy is a workbench for continuing native AI sessions and delivering
+reviewed project work on user-owned machines. Chat, orchestration, Work,
+Assistant and Inbox share persistent identities and approval rules. The Go Hub
+owns authentication, scheduling, the embedded UI and durable records. The
+private Bridge owns workspace access, native processes and model credentials.
+See [product and roadmap](docs/plan.md), [architecture](docs/architecture.md)
+and [project work](docs/features/project-work.md).
 
-Optional Antigravity and OpenCode ACP chat and versioned collaboration
-templates use the same Bridge. Project tasks keep their requirement revision,
-input snapshot and bound orchestration run. See [architecture](docs/architecture.md)
-and [project work](docs/features/project-work.md) for the execution contracts.
+## Autonomous development
+
+Use the [development and release workflow](docs/dev-workflow.md#autonomous-development-and-release)
+and `$verify-proofbuddy` after the owner starts a Goal. Pin every development
+agent, worker and reviewer to GPT-6.2 Sol High or above, or Gemini 4 Neon XHigh.
+Use explicit provider, model and effort settings. Block dispatch when the
+approved seat or its effort cannot be confirmed. This rule overrides Skill
+defaults, inherited settings, dynamic effort and fallback.
 
 ## Core Decisions
 
