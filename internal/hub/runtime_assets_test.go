@@ -30,8 +30,20 @@ func TestRuntimeAssetsAuthorizeVersionAndAcknowledgeLatestRevision(t *testing.T)
 	input := map[string]any{"baseRevision": 0, "assets": assets}
 	authedJSON(t, s, other.ID, http.MethodPut, path, input, http.StatusNotFound)
 	first := authedJSON(t, s, uid, http.MethodPut, path, input, http.StatusOK)
-	if first["status"] != "pending" || first["revision"] != float64(1) || len(conn.send) != 1 {
+	if first["status"] != "pending" || first["revision"] != float64(1) || len(conn.send) != 0 {
 		t.Fatalf("first asset write = %#v, frames queued = %d", first, len(conn.send))
+	}
+	conn = testBridgeConn(agent, 4)
+	conn.capabilities.RuntimeAssetSync = protocol.RuntimeAssetSyncVersion
+	conn.capabilities.RuntimeMCPCredentialBinding = true
+	s.pool.RegisterAgent(conn)
+	endpoint, err := st.AgentByID(ctx, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.syncRuntimeAssetsForRegisteredAgent(ctx, endpoint, false)
+	if len(conn.send) != 1 {
+		t.Fatalf("binding-capable Bridge received %d asset frames", len(conn.send))
 	}
 	frame := <-conn.send
 	firstSync, err := protocol.Decode[protocol.RuntimeAssetsSyncPayload](frame)

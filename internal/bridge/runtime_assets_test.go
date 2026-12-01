@@ -14,6 +14,7 @@ func TestRuntimeAssetsPersistAtomicallyAndKeepLocalCredentialsOutOfFiles(t *test
 	cfg := config.Default()
 	cfg.Bridge.MachineIDFile = filepath.Join(t.TempDir(), "machine-id")
 	t.Setenv("PROOFBUDDY_MCP_TEAM", "fixture-local-value")
+	t.Setenv("PROOFBUDDY_MCP_TEAM_URL", "https://example.invalid/mcp")
 	assets := protocol.RuntimeAssets{
 		MCPServers: []protocol.RuntimeMCPServer{{ID: "team", URL: "https://example.invalid/mcp", BearerEnv: "PROOFBUDDY_MCP_TEAM"}},
 		Skills:     []protocol.RuntimeSkill{{ID: "team-guide", Markdown: "---\nname: Team guide\ndescription: Review style\n---\nKnown version one."}},
@@ -36,6 +37,12 @@ func TestRuntimeAssetsPersistAtomicallyAndKeepLocalCredentialsOutOfFiles(t *test
 	saved, err := os.ReadFile(filepath.Join(runtimeAssetsRoot(&cfg), "active.json"))
 	if err != nil || strings.Contains(string(saved), "fixture-local-value") {
 		t.Fatalf("credentials entered runtime asset JSON or read failed: %v", err)
+	}
+	changedEndpoint := protocol.RuntimeAssets{MCPServers: []protocol.RuntimeMCPServer{{
+		ID: "team", URL: "https://example.invalid/other", BearerEnv: "PROOFBUDDY_MCP_TEAM",
+	}}}
+	if err := applyRuntimeAssets(&cfg, protocol.RuntimeAssetsSyncPayload{Revision: 2, Digest: changedEndpoint.Digest(), Assets: changedEndpoint}); err == nil {
+		t.Fatal("credential binding accepted a different endpoint")
 	}
 	broken := protocol.RuntimeAssets{MCPServers: []protocol.RuntimeMCPServer{{ID: "new", URL: "https://example.invalid/mcp", BearerEnv: "PROOFBUDDY_MCP_UNSET"}}}
 	if err := applyRuntimeAssets(&cfg, protocol.RuntimeAssetsSyncPayload{Revision: 2, Digest: broken.Digest(), Assets: broken}); err == nil {

@@ -51,7 +51,9 @@ See [ADR 043](adr/043-project-task-submission-receipts.md) and [Project work](fe
 project deliveries into one account-scoped view.
 [Runtime asset sync](features/runtime-asset-sync.md) sends OpenCode-compatible
 MCP and Skill configuration to an owned machine. The Bridge materializes the
-files and resolves credential references from its local environment.
+files and resolves credential references from its local environment. Hub sends
+credential-bearing revisions only to a connection that reports local endpoint
+binding. Bridge requires an exact match with the locally approved MCP address.
 
 Implemented on the MCP feature branch and running locally at `http://127.0.0.1:8088`; laboratory/VPN and public production deployment remain unverified: [MCP + Skill access and task email](features/mcp-skill-task-notifications.md), [ADR-029](adr/029-hub-mcp-and-submission-notifications.md). User-owned Bridges retain workspace execution; Hub adds an authenticated automation entry and submission-level notification outbox. [The local validation record](reviews/proofbridge-mcp-local-validation.md) separates code checks, client calls, Skill loading, proof results and mail delivery. [The source audit](reviews/proofbridge-mcp-current-state.md) records historical wording that must not be mistaken for current implementation facts.
 

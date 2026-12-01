@@ -123,6 +123,9 @@ func runtimeMCPServers(assets protocol.RuntimeAssets) ([]acpMCPServer, error) {
 	for _, item := range assets.MCPServers {
 		server := acpMCPServer{Type: "http", Name: "proofbuddy-" + item.ID, URL: item.URL, Headers: []acpMCPHeader{}}
 		if item.BearerEnv != "" {
+			if os.Getenv(item.BearerEnv+"_URL") != item.URL {
+				return nil, errors.New("the machine-local MCP credential is not bound to this endpoint")
+			}
 			value := os.Getenv(item.BearerEnv)
 			if value == "" || !validRuntimeMCPToken(value) {
 				return nil, errors.New("a machine-local MCP credential reference is missing or invalid")

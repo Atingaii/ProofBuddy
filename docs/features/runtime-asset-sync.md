@@ -11,6 +11,7 @@
 - `GET /api/agents/{agentID}/runtime-assets` 返回 `revision`、`assets: { mcpServers, skills }`、已确认的 `appliedRevision` 和 `status`。
 - `PUT /api/agents/{agentID}/runtime-assets` 要求 `baseRevision` 与完整 `assets` 清单。修改会创建新版本。冲突返回 `409`。拥有的离线机器可以保存配置。
 - Bridge 注册报告 `runtimeAssetSync: 1`。`runtime_assets_sync` 按版本派发，`runtime_assets_ack` 留下摘要和应用结果。首次配置、重复应用、停用及重连均走同一协议。
+- Bridge 通过 `runtimeMcpCredentialBinding` 报告本地地址校验。Hub 对旧 Bridge 保留无凭据配置同步，带凭据的修订等待升级后的 Bridge 接收。
 - MCP 条目含 `id`、`url`、可选 `bearerEnv`。认证引用使用机器上专用于 MCP 的 `PROOFBUDDY_MCP_*` 变量。Skill 条目含 `id`、`markdown`，按 `<id>/SKILL.md` 落盘。两个运行时对象都以 ASCII ID 限定磁盘路径和原生命名。
 - Skill 使用包含 `name`、`description` 及正文的标准 Markdown front matter。受管 MCP 使用 `proofbuddy-` 前缀在 OpenCode 会话里注册。参考 [OpenCode MCP](https://opencode.ai/docs/cli/acp/#mcp-servers) 和 [Skill 配置](https://opencode.ai/docs/skills/#sources)。
 
@@ -23,6 +24,6 @@
 
 ## 审阅问答
 
-**凭据在何处？** `bearerEnv` 由 Bridge 进程读取。配置、日志和回执不包含环境变量值。
+**凭据在何处？** `bearerEnv` 由 Bridge 进程读取。例如引用 `PROOFBUDDY_MCP_TEAM` 时，机器需要同时设置 `PROOFBUDDY_MCP_TEAM_URL` 为该 MCP 的完整地址。使用 HTTPS，或该机器的本地环回 HTTP 地址。Bridge 只在地址精确匹配时添加凭据。升级 Bridge 前可先在它的本地服务环境配置此绑定。绑定缺失或不匹配会拒绝该套认证配置。Hub 配置、日志和回执不包含本地环境变量值。
 
 **任务运行中更新会怎样？** 当前轮次用启动时的快照。适配器在下一次打开同一会话时核验版本。

@@ -485,6 +485,7 @@ func BridgeCapabilities(cfg *config.Config) *protocol.BridgeCapabilities {
 		caps.Chat[protocol.ChatRuntimeOpenCode] = candidate
 		if candidate.Available {
 			caps.RuntimeAssetSync = protocol.RuntimeAssetSyncVersion
+			caps.RuntimeMCPCredentialBinding = true
 		}
 	}
 	caps.Orchestration["claude"] = protocol.BridgeCLICapability{

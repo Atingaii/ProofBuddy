@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/serverutil"
@@ -56,11 +57,14 @@ func (s *Server) dispatchRuntimeAssets(agentID string, state store.RuntimeAssetS
 	if state.Revision <= 0 {
 		return
 	}
-	caps, _ := s.pool.AgentCapabilities(agentID)
-	if caps == nil || caps.RuntimeAssetSync != protocol.RuntimeAssetSyncVersion {
+	requiresBinding := slices.ContainsFunc(state.Assets.MCPServers, func(server protocol.RuntimeMCPServer) bool {
+		return server.BearerEnv != ""
+	})
+	conn := s.pool.runtimeAssetConnection(agentID, requiresBinding)
+	if conn == nil {
 		return
 	}
-	if err := s.pool.SendToAgent(agentID, protocol.MustEnvelope(protocol.TypeRuntimeAssetsSync, "", state.RuntimeAssetsSyncPayload)); err != nil && !errors.Is(err, ErrAgentOffline) {
+	if err := conn.Send(protocol.MustEnvelope(protocol.TypeRuntimeAssetsSync, "", state.RuntimeAssetsSyncPayload)); err != nil && !errors.Is(err, ErrAgentOffline) {
 		slog.Warn("[hub] runtime assets dispatch deferred", "agent_id", agentID, "revision", state.Revision, "error", err)
 	}
 }

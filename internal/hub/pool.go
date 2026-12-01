@@ -97,6 +97,17 @@ func (p *Pool) AgentSupportsUsageLedger(agentID string) bool {
 	return conn != nil && conn.acceptingWork() && conn.capabilities != nil && conn.capabilities.UsageLedger
 }
 
+func (p *Pool) runtimeAssetConnection(agentID string, requiresBinding bool) *BridgeConn {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	conn := p.agents[agentID]
+	if conn == nil || conn.capabilities == nil || conn.capabilities.RuntimeAssetSync != protocol.RuntimeAssetSyncVersion ||
+		(requiresBinding && !conn.capabilities.RuntimeMCPCredentialBinding) {
+		return nil
+	}
+	return conn
+}
+
 func (p *Pool) DisconnectAgent(agentID string) {
 	p.mu.Lock()
 	conn := p.agents[agentID]

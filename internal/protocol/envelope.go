@@ -136,6 +136,8 @@ type BridgeCapabilities struct {
 	RuntimeAssetSync           int                                  `json:"runtimeAssetSync,omitempty"`
 	UsageLedger                bool                                 `json:"usageLedger,omitempty"`
 	ConfigSwitcher             *CLIConfigSwitcherCapability         `json:"configSwitcher,omitempty"`
+	// RuntimeMCPCredentialBinding requires local approval of the credential destination.
+	RuntimeMCPCredentialBinding bool `json:"runtimeMcpCredentialBinding,omitempty"`
 	// IsolatedWorkerProfiles confirms that this Bridge materializes orchestration
 	// slot presets into private native CLI homes. Older Bridges accepted the
 	// payload but used their legacy global configuration path instead.

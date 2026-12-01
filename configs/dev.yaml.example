@@ -37,6 +37,8 @@ hub:
     scheduled-knowledge-review: "off"
 
 bridge:
+  # Managed MCP credentials live in the Bridge service environment. For a
+  # PROOFBUDDY_MCP_TEAM reference, set PROOFBUDDY_MCP_TEAM_URL to its full HTTPS endpoint.
   hub_url: http://127.0.0.1:8088
   token: ""
   token_file: ""

@@ -190,6 +190,7 @@ should list names and point here for detail.
 | `BRIDGE_ACP_CODEX_COMMAND` | Command that launches the Codex ACP adapter | config `bridge.acp.codex_command` |
 | `BRIDGE_ACP_PREFER_NATIVE_RESUME` | Offer a local native `resume` command for ACP sessions | config `bridge.acp.prefer_native_resume` |
 | `BRIDGE_CODEX_PATH` | Codex CLI path used by Bridge | config `bridge.codex_path` |
+| `PROOFBUDDY_MCP_<NAME>` and `PROOFBUDDY_MCP_<NAME>_URL` | Machine-local bearer value and exact HTTPS or loopback HTTP endpoint for a managed MCP entry | [Runtime asset sync](features/runtime-asset-sync.md) |
 | `BRIDGE_CLAUDE_PATH` | Claude Code CLI path used by orchestration | config `bridge.claude_path` |
 | `BRIDGE_MODEL` | Model argument for Codex runner | config `bridge.model` |
 | `BRIDGE_SANDBOX` | Codex sandbox policy | config `bridge.sandbox` |
