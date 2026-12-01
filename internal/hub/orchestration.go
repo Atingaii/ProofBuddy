@@ -1486,14 +1486,11 @@ func (s *Server) startOrchestration(ctx context.Context, run store.Orchestration
 		s.publishDurableOrchestrationStart(ctx, run, event, graph)
 		return nil
 	}
-	event, err := s.store.AddOrchestrationEvent(ctx, message)
+	event, err := s.store.AcceptLegacyOrchestrationPrompt(ctx, message)
 	if err != nil {
 		return err
 	}
 	s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
-	if err := s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationRunning, ""); err != nil {
-		slog.Error("[hub] update orchestration status failed", "run_id", run.ID, "error", err)
-	}
 	payload.PromptSeq = event.Seq
 	if err := s.pool.SendToAgent(run.AgentID, protocol.MustEnvelope(protocol.TypeOrchestrationStart, "", payload)); err != nil {
 		_ = s.store.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationFailed, err.Error())

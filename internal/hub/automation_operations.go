@@ -164,6 +164,9 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 			return defineOrchestrationTaskGraph(payload)
 		})
 	} else {
+		// Project tasks always take the durable path and already hold this lock.
+		s.orchestrationInputMu.Lock()
+		defer s.orchestrationInputMu.Unlock()
 		run, err = s.store.CreateOrchestrationRun(ctx, params)
 	}
 	if err != nil {

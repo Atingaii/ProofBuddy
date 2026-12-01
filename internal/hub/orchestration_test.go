@@ -2150,6 +2150,42 @@ func TestContinueOrchestrationRejectsConcurrentClaims(t *testing.T) {
 	}
 }
 
+func TestLegacyStartKeepsEndpointDeletionSettlement(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	ctx := t.Context()
+	run := createOrchestrationRun(t, st, uid, agentID)
+	conn := nativeUserInputTestAgent(agentID, 1)
+	s.pool.RegisterAgent(conn)
+	defer s.pool.UnregisterAgent(agentID, conn)
+
+	// The endpoint record is already deleted while the old connection is
+	// still draining its outgoing frames.
+	if _, err := st.DeleteAgent(ctx, agentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startOrchestration(ctx, run, orchestrationStartRequest{Prompt: "start"}, nil, false, false); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("start after settlement = %v, want conflict", err)
+	}
+	settled, err := st.OrchestrationRunByID(ctx, run.ID, uid)
+	if err != nil || settled.Status != store.OrchestrationFailed {
+		t.Fatalf("settled run status = %q, error = %v", settled.Status, err)
+	}
+	events, err := st.ListOrchestrationEvents(ctx, run.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Kind == "user.message" {
+			t.Fatal("stale start appended a prompt after endpoint removal")
+		}
+	}
+	select {
+	case frame := <-conn.send:
+		t.Fatalf("stale start enqueued %q after endpoint removal", frame.Type)
+	default:
+	}
+}
+
 func newOrchestrationTestServer(t *testing.T) (*Server, *store.Store, string, string) {
 	t.Helper()
 

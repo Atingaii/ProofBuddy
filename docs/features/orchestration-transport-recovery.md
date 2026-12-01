@@ -43,6 +43,9 @@ persisted events.
    transitions closes an attempt, subsequent events for that attempt leave the
    transcript and native session binding unchanged. Explicit endpoint deletion
    also settles active work in the deletion transaction.
+8. Legacy starts share the endpoint lifecycle lock through enqueue. The first
+   prompt and running status are accepted in one transaction. A settled run
+   cannot accept the prompt or return to running.
 
 ## Implementation
 
@@ -73,6 +76,8 @@ persisted events.
 - A pre-`v0.3.1` endpoint receives an actionable orchestration rejection instead
   of accepting a task it will cancel on the next transient transport loss.
 - A permanently offline Bridge eventually causes a visible failed run.
+- If removal settles a queued legacy run before start, that start records no
+  prompt and dispatches no frame.
 
 ## Reviewer Q&A
 

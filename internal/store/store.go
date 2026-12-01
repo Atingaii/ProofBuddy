@@ -2849,6 +2849,39 @@ func (s *Store) UpdateOrchestrationRunSessionStateWithClaude(ctx context.Context
 	return tx.Commit()
 }
 
+// AcceptLegacyOrchestrationPrompt commits the prompt and start transition together.
+func (s *Store) AcceptLegacyOrchestrationPrompt(ctx context.Context, event OrchestrationEvent) (OrchestrationEvent, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE orchestration_runs SET status = ?, error = NULL, updated_at = ?
+		WHERE id = ? AND status IN (?, ?) AND delete_requested = 0
+		AND EXISTS (SELECT 1 FROM agents WHERE id = orchestration_runs.agent_id AND deleted_at IS NULL)
+	`, OrchestrationRunning, now, event.RunID, OrchestrationQueued, OrchestrationRunning)
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	if n == 0 {
+		return OrchestrationEvent{}, ErrConflict
+	}
+	accepted, err := insertOrchestrationEventTx(ctx, tx, event, now)
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationEvent{}, err
+	}
+	return accepted, nil
+}
+
 func (s *Store) AddOrchestrationEvent(ctx context.Context, event OrchestrationEvent) (OrchestrationEvent, error) {
 	if event.RunID == "" || event.Kind == "" {
 		return OrchestrationEvent{}, errors.New("run id and kind are required")
