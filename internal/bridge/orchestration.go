@@ -31,6 +31,7 @@ type OrchestrationManager struct {
 	liveInputs              map[string]*liveInputMailbox
 	runs                    map[string]*orchestrationRunHandle
 	sessions                map[string]*orchestrationNativeSession
+	claudeProcesses         sync.Map // Native session ID to *claudeProcessReap.
 	output                  chan<- protocol.Envelope
 	pending                 []protocol.Envelope
 	userInputOutbox         *userInputOutbox
@@ -1683,13 +1684,7 @@ func (m *OrchestrationManager) resetNativeInteractiveSessionForContinuation(cli,
 	}
 	session := state.NativeSession
 	if cli == "claude" {
-		session.mu.Lock()
-		claude := session.claudeSessionLocked(workerSlot)
-		session.setClaudeSessionLocked(workerSlot, nil)
-		session.mu.Unlock()
-		if claude != nil {
-			claude.close(context.Background())
-		}
+		m.discardClaudeSession(context.Background(), session, workerSlot, nil, session.runID)
 		return
 	}
 	session.mu.Lock()

@@ -198,7 +198,11 @@ func TestSupervisorIdleTrialRollbackAndSeparateEndpoints(t *testing.T) {
 			}()
 			logText := func() string { b, _ := os.ReadFile(log); return string(b) }
 			if bad == "bad-build" {
-				waitFor(t, func() bool { st, _ := s.readState(); return st.Floor == 2 })
+				// Release rejection and the worker's live marker are independent.
+				waitFor(t, func() bool {
+					st, _ := s.readState()
+					return st.Floor == 2 && strings.Contains(logText(), "live v1")
+				})
 				if strings.Contains(logText(), "start wrong-version") || strings.Count(logText(), "live v1") != 1 {
 					t.Fatal(logText())
 				}
