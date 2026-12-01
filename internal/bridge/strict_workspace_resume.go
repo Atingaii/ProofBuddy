@@ -19,8 +19,7 @@ func strictRuntimeDirectory(workspace string) string {
 }
 
 func importStrictCodexTranscript(privateHome, threadID string) error {
-	legacyHome := firstNonEmptyEnv("CODEX_HOME", "CODEX_CONFIG_HOME")
-	if legacyHome == "" || !validNativeCLIIdentity(threadID) {
+	if !validNativeCLIIdentity(threadID) {
 		return nil
 	}
 	destination, err := os.OpenRoot(filepath.Join(privateHome, ".codex"))
@@ -31,7 +30,11 @@ func importStrictCodexTranscript(privateHome, threadID string) error {
 	if path, err := strictCodexTranscriptPath(destination, threadID); err != nil || path != "" {
 		return err
 	}
-	source, err := os.OpenRoot(expandHome(legacyHome))
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	source, err := os.OpenRoot(legacyCodexStateHome(home))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -90,7 +93,7 @@ func importStrictClaudeTranscript(cfg *config.Config, cwd, sessionID string) (st
 	if err != nil {
 		return "", err
 	}
-	if firstNonEmptyEnv("CLAUDE_CONFIG_DIR", "CLAUDE_HOME") == "" || !validNativeCLIIdentity(sessionID) {
+	if !validNativeCLIIdentity(sessionID) {
 		return privateConfigDir, nil
 	}
 	if _, err := prepareStrictWorkspaceHome(filepath.Dir(filepath.Dir(privateConfigDir))); err != nil {
@@ -100,11 +103,14 @@ func importStrictClaudeTranscript(cfg *config.Config, cwd, sessionID string) (st
 }
 
 func copyStrictClaudeTranscript(privateConfigDir, cwd, sessionID string) error {
-	legacyConfigDir := firstNonEmptyEnv("CLAUDE_CONFIG_DIR", "CLAUDE_HOME")
-	if legacyConfigDir == "" || !validNativeCLIIdentity(sessionID) {
+	if !validNativeCLIIdentity(sessionID) {
 		return nil
 	}
-	source, err := os.OpenRoot(expandHome(legacyConfigDir))
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	source, err := os.OpenRoot(legacyClaudeStateHome(home))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

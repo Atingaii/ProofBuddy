@@ -79,11 +79,12 @@ in all permission profiles. It uses bounded archive extraction and rejects a
 directory outside the root before writing uploads or proof records. In strict
 mode, the Bridge also validates the directory before starting a native command.
 The native session keeps its stored working-directory identity for resumption.
-On resume, an endpoint upgrading from an inherited CLI home can import the
-matching Codex or Claude transcript into its private workspace state. The same
-rule applies before a Codex or Claude ACP adapter loads a stored session. Existing
-private transcripts take precedence. Configuration and other sessions remain
-in their original location, and the CLI receives no write grant to that home.
+On resume, an upgrading endpoint can import the matching Codex or Claude
+transcript from a configured CLI home or the default `~/.codex` or `~/.claude`
+directory into its private workspace state. The same rule applies before a Codex
+or Claude ACP adapter loads a stored ID in the native CLI's format. The adapter
+receives its original session ID, including opaque IDs that have no native
+transcript import. Existing private transcripts take precedence over the source.
 Formal-proof archives share a per-prompt limit of 4,096 entries and 256 MiB
 expanded data, with a 64 MiB per-entry limit. TAR reads also bound the expanded
 stream, including metadata. Archives cannot install repository, Bridge or

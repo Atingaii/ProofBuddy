@@ -551,6 +551,8 @@ func (r *ACPRunner) strictWorkspaceResumeOptions(acpSessionID string) strictWork
 	cli, id := r.acpCLI(), acpSessionID
 	if cli == "codex" {
 		id = codexNativeResumeFromACP(acpSessionID)
+	} else if !looksLikeUUID(id) {
+		return strictWorkspaceCommandOptions{}
 	}
 	if !validNativeCLIIdentity(id) {
 		return strictWorkspaceCommandOptions{}
@@ -574,7 +576,7 @@ func (r *ACPRunner) resolveNativeResumeID(acpSessionID, cwd string) string {
 		}
 		return scanCodexSessionID(cwd)
 	default: // claude
-		if validNativeCLIIdentity(acpSessionID) {
+		if looksLikeUUID(acpSessionID) && validNativeCLIIdentity(acpSessionID) {
 			return acpSessionID
 		}
 		return ""

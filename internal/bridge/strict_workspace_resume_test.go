@@ -11,17 +11,34 @@ import (
 )
 
 func TestStrictWorkspaceResumeImportsOnlyTheIdentifiedNativeTranscript(t *testing.T) {
+	t.Run("default homes", func(t *testing.T) {
+		testStrictWorkspaceResume(t, false)
+	})
+	t.Run("configured homes", func(t *testing.T) {
+		testStrictWorkspaceResume(t, true)
+	})
+}
+
+func testStrictWorkspaceResume(t *testing.T, configuredHomes bool) {
+	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
-	legacyCodex := t.TempDir()
-	legacyClaude := t.TempDir()
+	legacyCodex := filepath.Join(home, ".codex")
+	legacyClaude := filepath.Join(home, ".claude")
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_BRIDGE_RUNTIME_DIR", filepath.Join(home, "runtime"))
-	t.Setenv("CODEX_HOME", legacyCodex)
-	t.Setenv("CLAUDE_CONFIG_DIR", legacyClaude)
+	for _, name := range []string{"CODEX_HOME", "CODEX_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_HOME"} {
+		t.Setenv(name, "")
+	}
+	if configuredHomes {
+		legacyCodex, legacyClaude = t.TempDir(), t.TempDir()
+		t.Setenv("CODEX_HOME", legacyCodex)
+		t.Setenv("CLAUDE_CONFIG_DIR", legacyClaude)
+	}
 	cfg := config.Default()
 	cfg.Bridge.CWD = workspace
 	cfg.Bridge.StrictWorkspace = true
+	cfg.Bridge.ACP.PreferNativeResume = true
 	const codexID = "5fcf90d9-a440-4240-9114-bb29cfd095ee"
 	const otherID = "c5a94818-28ff-4682-8f17-7e5eab27bb5d"
 	const claudeID = "dad3215f-d191-46ce-b780-33c334332adf"
@@ -86,14 +103,21 @@ func TestStrictWorkspaceResumeImportsOnlyTheIdentifiedNativeTranscript(t *testin
 	read(info.TranscriptPath, `{"sessionId":"`+claudeID+`"}`+"\n")
 
 	acp := NewACPRunner(&cfg)
+	const opaqueID = "adapter-session-without-native-binding"
 	if got := acp.strictWorkspaceResumeOptions(claudeID); got.resumeCLI != "claude" || got.resumeID != claudeID {
 		t.Fatalf("stored ACP Claude session is not passed to the strict launcher: %+v", got)
+	}
+	if got := acp.strictWorkspaceResumeOptions(opaqueID); got.resumeID != "" {
+		t.Fatalf("opaque Claude ACP session was mistaken for a native transcript: %+v", got)
+	}
+	if got := acp.resolveNativeResumeID(opaqueID, workspace); got != "" {
+		t.Fatalf("opaque Claude ACP session produced a native resume ID: %q", got)
 	}
 	cfg.Bridge.ACP.CLI = "codex"
 	if got := acp.strictWorkspaceResumeOptions(codexID); got.resumeCLI != "codex" || got.resumeID != codexID {
 		t.Fatalf("stored ACP Codex session is not passed to the strict launcher: %+v", got)
 	}
-	if got := acp.strictWorkspaceResumeOptions("adapter-session-without-native-binding"); got.resumeID != "" {
-		t.Fatalf("opaque ACP session was mistaken for a native transcript: %+v", got)
+	if got := acp.strictWorkspaceResumeOptions(opaqueID); got.resumeID != "" {
+		t.Fatalf("opaque Codex ACP session was mistaken for a native transcript: %+v", got)
 	}
 }

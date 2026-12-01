@@ -222,14 +222,8 @@ func prepareStrictWorkspaceHome(runtimeDir string) (string, error) {
 			return "", fmt.Errorf("create strict workspace state %s: %w", path, err)
 		}
 	}
-	codexSource := firstNonEmptyEnv("CODEX_HOME", "CODEX_CONFIG_HOME")
-	if codexSource == "" {
-		codexSource = filepath.Join(home, ".codex")
-	}
-	claudeSource := firstNonEmptyEnv("CLAUDE_CONFIG_DIR", "CLAUDE_HOME")
-	if claudeSource == "" {
-		claudeSource = filepath.Join(home, ".claude")
-	}
+	codexSource := legacyCodexStateHome(home)
+	claudeSource := legacyClaudeStateHome(home)
 	if err := seedStrictCLIState(codexSource, root, filepath.Join(sandboxHome, ".codex"), strictCodexSeedEntries); err != nil {
 		return "", err
 	}
@@ -341,6 +335,20 @@ func firstNonEmptyEnv(names ...string) string {
 		}
 	}
 	return ""
+}
+
+func legacyCodexStateHome(home string) string {
+	if override := firstNonEmptyEnv("CODEX_HOME", "CODEX_CONFIG_HOME"); override != "" {
+		return override
+	}
+	return filepath.Join(home, ".codex")
+}
+
+func legacyClaudeStateHome(home string) string {
+	if override := firstNonEmptyEnv("CLAUDE_CONFIG_DIR", "CLAUDE_HOME"); override != "" {
+		return override
+	}
+	return filepath.Join(home, ".claude")
 }
 
 func seedStrictCLIState(source string, root *os.Root, destination string, entries []string) error {

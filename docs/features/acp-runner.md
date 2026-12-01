@@ -126,13 +126,18 @@ channel modeled on `internal/bridge/appserver_runner.go:appServerClient`. It:
 
 ### Native resume resolution
 
-- Claude: `nativeResumeId = acpSessionId`; command is
-  `claude --resume <id>` run from the absolute cwd.
+- Claude: use the ACP session ID when it has the native UUID format. The
+  command is `claude --resume <id>` run from the absolute cwd. Opaque session IDs
+  are passed unchanged to the adapter for ACP continuation.
 - Codex: prefer an ACP-reported native/thread id; if absent, scan
   `~/.codex/sessions/` for the most recent rollout matching the cwd; command is
   `codex resume <id>`.
 - Three honest degradations, never a fabricated command: adapter missing,
   native id not resolvable, cwd mismatch. Each is reported explicitly.
+
+In strict workspaces, a stored ACP ID in the native CLI's format can restore the
+matching transcript from the configured or default CLI home before starting the
+adapter. See [strict workspace mode](strict-workspace-auto-execute.md).
 
 ### cwd alignment
 
