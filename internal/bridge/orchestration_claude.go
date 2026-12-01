@@ -242,10 +242,11 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 	sessionCWD := session.cwd
 	session.mu.Unlock()
 	defer claude.finishTurn()
-	stopCancel := context.AfterFunc(ctx, func() {
+	interrupt := func() {
 		_ = claude.stdoutPipe.Close()
 		claude.stopGroup()
-	})
+	}
+	stopCancel := context.AfterFunc(ctx, interrupt)
 	defer stopCancel()
 	if transcriptMissing {
 		m.emit(payload.RunID, protocol.OrchestrationEventPayload{
@@ -278,8 +279,7 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		m.discardClaudeSession(ctx, session, workerSlot, claude, payload.RunID)
 		return "", nil, claude.mode, err
 	}
-	timeouts := newExplicitTimeoutWatchdogs(m, payload.RunID, turnID, role, "claude", claude.stopGroup)
-	defer timeouts.Close()
+	timeouts := newExplicitTimeoutWatchdogs(m, payload.RunID, turnID, role, "claude", interrupt)
 	live := newClaudeLiveInput(m.liveInputFor(payload.RunID), claude.stdin)
 	live.wakeAfterFailedInput = func() { _ = claude.stdin.Close() }
 	liveCtx, cancelLive := context.WithCancel(ctx)
@@ -297,8 +297,10 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		ExplicitTimeouts:    timeouts,
 		Model:               m.claudeModelForPayloadSlot(payload, workerSlot),
 	})
+	timeouts.Close()
+	timeoutErr := timeouts.Err()
 	streamEnded := errors.Is(err, errClaudeStreamEndedBeforeResult) || (claudeSessionExited(claude) && errors.Is(err, os.ErrDeadlineExceeded))
-	if streamEnded {
+	if streamEnded && timeoutErr == nil && ctx.Err() == nil {
 		// stdout can reach EOF before exec has drained stderr. Stop sending
 		// input and wait for that drain before reporting the provider error.
 		cancelLive()
@@ -306,12 +308,12 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
-	} else if timeoutErr := timeouts.Err(); timeoutErr != nil {
+	} else if timeoutErr != nil {
 		err = timeoutErr
 	} else if err != nil {
 		err = claude.errorWithStderr(err)
 	}
-	if err != nil && (streamEnded || ctx.Err() != nil || claudeSessionExited(claude)) {
+	if err != nil && (streamEnded || timeoutErr != nil || ctx.Err() != nil || claudeSessionExited(claude)) {
 		m.discardClaudeSession(ctx, session, workerSlot, claude, payload.RunID)
 	}
 	if err == nil {
@@ -428,6 +430,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		releaseApprovalServer()
 		return nil, err
 	}
+	pgid := cmd.Process.Pid
 	mode := "claude-interactive-session"
 	if resume {
 		mode = "claude-interactive-resume"
@@ -443,7 +446,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		stderrDone: make(chan struct{}),
 		stopGroup: func() {
 			groupCleanup.Do(func() {
-				_ = terminateKnownProcessGroup(cmd.Process.Pid)
+				_ = terminateKnownProcessGroup(pgid)
 				_ = cmd.Process.Kill()
 			})
 		},
@@ -463,7 +466,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 	go func(c *orchestrationClaudeSession) {
 		// The original group is safe to signal while the leader's PID is
 		// reserved. Neither stream holds up exit observation or reaping.
-		observed := waitManagedProcessExit(c.cmd.Process.Pid)
+		observed := waitManagedProcessExit(pgid)
 		if !observed {
 			// If observation fails, use just the process handle, before
 			// reaping. This also disarms any later group signal.

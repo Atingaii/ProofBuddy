@@ -300,6 +300,9 @@ func terminateProcessGroup(pid int) error {
 }
 
 func terminateKnownProcessGroup(pgid int) error {
+	if pgid <= 1 {
+		return nil
+	}
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); errors.Is(err, syscall.ESRCH) {
 		return nil
 	} else if err != nil {

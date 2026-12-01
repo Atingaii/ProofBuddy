@@ -75,7 +75,8 @@ the group while the leader's PID is reserved. It reaps the leader afterward.
 Cancellation stops the active reader. Reopening an exited slot waits for
 group cleanup and verifies the saved transcript before launching the next
 process. The Bridge clears buffered stderr when it starts a turn on a reused
-process.
+process. When an explicit command timeout fires, the Bridge closes that
+session and reports the timeout as the turn error.
 
 Active-writer, transport, and missing-final retries have separate counters. An
 active-writer response cannot be merged with stream recovery because Codex
