@@ -159,12 +159,15 @@ func (s *Server) advanceKnowledgeReviews(ctx context.Context, cursor store.Knowl
 	}
 	processed := 0
 	for _, target := range targets {
-		if ctx.Err() != nil || processed == store.KnowledgeReviewTickLimit {
+		if ctx.Err() != nil {
 			return cursor
 		}
 		if !s.featureEnabled(rollout.FeatureScheduledKnowledgeReview, store.User{ID: target.UserID, Username: target.Username}) {
 			cursor = target.KnowledgeReviewCursor
 			continue
+		}
+		if processed == store.KnowledgeReviewTickLimit {
+			return cursor
 		}
 		err := s.store.AdvanceKnowledgeReview(ctx, target.UserID, target.ProjectID, now)
 		if ctx.Err() != nil {
