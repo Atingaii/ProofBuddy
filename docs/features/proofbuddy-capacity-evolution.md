@@ -4,6 +4,9 @@
 WebSocket Bridge 和本地 SQLite 为基线。生产引入新组件前，基于实际部署指标和隔离演练
 选择方案，分别记录变更决策、验收和回退条件。
 
+Go 为后端主语言。Hub、Bridge、调度器、消息生产者和业务消费者都以 Go 实现。需要独立扩缩容
+时，先在现有 Go 模块中拆出可单独运行的 worker，沿用服务端权限、事务和状态契约。
+
 ## 先测出瓶颈
 
 | 观测对象 | 记录内容 | 对应决策 |
@@ -26,16 +29,20 @@ WebSocket Bridge 和本地 SQLite 为基线。生产引入新组件前，基于�
    保持现有外部 ID、审批版本、回放语义和 MCP 接口。持续记录备份校验和恢复演练。
 2. **Redis 负责短期共享状态。** 适用于可重建的目录缓存、只读投影、在线提示或多实例限流。
    缓存失效从主库读取，归属和撤销校验继续使用数据库。Redis 故障时回源或按当前操作的
-   安全边界降级。缓存与队列使用独立实例及容量预算，队列实例按恢复目标配置持久化和
-   不驱逐策略。[Redis 驱逐说明](https://redis.io/docs/latest/reference/eviction/) ·
+   安全边界降级。缓存使用自己的容量预算和驱逐策略，任务回执继续由数据库持久保存。
+   [Redis 驱逐说明](https://redis.io/docs/latest/reference/eviction/) ·
    [Redis 持久化说明](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
-3. **可选 RQ 负责 Python 后台作业。** 当离线报告生成、资料解析等有明确 Python 依赖的
-   作业需要独立 worker 时，先接入一个可重试的作业。Go 在同一事务保存业务状态和
-   待派发记录（outbox）。转发器用稳定作业 ID 投递，worker 只接收预先定义的作业名和数据
-   参数，再通过受限内部接口提交结果。数据库记录幂等键、租约或派发代次、终态和回执。
-   允许重复投递，重复执行不得重复写入。具备原生恢复语义的 Go 作业继续复用 Go worker，
-   除非后续评测证明统一队列有收益。
-   [RQ 作业文档](https://python-rq.org/docs/jobs/) · [RQ 重试文档](https://python-rq.org/docs/exceptions/)
+3. **RabbitMQ 或 RocketMQ 承接任务投递。** 作业需要跨进程分发、独立扩缩容或可靠重试时，
+   选一个低风险、可重复执行的作业试点。普通任务分发与路由优先验证 RabbitMQ 的
+   quorum queue、发布确认及消费者手动确认。需要大量延迟投递或按业务主体保序时，同时
+   评估 RocketMQ 对应能力和 Go 客户端兼容性。用同一业务负载比较，选定其中一个。
+   Go 在同一事务保存业务状态和待派发记录（outbox）。转发器用稳定作业 ID 投递并确认
+   已入队，Go worker 写入结果和回执后再确认消费。数据库保存幂等键、租约或派发代次和
+   终态。重复投递只产生一次业务结果。设定重试上限、退避和死信处置并核对可恢复性。
+   [RabbitMQ 确认机制](https://www.rabbitmq.com/docs/confirms) ·
+   [RabbitMQ quorum queue](https://www.rabbitmq.com/docs/quorum-queues) ·
+   [RocketMQ 延迟消息](https://rocketmq.apache.org/docs/featureBehavior/02delaymessage/) ·
+   [RocketMQ 消费重试](https://rocketmq.apache.org/docs/featureBehavior/10consumerretrypolicy/)
 4. **MySQL 或 PostgreSQL 接管权威业务数据。** 如果数据库写入、备份窗口或多个 Hub 的
    写入需要超出 SQLite 的能力，在同一套数据和压测下对两种方案做选型，只迁移到选中的
    一种。验证索引、时间和字符串比较规则、唯一约束、外键、事务隔离以及死锁重试。

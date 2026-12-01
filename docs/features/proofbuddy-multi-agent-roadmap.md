@@ -239,7 +239,7 @@ PB-01 与可直接使用的运行时链路一起验收。
 - 跨机器协作先验收仓库身份与可达的 commit / 工件，再考虑跨机进程调度。
   有真实 TUI 需求时评估持久终端，保证现有日志、审批和续接事实依然可核对。
 - 各扩展独立通过实机、权限与断线测试。连接器未提供或环境未授权时记录具体条件。
-- 长时间运行的容量观测、Redis / RQ、MySQL / PostgreSQL 与 Kafka 引入条件见
+- 长时间运行的容量观测、Redis、RabbitMQ / RocketMQ、MySQL / PostgreSQL 与 Kafka 引入条件见
   [容量扩展计划](proofbuddy-capacity-evolution.md)。
 
 ## PB-13 · 发布、测试和回退

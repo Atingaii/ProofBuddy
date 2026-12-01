@@ -32,6 +32,12 @@ then update only the target Hub during its maintenance window. Connected Bridges
 a website update does not restart or upgrade them. Cross-platform downloads and Android APKs are explicit targets,
 not prerequisites for a website update. The maintainer's hosted-site policy remains in AGENTS.md R9.
 
+For the authorized `proofbridge.sparkon.cn` development cadence, commit each
+accepted milestone, push the current development branch, and deploy the tested
+revision to that hostname. Record the revision, backup and rollback point, and
+verify public health and the embedded frontend resources after each deployment.
+Feature rollout settings stay subject to each feature's acceptance criteria.
+
 When endpoint updates are requested, the signed publication target updates enrolled managed Bridge installations as they become idle. See the [operator procedure and bootstrap migration](features/managed-bridge-updates.md#publishing-and-bootstrapping).
 
 For rollback to a Hub that predates explicit runtime binding or durable project
