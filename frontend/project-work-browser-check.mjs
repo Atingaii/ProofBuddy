@@ -1018,33 +1018,33 @@ async function main() {
 
     // 1. Navigation & Non-regression: Chat (/) -> Work (/work) -> Orchestrate (/orchestrate) -> Work (/work) -> Chat (/) -> Work (/work)
     await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
-    await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
-    await page.getByTestId('workspace-work-btn').waitFor({ state: 'visible' });
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/work');
 
-    await page.getByTestId('work-surface-orchestration').click();
-    await page.getByTestId('orchestration-work-btn').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-orchestration').click();
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/orchestrate');
-    await page.getByTestId('orchestration-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/work');
 
-    await page.getByTestId('work-surface-chat').click();
-    await page.getByTestId('workspace-work-btn').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-chat').click();
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/');
-    await page.getByTestId('workspace-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/work');
 
     // Navigate from Work -> Action Inbox (/inbox) via sidebar link, then back via Delivery deep link & /work nav!
-    await page.getByTestId('work-nav-inbox').waitFor({ state: 'visible' });
-    await page.getByTestId('work-nav-inbox').click();
+    await page.getByTestId('shell-nav-inbox').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-inbox').click();
     await page.getByTestId('inbox-summary-strip').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/inbox');
-    await page.getByTestId('inbox-nav-work').waitFor({ state: 'visible' });
-    await page.getByTestId('inbox-nav-work').click();
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/work');
     console.log('[pass] 1. Navigation & non-regression (/ <-> /work <-> /orchestrate <-> /inbox)');
@@ -1298,7 +1298,7 @@ async function main() {
     });
     // English surface switcher buttons (all 5 surfaces) must not truncate labels on 1440px desktop
     const switcherItems = await page.evaluate(() => {
-      return ['work-surface-assistant', 'work-surface-chat', 'work-surface-orchestration', 'work-surface-work', 'work-nav-inbox']
+      return ['shell-nav-assistant', 'shell-nav-chat', 'shell-nav-orchestration', 'shell-nav-work', 'shell-nav-inbox']
         .map((id) => {
           const span = document.querySelector(`[data-testid="${id}"] span`);
           return span
@@ -1316,9 +1316,9 @@ async function main() {
     const projectCountBeforeLangToggle = await projectItems.count();
     assert.equal(projectCountBeforeLangToggle, 58, 'expected 58 loaded projects before language toggle');
     const requestsBeforeLangToggle = fixture.requests.length;
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true, 'dark class should be toggled on');
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await page.getByTestId('work-project-header').getByText('归档项目', { exact: true }).waitFor();
     await page.waitForTimeout(250);
     assert.equal(
@@ -1335,8 +1335,8 @@ async function main() {
     await saveShot(page, 'fixture-desktop-1440-dark-zh.png');
 
     // Switch back to en + light for remaining checks
-    await page.getByTestId('work-lang-toggle').click();
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false);
     await page.getByTestId('work-project-header').getByText('Archive project', { exact: true }).waitFor();
 
@@ -1393,7 +1393,7 @@ async function main() {
     assert.equal(await page.getByTestId('work-task-item-ptk_seed_010').count(), 0, 'linked task ptk_seed_010 should be hidden under standalone filter');
 
     // Follow real Action Inbox -> Project Work delivery deep link
-    await page.getByTestId('work-nav-inbox').click();
+    await page.getByTestId('shell-nav-inbox').click();
     await page.getByTestId('inbox-open-delivery-dlv_inbox_010').waitFor({ state: 'visible' });
     await page.getByTestId('inbox-open-delivery-dlv_inbox_010').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });

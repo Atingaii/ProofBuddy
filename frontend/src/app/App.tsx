@@ -20,6 +20,7 @@ import {
 } from './lib/navigationContinuity';
 import type { UserAccount } from './lib/types';
 import { initialLanguage, uiText, type Language } from './lib/i18n';
+import { WorkspaceShell } from './components/shell/WorkspaceShell';
 
 // Page modules are independent interaction surfaces. Loading them on demand
 // keeps initial login and workspace navigation responsive on slower networks.
@@ -71,9 +72,19 @@ export default function App() {
   const isUpdatesRoute = path === '/updates' || path === '/updates/';
   const isDesignArticleRoute = path === '/blog/orchestration-design' || path === '/blog/orchestration-design/';
 
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDarkMode);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('theme-switching');
+    root.classList.toggle('dark', isDarkMode);
+    void window.getComputedStyle(root).backgroundColor;
+    const raf = window.requestAnimationFrame(() => {
+      root.classList.remove('theme-switching');
+    });
     try { localStorage.setItem('codexBridge.theme', isDarkMode ? 'dark' : 'light'); } catch { /* Preferences are optional. */ }
+    return () => {
+      window.cancelAnimationFrame(raf);
+      root.classList.remove('theme-switching');
+    };
   }, [isDarkMode]);
 
   useEffect(() => {
@@ -292,11 +303,11 @@ export default function App() {
   } else if (isDesignArticleRoute) {
     page = <BlogOrchestrationDesignPage />;
   } else if (authError) {
-    page = <div className="min-h-screen flex items-center justify-center bg-background p-6 text-foreground">
-      <div className="max-w-md space-y-4 rounded-xl border border-border bg-card p-6">
+    page = <div className="proofbuddy-auth-backdrop min-h-screen flex items-center justify-center p-6 text-foreground">
+      <div className="proofbuddy-auth-card max-w-md space-y-4 p-6">
         <h1 className="text-lg font-semibold">{t.authUnavailable}</h1>
         <p role="alert" className="text-sm text-muted-foreground">{authError === 'timeout' ? t.authTimedOut : t.authRetryHint}</p>
-        <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm text-primary-foreground" disabled={authChecking} onClick={() => retryAuthRef.current()}>
+        <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground" disabled={authChecking} onClick={() => retryAuthRef.current()}>
           <RefreshCw className={authChecking ? "h-4 w-4 animate-spin" : "h-4 w-4"} />{t.retry}
         </button>
         <p role="status" className="text-xs text-muted-foreground">{authChecking ? (language === 'zh' ? '正在重新验证登录状态…' : 'Checking your session again…') : (language === 'zh' ? '服务恢复后将自动重试，也可手动重试。' : 'We will retry automatically when available. You can also retry manually.')}</p>
@@ -306,34 +317,53 @@ export default function App() {
     page = <LoginScreen onLogin={onLogin} language={language} setLanguage={setLanguage} t={t} />;
   } else if (isSnapshotRoute) {
     page = <ConversationSnapshotPage t={t} />;
-  } else if (path.startsWith('/admin')) {
-    if (!user.isAdmin) return null;
-    const adminUserMatch = path.match(/^\/admin\/usage\/users\/([^/]+)$/);
-    page = adminUserMatch
-      ? <AdminUserUsagePage userID={decodeURIComponent(adminUserMatch[1])} t={t} navigate={navigate} />
-      : <AdminUsagePage t={t} navigate={navigate} />;
-  } else if (path.startsWith('/orchestrate')) {
-    if (path.startsWith('/orchestrate/stats') || path.startsWith('/orchestrate/usage')) {
-      let runId = '';
-      if (path.startsWith('/orchestrate/stats')) {
-        const searchPart = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : window.location.search;
-        runId = new URLSearchParams(searchPart).get('run') || '';
-        if (!runId) {
-          runId = readRememberedOrchestrationRunId(user.id);
-        }
-      }
-      page = <OrchestrationStatsPage t={t} navigate={navigate} runId={runId} />;
-    } else {
-      page = <OrchestrationWorkspace key={user.id} user={user} nativeUserInputProtocolVersion={nativeUserInputProtocolVersion} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} canOpenMain path={path} navigate={navigate} />;
-    }
-  } else if (path === '/work' || path.startsWith('/work/')) {
-    page = <ProjectWorkWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
-  } else if (path === '/workspace' || path.startsWith('/workspace/')) {
-    page = <AssistantWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
-  } else if (path === '/inbox' || path.startsWith('/inbox/')) {
-    page = <ActionInboxWorkspace key={user.id} user={user} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} navigate={navigate} />;
   } else {
-    page = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} locationSearch={locationSearch} />;
+    let workspaceView: React.ReactNode;
+    if (path.startsWith('/admin')) {
+      if (!user.isAdmin) return null;
+      const adminUserMatch = path.match(/^\/admin\/usage\/users\/([^/]+)$/);
+      workspaceView = adminUserMatch
+        ? <AdminUserUsagePage userID={decodeURIComponent(adminUserMatch[1])} t={t} navigate={navigate} />
+        : <AdminUsagePage t={t} navigate={navigate} />;
+    } else if (path.startsWith('/orchestrate')) {
+      if (path.startsWith('/orchestrate/stats') || path.startsWith('/orchestrate/usage')) {
+        let runId = '';
+        if (path.startsWith('/orchestrate/stats')) {
+          const searchPart = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : window.location.search;
+          runId = new URLSearchParams(searchPart).get('run') || '';
+          if (!runId) {
+            runId = readRememberedOrchestrationRunId(user.id);
+          }
+        }
+        workspaceView = <OrchestrationStatsPage t={t} navigate={navigate} runId={runId} />;
+      } else {
+        workspaceView = <OrchestrationWorkspace key={user.id} user={user} nativeUserInputProtocolVersion={nativeUserInputProtocolVersion} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} canOpenMain path={path} navigate={navigate} />;
+      }
+    } else if (path === '/work' || path.startsWith('/work/')) {
+      workspaceView = <ProjectWorkWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
+    } else if (path === '/workspace' || path.startsWith('/workspace/')) {
+      workspaceView = <AssistantWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
+    } else if (path === '/inbox' || path.startsWith('/inbox/')) {
+      workspaceView = <ActionInboxWorkspace key={user.id} user={user} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} navigate={navigate} />;
+    } else {
+      workspaceView = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} locationSearch={locationSearch} />;
+    }
+    page = (
+      <WorkspaceShell
+        key={user.id}
+        user={user}
+        routeUrl={routeUrl}
+        navigate={navigate}
+        onLogout={onLogout}
+        isDarkMode={isDarkMode}
+        setIsDarkMode={setIsDarkMode}
+        language={language}
+        setLanguage={setLanguage}
+        t={t}
+      >
+        <Suspense fallback={<PageLoading />}>{workspaceView}</Suspense>
+      </WorkspaceShell>
+    );
   }
   return <Suspense fallback={<PageLoading />}>{page}</Suspense>;
 }

@@ -3,17 +3,9 @@ import {
   AlertCircle,
   Archive,
   Folder,
-  FolderKanban,
-  GitBranch,
-  Globe,
-  Inbox,
-  MessageSquare,
-  Moon,
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
-  Sun,
 } from 'lucide-react';
 import type { Agent, Language } from '../../lib/types';
 import {
@@ -21,7 +13,6 @@ import {
   isProjectArchived,
   type Project,
 } from '../../lib/projectWork';
-import { projectWorkExecutionText } from '../../lib/projectWorkExecutionI18n';
 import type { ProjectWorkText } from '../../lib/projectWorkI18n';
 import { cn } from '../../lib/utils';
 import { BrandIcon } from '../BrandIcon';
@@ -70,15 +61,10 @@ export function ProjectSidebar({
   onNewProject,
   onLoadMore,
   onRefresh,
-  onNavigateSurface,
-  activeSurface = '/work',
-  isDarkMode,
-  setIsDarkMode,
-  language,
-  setLanguage,
+  activeSurface: _activeSurface = '/work',
   wt,
 }: ProjectSidebarProps) {
-  const et = projectWorkExecutionText[language];
+  void _activeSurface;
   const counts = useMemo(() => {
     let active = 0;
     let archived = 0;
@@ -134,66 +120,8 @@ export function ProjectSidebar({
         </Button>
       </div>
 
-      {/* Unified 5-surface workbench rail (2x2 + full-width Action Inbox row) */}
+      {/* Project creation, status filter, and search */}
       <div className="shrink-0 border-b border-sidebar-border px-3 py-2.5 space-y-2.5">
-        <nav aria-label={wt.surfaceSwitcherAria} className="work-surface-switcher">
-          <button
-            type="button"
-            className="work-surface-btn"
-            data-active={activeSurface === '/workspace' ? 'true' : 'false'}
-            aria-current={activeSurface === '/workspace' ? 'page' : undefined}
-            onClick={() => onNavigateSurface('/workspace')}
-            data-testid="work-surface-assistant"
-          >
-            <Sparkles className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{et.surfaceAssistant}</span>
-          </button>
-          <button
-            type="button"
-            className="work-surface-btn"
-            data-active={activeSurface === '/' ? 'true' : 'false'}
-            aria-current={activeSurface === '/' ? 'page' : undefined}
-            onClick={() => onNavigateSurface('/')}
-            data-testid="work-surface-chat"
-          >
-            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{wt.surfaceChat}</span>
-          </button>
-          <button
-            type="button"
-            className="work-surface-btn"
-            data-active={activeSurface === '/orchestrate' ? 'true' : 'false'}
-            aria-current={activeSurface === '/orchestrate' ? 'page' : undefined}
-            onClick={() => onNavigateSurface('/orchestrate')}
-            data-testid="work-surface-orchestration"
-          >
-            <GitBranch className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{wt.surfaceOrchestration}</span>
-          </button>
-          <button
-            type="button"
-            className="work-surface-btn"
-            data-active={activeSurface === '/work' ? 'true' : 'false'}
-            aria-current={activeSurface === '/work' ? 'page' : undefined}
-            onClick={() => onNavigateSurface('/work')}
-            data-testid="work-surface-work"
-          >
-            <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{wt.surfaceWork}</span>
-          </button>
-          <button
-            type="button"
-            className="work-surface-btn work-surface-btn-full"
-            data-active={activeSurface === '/inbox' ? 'true' : 'false'}
-            aria-current={activeSurface === '/inbox' ? 'page' : undefined}
-            onClick={() => onNavigateSurface('/inbox')}
-            data-testid="work-nav-inbox"
-          >
-            <Inbox className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{wt.surfaceInbox}</span>
-          </button>
-        </nav>
-
         <Button
           type="button"
           variant="primary"
@@ -380,35 +308,6 @@ export function ProjectSidebar({
             </Button>
           </div>
         )}
-      </div>
-
-      {/* Bottom utility strip: theme & language */}
-      <div className="shrink-0 border-t border-sidebar-border px-3 py-2 flex items-center gap-2 bg-sidebar">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="flex-1 justify-center gap-1.5 text-muted-foreground hover:text-foreground"
-          onClick={() => setIsDarkMode(!isDarkMode)}
-          aria-label={wt.toggleThemeAria}
-          data-testid="work-theme-toggle"
-        >
-          {isDarkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          <span>{isDarkMode ? wt.themeLight : wt.themeDark}</span>
-        </Button>
-        <div className="h-4 w-px bg-sidebar-border shrink-0" />
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="flex-1 justify-center gap-1.5 text-muted-foreground hover:text-foreground"
-          onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}
-          aria-label={wt.toggleLanguageAria}
-          data-testid="work-lang-toggle"
-        >
-          <Globe className="h-3.5 w-3.5" />
-          <span>{language === 'zh' ? 'EN' : '中文'}</span>
-        </Button>
       </div>
     </div>
   );

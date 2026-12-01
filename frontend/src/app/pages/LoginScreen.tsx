@@ -161,99 +161,106 @@ export function LoginScreen({
   };
 
   return (
-    <div className="phone-page phone-auth min-h-screen w-full flex items-center justify-center bg-background text-foreground p-4">
-      <div className="w-full max-w-[360px] flex flex-col gap-6">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <BrandIcon size={48} className="mb-2" />
-          <h1 className="text-xl font-medium tracking-tight">ProofBuddy</h1>
-          <p className="text-sm text-muted-foreground">{t.secureConnection}</p>
-        </div>
-
-        {authConfig?.registrationEnabled && (
-          <div className="grid h-9 grid-cols-2 rounded-md bg-muted p-1" role="tablist" aria-label="Authentication mode">
-            <button type="button" role="tab" aria-selected={mode === 'login'} onClick={() => selectMode('login')} className={`rounded-sm text-sm transition-colors ${mode === 'login' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
-              {t.signIn}
-            </button>
-            <button type="button" role="tab" aria-selected={mode === 'register'} onClick={() => selectMode('register')} className={`rounded-sm text-sm transition-colors ${mode === 'register' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
-              {t.createAccount}
-            </button>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium leading-none" htmlFor="username">
-                {t.username}
-              </label>
-              <div className="relative">
-                <User className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input id="username" name="username" placeholder="admin" className="pl-9" autoComplete="username" required />
-              </div>
+    <div className="phone-page phone-auth proofbuddy-auth-backdrop min-h-screen w-full flex items-center justify-center text-foreground p-4 sm:p-6">
+      <div className="w-full max-w-[400px] flex flex-col gap-5">
+        <div className="proofbuddy-auth-card p-6 sm:p-7 flex flex-col gap-6">
+          <div className="flex flex-col items-center gap-2 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-surface)] shadow-2xs mb-1">
+              <BrandIcon size={40} />
             </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium leading-none" htmlFor="password">
-                {t.password}
-              </label>
-              <div className="relative">
-                <Lock className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input id="password" name="password" type={passwordVisible ? 'text' : 'password'} placeholder="••••••••••" className="pl-9 pr-10" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 10 : undefined} required />
-                <button
-                  type="button"
-                  className="absolute right-0 top-0 flex h-full w-10 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  aria-label={passwordVisible ? t.hidePassword : t.showPassword}
-                  aria-pressed={passwordVisible}
-                  onClick={() => setPasswordVisible((visible) => !visible)}
-                >
-                  {passwordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-            {mode === 'register' && (
-              <div className="space-y-2">
-                <label className="text-sm font-medium leading-none" htmlFor="confirmPassword">
-                  {t.confirmPassword}
-                </label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input id="confirmPassword" name="confirmPassword" type={confirmPasswordVisible ? 'text' : 'password'} placeholder="••••••••••" className="pl-9 pr-10" autoComplete="new-password" minLength={10} required />
-                  <button
-                    type="button"
-                    className="absolute right-0 top-0 flex h-full w-10 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    aria-label={confirmPasswordVisible ? t.hidePassword : t.showPassword}
-                    aria-pressed={confirmPasswordVisible}
-                    onClick={() => setConfirmPasswordVisible((visible) => !visible)}
-                  >
-                    {confirmPasswordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-            )}
+            <h1 className="text-xl font-semibold tracking-tight">ProofBuddy</h1>
+            <p className="text-xs leading-relaxed text-muted-foreground max-w-[280px]">
+              {t.secureConnection}
+            </p>
           </div>
 
-          {requiresTurnstile && <div ref={turnstileContainerRef} className="min-h-[65px] w-full overflow-hidden flex justify-center" />}
-
-          {error && (
-            <div className="p-3 text-sm bg-destructive/10 text-destructive rounded-md border border-destructive/20 flex items-start gap-2">
-              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-              <p>{error}</p>
+          {authConfig?.registrationEnabled && (
+            <div className="grid h-10 grid-cols-2 rounded-lg border border-border bg-muted p-1" role="tablist" aria-label="Authentication mode">
+              <button type="button" role="tab" aria-selected={mode === 'login'} onClick={() => selectMode('login')} className={`rounded-md text-sm font-medium transition-colors ${mode === 'login' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground'}`}>
+                {t.signIn}
+              </button>
+              <button type="button" role="tab" aria-selected={mode === 'register'} onClick={() => selectMode('register')} className={`rounded-md text-sm font-medium transition-colors ${mode === 'register' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground'}`}>
+                {t.createAccount}
+              </button>
             </div>
           )}
 
-          <Button type="submit" className="w-full" disabled={loading}>
-            {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : mode === 'register' ? t.createAccount : t.connectToWorkspace}
-          </Button>
-        </form>
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground/90 leading-none" htmlFor="username">
+                  {t.username}
+                </label>
+                <div className="relative">
+                  <User className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input id="username" name="username" placeholder="admin" className="pl-9 bg-input-background border-input" autoComplete="username" required />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground/90 leading-none" htmlFor="password">
+                  {t.password}
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input id="password" name="password" type={passwordVisible ? 'text' : 'password'} placeholder="••••••••••" className="pl-9 pr-10 bg-input-background border-input" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 10 : undefined} required />
+                  <button
+                    type="button"
+                    className="absolute right-0 top-0 flex h-full w-10 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    aria-label={passwordVisible ? t.hidePassword : t.showPassword}
+                    aria-pressed={passwordVisible}
+                    onClick={() => setPasswordVisible((visible) => !visible)}
+                  >
+                    {passwordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              {mode === 'register' && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-foreground/90 leading-none" htmlFor="confirmPassword">
+                    {t.confirmPassword}
+                  </label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                    <Input id="confirmPassword" name="confirmPassword" type={confirmPasswordVisible ? 'text' : 'password'} placeholder="••••••••••" className="pl-9 pr-10 bg-input-background border-input" autoComplete="new-password" minLength={10} required />
+                    <button
+                      type="button"
+                      className="absolute right-0 top-0 flex h-full w-10 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      aria-label={confirmPasswordVisible ? t.hidePassword : t.showPassword}
+                      aria-pressed={confirmPasswordVisible}
+                      onClick={() => setConfirmPasswordVisible((visible) => !visible)}
+                    >
+                      {confirmPasswordVisible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
-        <div className="flex justify-center mt-4">
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" className="text-muted-foreground gap-2" onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}>
-              <Globe className="h-4 w-4" />
+            {requiresTurnstile && <div ref={turnstileContainerRef} className="min-h-[65px] w-full overflow-hidden flex justify-center" />}
+
+            {error && (
+              <div role="alert" data-testid="login-error-alert" className="p-3 text-xs leading-relaxed bg-destructive/10 text-destructive rounded-lg border border-destructive/25 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+                <p>{error}</p>
+              </div>
+            )}
+
+            <Button type="submit" className="w-full h-10 rounded-lg font-medium" disabled={loading}>
+              {loading ? <RefreshCw className="h-4 w-4 animate-spin" /> : mode === 'register' ? t.createAccount : t.connectToWorkspace}
+            </Button>
+          </form>
+        </div>
+
+        <div className="flex justify-center">
+          <div className="flex items-center gap-1 rounded-lg border border-border/80 bg-card/80 px-2 py-1 backdrop-blur-xs">
+            <Button variant="ghost" size="sm" className="h-8 text-xs text-muted-foreground gap-1.5" onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}>
+              <Globe className="h-3.5 w-3.5" />
               {language === 'zh' ? t.chinese : t.english}
               <ChevronDown className="h-3 w-3 opacity-50" />
             </Button>
-            <a href="/help" className="inline-flex h-8 items-center justify-center gap-2 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
-              <BookOpen className="h-4 w-4" />{language === 'zh' ? '使用帮助' : 'Help'}
+            <div className="h-3.5 w-px bg-border" />
+            <a href="/help" className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground">
+              <BookOpen className="h-3.5 w-3.5" />{language === 'zh' ? '使用帮助' : 'Help'}
             </a>
           </div>
         </div>

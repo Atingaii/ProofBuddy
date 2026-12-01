@@ -1359,24 +1359,24 @@ async function main() {
 
     // Close inspector & reopen sidebar if auto-yielded at 1024x768, then verify EN/ZH + Light/Dark zero-refetch
     await page.getByTestId('work-task-inspector-close').click();
-    if (!(await page.getByTestId('work-lang-toggle').isVisible())) {
+    if (!(await page.getByTestId('shell-lang-toggle').isVisible())) {
       await page.getByTestId('work-desktop-sidebar-toggle').click();
-      await page.getByTestId('work-lang-toggle').waitFor({ state: 'visible' });
+      await page.getByTestId('shell-lang-toggle').waitFor({ state: 'visible' });
     }
     const getsBeforeToggle = fixture.calls.scheduleListGets.length;
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-schedules-section').innerText()).includes('项目定时计划'),
     );
     await assertNoHorizontalOverflow(page, '1440x900 ZH Light');
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')));
     await assertNoHorizontalOverflow(page, '1440x900 ZH Dark');
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-schedules-section').innerText()).includes('Project Schedules'),
     );
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')));
     assert.equal(
       fixture.calls.scheduleListGets.length,

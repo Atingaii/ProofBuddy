@@ -692,41 +692,41 @@ try {
 
   // 1. Entry from Chat (/) via sidebar button & header button
   await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
-  await page.getByTestId('sidebar-inbox-btn').waitFor();
-  await page.getByTestId('sidebar-inbox-btn').click();
+  await page.getByTestId('shell-nav-inbox').waitFor();
+  await page.getByTestId('shell-nav-inbox').click();
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
-  await page.getByTestId('inbox-nav-chat').click();
-  await page.getByTestId('workspace-inbox-btn').waitFor();
-  await page.getByTestId('workspace-inbox-btn').click();
+  await page.getByTestId('shell-nav-chat').click();
+  await page.getByTestId('shell-nav-inbox').waitFor();
+  await page.getByTestId('shell-nav-inbox').click();
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
   // 2. Entry from Orchestration (/orchestrate), Project Work (/work), AND Default Assistant (/workspace) across all 5 desktop surfaces
-  await page.getByTestId('inbox-nav-orchestration').click();
-  await page.getByTestId('orchestration-inbox-btn').waitFor();
+  await page.getByTestId('shell-nav-orchestration').click();
+  await page.getByTestId('shell-nav-inbox').waitFor();
   assert.equal(new URL(page.url()).pathname, '/orchestrate');
-  await page.getByTestId('orchestration-inbox-btn').click();
+  await page.getByTestId('shell-nav-inbox').click();
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
-  await page.getByTestId('inbox-nav-work').waitFor();
-  assert.equal((await page.getByTestId('inbox-nav-work').innerText()).trim(), 'Work');
-  await page.getByTestId('inbox-nav-work').click();
-  await waitUntil(() => new URL(page.url()).pathname === '/work', 'inbox-nav-work did not navigate to /work');
-  await page.getByTestId('work-nav-inbox').waitFor();
-  await page.getByTestId('work-nav-inbox').click();
+  await page.getByTestId('shell-nav-work').waitFor();
+  assert.equal((await page.getByTestId('shell-nav-work').innerText()).trim(), 'Work');
+  await page.getByTestId('shell-nav-work').click();
+  await waitUntil(() => new URL(page.url()).pathname === '/work', 'shell-nav-work did not navigate to /work');
+  await page.getByTestId('shell-nav-inbox').waitFor();
+  await page.getByTestId('shell-nav-inbox').click();
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
-  await page.getByTestId('inbox-nav-assistant').waitFor();
-  assert.equal((await page.getByTestId('inbox-nav-assistant').innerText()).trim(), 'Assistant');
-  await page.getByTestId('inbox-nav-assistant').click();
-  await waitUntil(() => new URL(page.url()).pathname === '/workspace', 'inbox-nav-assistant did not navigate to /workspace');
+  await page.getByTestId('shell-nav-assistant').waitFor();
+  assert.equal((await page.getByTestId('shell-nav-assistant').getAttribute('aria-label')), 'Assistant');
+  await page.getByTestId('shell-nav-assistant').click();
+  await waitUntil(() => new URL(page.url()).pathname === '/workspace', 'shell-nav-assistant did not navigate to /workspace');
   await page.getByTestId('assistant-workspace').waitFor({ state: 'visible' });
-  await page.getByTestId('assistant-surface-inbox').waitFor({ state: 'visible' });
-  await page.getByTestId('assistant-surface-inbox').click();
+  await page.getByTestId('shell-nav-inbox').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-inbox').click();
   await page.getByTestId('inbox-items-list').waitFor();
   assert.equal(new URL(page.url()).pathname, '/inbox');
 
@@ -735,7 +735,7 @@ try {
       const overflow = document.documentElement.scrollWidth - window.innerWidth;
       const header = document.querySelector('header');
       const headerOverflow = header ? header.scrollWidth - header.clientWidth : 999;
-      const navIds = ['inbox-nav-chat', 'inbox-nav-orchestration', 'inbox-nav-work', 'inbox-nav-assistant', 'inbox-refresh-btn'];
+      const navIds = ['shell-nav-chat', 'shell-nav-orchestration', 'shell-nav-work', 'shell-nav-assistant', 'inbox-refresh-btn'];
       const navRects = navIds.map((id) => {
         const el = document.querySelector(`[data-testid="${id}"]`);
         const rect = el?.getBoundingClientRect();
@@ -833,19 +833,19 @@ try {
   }
 
   // Bilingual zh toggle and theme toggle (including Work / 工作 & Assistant / 助手 nav labels)
-  await page.getByTestId('inbox-language-toggle').click();
+  await page.getByTestId('shell-lang-toggle').click();
   await page.getByRole('heading', { name: '待办收件箱', exact: true }).waitFor();
-  assert.equal((await page.getByTestId('inbox-nav-work').innerText()).trim(), '工作');
-  assert.equal((await page.getByTestId('inbox-nav-assistant').innerText()).trim(), '助手');
+  assert.equal((await page.getByTestId('shell-nav-work').getAttribute('aria-label')), '工作');
+  assert.equal((await page.getByTestId('shell-nav-assistant').getAttribute('aria-label')), '助手');
   await page.getByTestId('inbox-item-approval-app-1').getByText('打开运行以审批', { exact: true }).waitFor();
-  await page.getByTestId('inbox-language-toggle').click();
+  await page.getByTestId('shell-lang-toggle').click();
   await page.getByRole('heading', { name: 'Action Inbox', exact: true }).waitFor();
-  assert.equal((await page.getByTestId('inbox-nav-work').innerText()).trim(), 'Work');
-  assert.equal((await page.getByTestId('inbox-nav-assistant').innerText()).trim(), 'Assistant');
+  assert.equal((await page.getByTestId('shell-nav-work').getAttribute('aria-label')), 'Work');
+  assert.equal((await page.getByTestId('shell-nav-assistant').getAttribute('aria-label')), 'Assistant');
 
-  await page.getByTestId('inbox-theme-toggle').click();
+  await page.getByTestId('shell-theme-toggle').click();
   assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), false);
-  await page.getByTestId('inbox-theme-toggle').click();
+  await page.getByTestId('shell-theme-toggle').click();
   assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true);
 
   // 4. Filter tabs via click AND keyboard (ArrowRight, Tab + Space/Enter, End, Home)
@@ -888,12 +888,12 @@ try {
   await page.keyboard.press('Home');
   assert.equal(await page.getByTestId('inbox-tab-all').getAttribute('aria-selected'), 'true');
 
-  // Keyboard Enter on inbox-nav-work navigates to /work cleanly at compact desktop 1024x768
-  await page.getByTestId('inbox-nav-work').focus();
+  // Keyboard Enter on shell-nav-work navigates to /work cleanly at compact desktop 1024x768
+  await page.getByTestId('shell-nav-work').focus();
   await page.keyboard.press('Enter');
-  await waitUntil(() => new URL(page.url()).pathname === '/work', 'keyboard Enter on inbox-nav-work failed');
-  await page.getByTestId('work-nav-inbox').waitFor();
-  await page.getByTestId('work-nav-inbox').click();
+  await waitUntil(() => new URL(page.url()).pathname === '/work', 'keyboard Enter on shell-nav-work failed');
+  await page.getByTestId('shell-nav-inbox').waitFor();
+  await page.getByTestId('shell-nav-inbox').click();
   await page.getByTestId('inbox-items-list').waitFor();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForTimeout(80);

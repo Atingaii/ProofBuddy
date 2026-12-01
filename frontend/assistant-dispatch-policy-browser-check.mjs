@@ -250,7 +250,7 @@ async function assertContainerControlsNotClipped(page, selector, label) {
 
 async function assertFiveTopLevelNavButtons(page, label) {
   const navReport = await page.evaluate(() => {
-    const nav = document.querySelector('.asst-surface-switcher');
+    const nav = document.querySelector('.workspace-shell-rail-nav');
     if (!nav) return { missing: true, count: 0, ids: [], clipped: [] };
     const buttons = Array.from(nav.querySelectorAll('button'));
     const clipped = [];
@@ -279,7 +279,7 @@ async function assertFiveTopLevelNavButtons(page, label) {
       clipped,
     };
   });
-  assert.equal(navReport.missing, false, `${label}: missing .asst-surface-switcher`);
+  assert.equal(navReport.missing, false, `${label}: missing .workspace-shell-rail-nav`);
   assert.equal(
     navReport.count,
     5,
@@ -288,11 +288,11 @@ async function assertFiveTopLevelNavButtons(page, label) {
   assert.deepEqual(
     navReport.ids,
     [
-      'assistant-surface-assistant',
-      'assistant-surface-chat',
-      'assistant-surface-orchestration',
-      'assistant-surface-work',
-      'assistant-surface-inbox',
+      'shell-nav-chat',
+      'shell-nav-orchestration',
+      'shell-nav-work',
+      'shell-nav-assistant',
+      'shell-nav-inbox',
     ],
     `${label}: unexpected top-level nav button list`,
   );
@@ -1226,11 +1226,11 @@ async function main() {
       for (const combo of layoutMatrix) {
         const curLang = await page.evaluate(() => localStorage.getItem('codexBridge.language') || 'en');
         if (curLang !== combo.lang) {
-          await page.getByTestId('assistant-lang-btn').click();
+          await page.getByTestId('shell-lang-toggle').click();
         }
         const curDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
         if (curDark !== (combo.theme === 'dark')) {
-          await page.getByTestId('assistant-theme-btn').click();
+          await page.getByTestId('shell-theme-toggle').click();
         }
         await waitUntil(
           async () =>
@@ -1255,7 +1255,7 @@ async function main() {
       }
     }
     // Restore EN Light @ 1440x900
-    await page.getByTestId('assistant-lang-btn').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await page.setViewportSize({ width: 1440, height: 900 });
     assertCleanRuntime('Group 1');
     console.log('[pass][FIXTURE] 1. Desktop layout (1440x900 & 1024x768), exact 5-surface nav, EN/ZH & Light/Dark verified');
@@ -1354,9 +1354,9 @@ async function main() {
     assert.equal((await page.getByTestId('assistant-dispatch-policy-revision').innerText()).trim(), 'policy rev 2');
 
     // Check ZH policy rev prefix is distinct from schedule rev
-    await page.getByTestId('assistant-lang-btn').click();
+    await page.getByTestId('shell-lang-toggle').click();
     assert.equal((await page.getByTestId('assistant-dispatch-policy-revision').innerText()).trim(), '策略修订 2');
-    await page.getByTestId('assistant-lang-btn').click();
+    await page.getByTestId('shell-lang-toggle').click();
 
     // Resume true/rev2 -> false/rev3
     await page.getByTestId('assistant-dispatch-policy-toggle-btn').click();
@@ -1885,7 +1885,7 @@ async function main() {
       );
 
       // Navigate to Project Schedules -> loads cleanly with NO false paused banner!
-      await page.getByTestId('assistant-surface-work').click();
+      await page.getByTestId('shell-nav-work').click();
       await page.getByTestId('work-project-item-prj_main').click();
       await page.getByTestId('work-schedule-item-psc_main').waitFor({ state: 'visible' });
       assert.equal(
@@ -1980,8 +1980,8 @@ async function main() {
         `/work schedules section ${width}x${height} EN Light`,
       );
       // Switch to ZH Dark
-      await page.getByTestId('work-lang-toggle').click();
-      await page.getByTestId('work-theme-toggle').click();
+      await page.getByTestId('shell-lang-toggle').click();
+      await page.getByTestId('shell-theme-toggle').click();
       await waitUntil(
         async () =>
           (await page.getByTestId('work-schedules-dispatch-policy-rev').innerText()).trim() === '策略修订 5',
@@ -1999,8 +1999,8 @@ async function main() {
         `/work schedules section ${width}x${height} ZH Dark`,
       );
       // Switch back to EN Light
-      await page.getByTestId('work-lang-toggle').click();
-      await page.getByTestId('work-theme-toggle').click();
+      await page.getByTestId('shell-lang-toggle').click();
+      await page.getByTestId('shell-theme-toggle').click();
     }
     await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -2234,7 +2234,7 @@ async function main() {
         (await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-revision')) === '6',
       'Resume in Assistant failed',
     );
-    await page.getByTestId('assistant-surface-work').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-project-item-prj_main').click();
     await page.getByTestId('work-schedule-item-psc_main').waitFor({ state: 'visible' });
     assert.equal(
@@ -2267,7 +2267,7 @@ async function main() {
     );
 
     // Logout via Chat Workspace Settings -> Logout
-    await page.getByTestId('assistant-surface-chat').click();
+    await page.getByTestId('shell-nav-chat').click();
     await waitUntil(() => new URL(page.url()).pathname === '/', 'did not navigate to / for logout');
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('dialog', { name: 'Settings' }).waitFor({ state: 'visible' });
@@ -2284,10 +2284,10 @@ async function main() {
     await page.locator('#username').fill('user_b');
     await page.locator('#password').fill('password1234');
     await page.locator('button[type="submit"]').click();
-    await page.getByTestId('workspace-assistant-btn').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-assistant').waitFor({ state: 'visible' });
 
     // Visit /workspace as usr_b: while GET is held, usr_a's paused rev 7 MUST NOT appear!
-    await page.getByTestId('workspace-assistant-btn').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-dispatch-policy-control').waitFor({ state: 'visible' });
     await waitUntil(() => fixture.faults.heldPolicyGets.length >= 1, 'usr_b initial policy GET not intercepted');
     assert.equal(await page.getByTestId('assistant-dispatch-policy-control').getAttribute('data-policy-status'), 'unknown');
@@ -2306,7 +2306,7 @@ async function main() {
     );
 
     // Visit /work/projects/prj_main as usr_b -> zero leaked paused notice from usr_a!
-    await page.getByTestId('assistant-surface-work').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-project-item-prj_main').click();
     await page.getByTestId('work-schedule-item-psc_main').waitFor({ state: 'visible' });
     await new Promise((resolve) => setTimeout(resolve, 120));

@@ -1795,7 +1795,7 @@ try {
   );
 
   // Bilingual ZH localized reason verification on /inbox
-  await page.getByTestId('inbox-language-toggle').click();
+  await page.getByTestId('shell-lang-toggle').click();
   await page.getByRole('heading', { name: '待办收件箱', exact: true }).waitFor();
   assert.match(
     await page.getByTestId('inbox-schedule-issue-reason-occ_blk_rev').innerText(),
@@ -1813,7 +1813,7 @@ try {
     await page.getByTestId('inbox-schedule-issue-next-attempt-occ_def_offline').innerText(),
     /下次重试:/,
   );
-  await page.getByTestId('inbox-language-toggle').click();
+  await page.getByTestId('shell-lang-toggle').click();
   await page.getByRole('heading', { name: 'Action Inbox', exact: true }).waitFor();
 
   // Filter tab via click AND keyboard (ArrowRight, End, ArrowLeft, Home)
@@ -2123,22 +2123,22 @@ try {
     await assertDesktopGeometry(page, `/inbox EN Light ${vp.tag}`);
 
     // EN Dark
-    await page.getByTestId('inbox-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')), 'dark mode did not enable on /inbox');
     await assertDesktopGeometry(page, `/inbox EN Dark ${vp.tag}`);
 
     // ZH Dark
-    await page.getByTestId('inbox-language-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await page.getByRole('heading', { name: '待办收件箱', exact: true }).waitFor();
     await assertDesktopGeometry(page, `/inbox ZH Dark ${vp.tag}`);
 
     // ZH Light
-    await page.getByTestId('inbox-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')), 'light mode did not restore on /inbox');
     await assertDesktopGeometry(page, `/inbox ZH Light ${vp.tag}`);
 
     // Back to EN Light
-    await page.getByTestId('inbox-language-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await page.getByRole('heading', { name: 'Action Inbox', exact: true }).waitFor();
   }
 
@@ -2166,29 +2166,29 @@ try {
     await assertDesktopGeometry(page, `/work deep-link EN Light ${vp.tag}`, '[data-testid="work-schedules-section"]');
 
     // Ensure sidebar toggles are visible on desktop
-    if (!(await page.getByTestId('work-theme-toggle').isVisible())) {
+    if (!(await page.getByTestId('shell-theme-toggle').isVisible())) {
       await page.getByTestId('work-desktop-sidebar-toggle').click();
-      await page.getByTestId('work-theme-toggle').waitFor({ state: 'visible' });
+      await page.getByTestId('shell-theme-toggle').waitFor({ state: 'visible' });
     }
 
     // EN Dark
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')), 'dark mode did not enable on /work');
     await assertDesktopGeometry(page, `/work deep-link EN Dark ${vp.tag}`, '[data-testid="work-schedules-section"]');
 
     // ZH Dark
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await page.getByTestId('work-focused-schedule-badge').getByText('定位计划', { exact: true }).waitFor();
     await page.getByTestId('work-highlighted-occurrence-badge').getByText('定位批次', { exact: true }).waitFor();
     await assertDesktopGeometry(page, `/work deep-link ZH Dark ${vp.tag}`, '[data-testid="work-schedules-section"]');
 
     // ZH Light
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')), 'light mode did not restore on /work');
     await assertDesktopGeometry(page, `/work deep-link ZH Light ${vp.tag}`, '[data-testid="work-schedules-section"]');
 
     // Back to EN Light
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await page.getByTestId('work-focused-schedule-badge').getByText('Linked schedule', { exact: true }).waitFor();
   }
 

@@ -279,7 +279,7 @@ async function auditStrictHonesty(page, label) {
     const kcText = (kcSection?.innerText || '').trim();
     const leakedDreamingText = /\b(dreaming|auto[- ]?approve)\b/i.test(kcText);
 
-    const navButtons = Array.from(document.querySelectorAll('.work-surface-switcher button')).map(
+    const navButtons = Array.from(document.querySelectorAll('.workspace-shell-rail-nav button')).map(
       (btn) => btn.getAttribute('data-testid') || '',
     );
     return { violations, leakedAgentWord, leakedDreamingText, navButtons };
@@ -304,11 +304,11 @@ async function auditStrictHonesty(page, label) {
     assert.deepEqual(
       result.navButtons,
       [
-        'work-surface-assistant',
-        'work-surface-chat',
-        'work-surface-orchestration',
-        'work-surface-work',
-        'work-nav-inbox',
+        'shell-nav-chat',
+        'shell-nav-orchestration',
+        'shell-nav-work',
+        'shell-nav-assistant',
+        'shell-nav-inbox',
       ],
       `${label}: must NOT add any new top-level navigation item`,
     );
@@ -332,7 +332,7 @@ async function getRenderedCandidateIds(page) {
 }
 
 async function ensureWorkSidebarOpen(page) {
-  const surfaceChat = page.getByTestId('work-surface-chat');
+  const surfaceChat = page.getByTestId('shell-nav-chat');
   if (!(await surfaceChat.isVisible())) {
     await page.getByTestId('work-desktop-sidebar-toggle').click();
     await surfaceChat.waitFor({ state: 'visible' });
@@ -362,12 +362,12 @@ async function loginViaUi(page, username = 'qaowner', password = 'qa-test-passwo
   await page.locator('#username').fill(username);
   await page.locator('#password').fill(password);
   await page.locator('form button[type="submit"]').click();
-  await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
 }
 
 async function logoutViaChatSettingsUi(page) {
   await ensureWorkSidebarOpen(page);
-  await page.getByTestId('work-surface-chat').click();
+  await page.getByTestId('shell-nav-chat').click();
   await page.getByRole('button', { name: 'Settings' }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Logout' }).waitFor({ state: 'visible' });
@@ -2308,16 +2308,16 @@ async function main() {
 
     // Close inspector at 1024x768 and open sidebar to verify 1024x768 with sidebar open
     await page.getByTestId('work-task-inspector-close').click();
-    if (!(await page.getByTestId('work-lang-toggle').isVisible())) {
+    if (!(await page.getByTestId('shell-lang-toggle').isVisible())) {
       await page.getByTestId('work-desktop-sidebar-toggle').click();
-      await page.getByTestId('work-lang-toggle').waitFor({ state: 'visible' });
+      await page.getByTestId('shell-lang-toggle').waitFor({ state: 'visible' });
     }
     await assertNoHorizontalOverflow(page, '1024x768 with sidebar open');
     await assertKnowledgeCandidatesInteractiveNotClipped(page, '1024x768 with sidebar open');
 
     // Return to 1440x900 and verify EN -> ZH -> EN and Light -> Dark -> Light
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-knowledge-candidates-section').innerText()).includes(
         '交付知识候选',
@@ -2327,18 +2327,18 @@ async function main() {
     await assertKnowledgeCandidatesInteractiveNotClipped(page, '1440x900 ZH Light');
     await auditStrictHonesty(page, '1440x900 ZH Light');
 
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')));
     await assertNoHorizontalOverflow(page, '1440x900 ZH Dark');
     await assertKnowledgeCandidatesInteractiveNotClipped(page, '1440x900 ZH Dark');
 
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-knowledge-candidates-section').innerText()).includes(
         'Delivery Knowledge Candidates',
       ),
     );
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')));
     console.log(
       '[pass][FIXTURE] 1. Desktop 1440x900 & 1024x768 layout (sidebar + Requirement/Task inspectors), EN/ZH, Light/Dark & Strict Honesty verified',
@@ -2625,7 +2625,7 @@ async function main() {
     const getsBeforeRerenders = fixture.calls.candidateListGets.length;
 
     // Switch EN -> ZH
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(async () =>
       (await page.getByTestId('work-kc-title-input-dlv_rerender_pristine').inputValue()).startsWith(
         '交付知识：',
@@ -2643,13 +2643,13 @@ async function main() {
     );
 
     // Toggle Light -> Dark -> Light
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')));
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')));
 
     // Switch ZH -> EN
-    await page.getByTestId('work-lang-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
     await waitUntil(
       async () =>
         (await page.getByTestId('work-kc-title-input-dlv_rerender_pristine').inputValue()) ===
@@ -4459,7 +4459,7 @@ async function main() {
     const beforeLogoutRaw = await page.evaluate((k) => window.sessionStorage.getItem(k), PENDING_STORAGE_KEY);
     assert.ok(beforeLogoutRaw && beforeLogoutRaw.includes(longMobileDeliveryId), 'Expected pending storage entry before logout');
 
-    await page.getByTestId('work-surface-chat').click();
+    await page.getByTestId('shell-nav-chat').click();
     await page.getByRole('button', { name: 'Settings' }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Logout' }).waitFor({ state: 'visible' });
@@ -4484,7 +4484,7 @@ async function main() {
     await loginViaUi(page);
     assert.equal(fixture.isLoggedIn(), true, 'Expected POST /api/login to authenticate fixture backend');
 
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     await selectWorkProject(page, 'prj_p12_auth');
     await page.getByTestId('work-kc-card-dlv_p12_same_acct').waitFor({ state: 'visible' });
@@ -4524,8 +4524,8 @@ async function main() {
     );
 
     // Navigate Work -> Chat (unmounts ProjectKnowledgeCandidatesPanel) while POST is still in flight
-    await page.getByTestId('work-surface-chat').click();
-    await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-chat').click();
+    await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
 
     // Settle held POST with 503 while on Chat (same account!)
     await withExpectedHttpStatuses([503], async () => {
@@ -4536,7 +4536,7 @@ async function main() {
     });
 
     // Navigate back Chat -> Work -> prj_p12_auth -> pending retry + private title/body MUST be restored!
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     await selectWorkProject(page, 'prj_p12_auth');
     await page.getByTestId('work-kc-uncertain-banner-dlv_p12_same_acct').waitFor({ state: 'visible' });
@@ -4640,7 +4640,7 @@ async function main() {
     await loginViaUi(page);
     assert.equal(fixture.isLoggedIn(), true);
 
-    await page.getByTestId('sidebar-work-btn').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     await selectWorkProject(page, 'prj_p12_auth');
     await page.getByTestId('work-kc-card-dlv_p12_logout_malformed').waitFor({ state: 'visible' });

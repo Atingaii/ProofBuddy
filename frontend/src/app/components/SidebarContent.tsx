@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, Check, Edit2, FolderKanban, GitBranch, History, Inbox, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Sparkles, Terminal, Trash2 } from 'lucide-react';
+import { BookOpen, Check, Edit2, History, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import type { Session } from '../lib/types';
 import type { UIText } from '../lib/i18n';
 import { CHAT_RUNTIME_ANTIGRAVITY, CHAT_RUNTIME_OPENCODE, normalizeSessionRuntime } from '../lib/chatRuntime';
@@ -97,43 +97,6 @@ export function SidebarContent({
           >
             <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{t.chatRuntimeNewOpenCode}</span>
-          </Button>
-        )}
-        <Button variant="ghost" className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground" onClick={openOrchestration}>
-          <GitBranch className="h-4 w-4 shrink-0" />
-          <span className="truncate">{t.orchestration}</span>
-        </Button>
-        {openWork && (
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
-            onClick={openWork}
-            data-testid="sidebar-work-btn"
-          >
-            <FolderKanban className="h-4 w-4 shrink-0" />
-            <span className="truncate">{t.work}</span>
-          </Button>
-        )}
-        {openInbox && (
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
-            onClick={openInbox}
-            data-testid="sidebar-inbox-btn"
-          >
-            <Inbox className="h-4 w-4 shrink-0" />
-            <span className="truncate">{inboxLabel || 'Action Inbox'}</span>
-          </Button>
-        )}
-        {openAssistant && (
-          <Button
-            variant="ghost"
-            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
-            onClick={openAssistant}
-            data-testid="sidebar-assistant-btn"
-          >
-            <Sparkles className="h-4 w-4 shrink-0" />
-            <span className="truncate">{t.assistant}</span>
           </Button>
         )}
       </div>

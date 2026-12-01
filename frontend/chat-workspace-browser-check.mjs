@@ -679,10 +679,10 @@ try {
   await page.getByTestId('chat-usage-toggle').waitFor({ state: 'visible' });
   await waitUntil(async () => (await page.getByTestId('chat-usage-toggle').innerText()).includes('≥ 11.5K'), 'header capsule should display ≥ 11.5K');
   assert.equal(await page.getByTestId('chat-usage-toggle').getAttribute('aria-expanded'), 'false');
-  await page.getByTestId('sidebar-work-btn').waitFor({ state: 'visible' });
-  await page.getByTestId('sidebar-inbox-btn').waitFor({ state: 'visible' });
-  await page.getByTestId('workspace-work-btn').waitFor({ state: 'visible' });
-  await page.getByTestId('workspace-inbox-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-inbox').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-inbox').waitFor({ state: 'visible' });
   await fitsViewport('desktop-1440-closed');
   const headerClosed1440 = await page.locator('main > header').evaluate((hdr) => {
     const r = hdr.getBoundingClientRect();
@@ -870,8 +870,8 @@ try {
   await page.getByTestId('chat-usage-close').click();
   await page.setViewportSize({ width: 1024, height: 768 });
   await fitsViewport('desktop-1024-closed');
-  await page.getByTestId('workspace-work-btn').waitFor({ state: 'visible' });
-  await page.getByTestId('workspace-inbox-btn').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-work').waitFor({ state: 'visible' });
+  await page.getByTestId('shell-nav-inbox').waitFor({ state: 'visible' });
   const headerClosed1024 = await page.locator('main > header').evaluate((hdr) => {
     const r = hdr.getBoundingClientRect();
     const leftW = hdr.children[0]?.getBoundingClientRect().width || 0;

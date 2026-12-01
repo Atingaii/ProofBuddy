@@ -1734,25 +1734,25 @@ try {
   await assertDesktopGeometry(page, 'Inbox Page EN Light 1440x900');
 
   await page.setViewportSize({ width: 1024, height: 768 });
-  await page.getByTestId('inbox-theme-toggle').click();
+  await page.getByTestId('shell-theme-toggle').click();
   await waitUntil(() => page.evaluate(() => document.documentElement.classList.contains('dark')));
   await assertDesktopGeometry(page, 'Inbox Detail EN Dark 1024x768', '[data-testid="kr-detail-panel-prp_inbox_approve"]');
   await assertDesktopGeometry(page, 'Inbox Page EN Dark 1024x768');
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByTestId('inbox-language-toggle').click();
+  await page.getByTestId('shell-lang-toggle').click();
   await page.getByTestId('kr-approve-btn-prp_inbox_approve').getByText('批准更新后的知识').waitFor();
   await assertDesktopGeometry(page, 'Inbox Detail ZH Dark 1440x900', '[data-testid="kr-detail-panel-prp_inbox_approve"]');
   await assertDesktopGeometry(page, 'Inbox Page ZH Dark 1440x900');
 
   await page.setViewportSize({ width: 1024, height: 768 });
-  await page.getByTestId('inbox-theme-toggle').click();
+  await page.getByTestId('shell-theme-toggle').click();
   await waitUntil(() => page.evaluate(() => !document.documentElement.classList.contains('dark')));
   await assertDesktopGeometry(page, 'Inbox Detail ZH Light 1024x768', '[data-testid="kr-detail-panel-prp_inbox_approve"]');
   await assertDesktopGeometry(page, 'Inbox Page ZH Light 1024x768');
 
   // Restore EN Light 1440x900
-  await page.getByTestId('inbox-language-toggle').click();
+  await page.getByTestId('shell-lang-toggle').click();
   await page.getByTestId('kr-approve-btn-prp_inbox_approve').getByText('Approve updated knowledge').waitFor();
   await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -1962,7 +1962,7 @@ try {
   await acctAInboxEntered.promise;
 
   // Account A also opens Settings -> Automation, edits policy draft, and starts a slow policy refresh
-  await page.getByTestId('inbox-nav-orchestration').click();
+  await page.getByTestId('shell-nav-orchestration').click();
   await openSettingsAutomation(page, 'en');
   const krSettingsA = page.getByTestId('scheduled-knowledge-review-settings');
   await krSettingsA.getByTestId('kr-policy-revision').getByText('rev 3', { exact: true }).waitFor();

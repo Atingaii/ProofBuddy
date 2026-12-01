@@ -1665,27 +1665,27 @@ async function main() {
     // 1. Desktop Navigation & 5-Surface Switcher (1440x900 & 1024x768, EN/ZH, Light/Dark)
     // =========================================================================
     await page.goto(`${server.url}/`, { waitUntil: 'networkidle' });
-    await page.getByTestId('workspace-assistant-btn').waitFor({ state: 'visible' });
-    await page.getByTestId('sidebar-assistant-btn').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-assistant').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-assistant').waitFor({ state: 'visible' });
 
     // Navigate / -> /workspace via header button
-    await page.getByTestId('workspace-assistant-btn').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/workspace');
 
     const assistantSurfaceIds = [
-      'assistant-surface-assistant',
-      'assistant-surface-chat',
-      'assistant-surface-orchestration',
-      'assistant-surface-work',
-      'assistant-surface-inbox',
+      'shell-nav-assistant',
+      'shell-nav-chat',
+      'shell-nav-orchestration',
+      'shell-nav-work',
+      'shell-nav-inbox',
     ];
     const workSurfaceIds = [
-      'work-surface-assistant',
-      'work-surface-chat',
-      'work-surface-orchestration',
-      'work-surface-work',
-      'work-nav-inbox',
+      'shell-nav-assistant',
+      'shell-nav-chat',
+      'shell-nav-orchestration',
+      'shell-nav-work',
+      'shell-nav-inbox',
     ];
 
     // Check /workspace in EN Light at 1440x900 and 1024x768 (all 5 surfaces!)
@@ -1694,8 +1694,8 @@ async function main() {
     await auditHonestyAndScope(page, '[data-testid="assistant-workspace"]', '/workspace EN Light');
 
     // Toggle to ZH & Dark on /workspace
-    await page.getByTestId('assistant-lang-btn').click();
-    await page.getByTestId('assistant-theme-btn').click();
+    await page.getByTestId('shell-lang-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), true);
     await assertSurfaceButtonsNoTruncation(page, assistantSurfaceIds, '/workspace ZH Dark 1440x900');
     await assertNoHorizontalOverflow(page, '/workspace ZH Dark 1440x900');
@@ -1706,24 +1706,24 @@ async function main() {
     await assertNoHorizontalOverflow(page, '/workspace ZH Dark 1024x768');
 
     // Toggle back to EN Light on /workspace
-    await page.getByTestId('assistant-lang-btn').click();
-    await page.getByTestId('assistant-theme-btn').click();
+    await page.getByTestId('shell-lang-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await assertSurfaceButtonsNoTruncation(page, assistantSurfaceIds, '/workspace EN Light 1024x768');
     await assertNoHorizontalOverflow(page, '/workspace EN Light 1024x768');
 
     // Verify /workspace -> /inbox -> /workspace navigation works cleanly
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByTestId('assistant-surface-inbox').click();
+    await page.getByTestId('shell-nav-inbox').click();
     await waitUntil(() => new URL(page.url()).pathname === '/inbox', 'did not navigate /workspace -> /inbox');
     await page.getByTestId('inbox-summary-strip').waitFor({ state: 'visible' });
-    await page.getByTestId('inbox-nav-assistant').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-assistant').waitFor({ state: 'visible' });
     await assertNoHorizontalOverflow(page, '/inbox EN Light 1440x900');
-    await page.getByTestId('inbox-nav-assistant').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/workspace');
 
     // Navigate /workspace -> /work -> /orchestrate -> /workspace -> / -> /work
-    await page.getByTestId('assistant-surface-work').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/work');
     await assertSurfaceButtonsNoTruncation(page, workSurfaceIds, '/work EN Light 1440x900');
@@ -1731,26 +1731,26 @@ async function main() {
     await auditHonestyAndScope(page, '[data-testid="work-workspace"]', '/work EN Light');
 
     // Toggle ZH Dark on /work & verify all 5 switcher buttons have zero truncation
-    await page.getByTestId('work-lang-toggle').click();
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
     await assertSurfaceButtonsNoTruncation(page, workSurfaceIds, '/work ZH Dark 1440x900');
     await auditHonestyAndScope(page, '[data-testid="work-workspace"]', '/work ZH Dark');
     // Toggle back to EN Light
-    await page.getByTestId('work-lang-toggle').click();
-    await page.getByTestId('work-theme-toggle').click();
+    await page.getByTestId('shell-lang-toggle').click();
+    await page.getByTestId('shell-theme-toggle').click();
 
-    await page.getByTestId('work-surface-orchestration').click();
+    await page.getByTestId('shell-nav-orchestration').click();
     await waitUntil(() => new URL(page.url()).pathname.startsWith('/orchestrate'), 'did not navigate to /orchestrate');
-    await page.getByTestId('orchestration-assistant-btn').waitFor({ state: 'visible' });
-    await page.getByTestId('orchestration-assistant-btn').click();
+    await page.getByTestId('shell-nav-assistant').waitFor({ state: 'visible' });
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-workspace').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).pathname, '/workspace');
 
-    await page.getByTestId('assistant-surface-chat').click();
+    await page.getByTestId('shell-nav-chat').click();
     await waitUntil(() => new URL(page.url()).pathname === '/', 'did not navigate to /');
-    await page.getByTestId('sidebar-assistant-btn').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-workspace').waitFor({ state: 'visible' });
-    await page.getByTestId('assistant-surface-work').click();
+    await page.getByTestId('shell-nav-work').click();
     await page.getByTestId('work-workspace').waitFor({ state: 'visible' });
     console.log('[pass][FIXTURE] 1. Desktop Navigation & 5-Surface Switcher (1440x900 & 1024x768, /workspace <-> /inbox, EN/ZH, Light/Dark, honesty/scope)');
 
@@ -1931,10 +1931,10 @@ async function main() {
       );
       // Test ZH bilingual message on PROJECT_TASK_REVISION_CHANGED
       if (code === 'PROJECT_TASK_REVISION_CHANGED') {
-        await page.getByTestId('work-lang-toggle').click();
+        await page.getByTestId('shell-lang-toggle').click();
         const zhErr = await page.getByTestId('work-task-run-error').innerText();
         assert.ok(/版本/.test(zhErr), `expected Chinese revision error text, got: ${zhErr}`);
-        await page.getByTestId('work-lang-toggle').click();
+        await page.getByTestId('shell-lang-toggle').click();
       }
     }
 
@@ -2381,7 +2381,7 @@ async function main() {
 
     // Return to /workspace with populated structured routes
     fixture.seedRoutesForPanelTest();
-    await page.getByTestId('workspace-assistant-btn').click();
+    await page.getByTestId('shell-nav-assistant').click();
     await page.getByTestId('assistant-routes-panel').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-route-card-rt_pending_with_prior').waitFor({ state: 'visible' });
 
