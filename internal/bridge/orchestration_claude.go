@@ -37,7 +37,9 @@ type orchestrationClaudeSession struct {
 	// exited is closed by the exit-monitor goroutine that owns cmd.Wait. It is
 	// how turn paths detect a dead CLI process and how teardown reaps it
 	// without a concurrent double-Wait.
-	exited chan struct{}
+	exited      chan struct{}
+	stdoutMu    sync.Mutex
+	stdoutTurns int
 }
 
 // syncBuffer is a mutex-guarded bytes.Buffer: exec's pipe copier writes stderr
@@ -71,29 +73,43 @@ func claudeSessionExited(claude *orchestrationClaudeSession) bool {
 	}
 }
 
-// waitClaudeSessionExit blocks until the exit monitor reaps the process. The
-// monitor goroutine owns cmd.Wait, so teardown must not call Wait itself.
-func waitClaudeSessionExit(claude *orchestrationClaudeSession) {
-	if claude == nil || claude.cmd == nil {
-		return
-	}
-	if claude.exited == nil {
-		_ = claude.cmd.Wait()
-		return
-	}
+func (claude *orchestrationClaudeSession) waitForExit(ctx context.Context) {
 	select {
 	case <-claude.exited:
+	case <-ctx.Done():
 	case <-time.After(10 * time.Second):
+	}
+}
+
+// A turn holds the stdout pipe until it finishes reading, even if the
+// process exits during the turn. An idle, exited session releases it at once.
+func (claude *orchestrationClaudeSession) beginTurn() bool {
+	claude.stdoutMu.Lock()
+	defer claude.stdoutMu.Unlock()
+	if claudeSessionExited(claude) {
+		return false
+	}
+	claude.stdoutTurns++
+	return true
+}
+
+func (claude *orchestrationClaudeSession) finishTurn() {
+	claude.stdoutMu.Lock()
+	defer claude.stdoutMu.Unlock()
+	claude.stdoutTurns--
+	if claude.stdoutTurns == 0 && claudeSessionExited(claude) {
+		_ = claude.stdoutPipe.Close()
 	}
 }
 
 func (claude *orchestrationClaudeSession) close() {
 	_ = claude.stdin.Close()
 	_ = claude.stdoutPipe.Close()
-	if !claudeSessionExited(claude) && claude.cmd != nil && claude.cmd.Process != nil {
+	// The CLI leader can exit while its commands are still in the group.
+	if claude.cmd != nil && claude.cmd.Process != nil {
 		_ = terminateProcessGroup(claude.cmd.Process.Pid)
 	}
-	waitClaudeSessionExit(claude)
+	claude.waitForExit(context.Background())
 	if claude.release != nil {
 		claude.release()
 	}
@@ -173,6 +189,7 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 	if err != nil {
 		return "", nil, "claude-interactive-error", err
 	}
+	defer claude.finishTurn()
 	if transcriptMissing {
 		m.emit(payload.RunID, protocol.OrchestrationEventPayload{
 			Kind:    "turn.delta",
@@ -227,12 +244,13 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		// input and wait for that drain before reporting the provider error.
 		cancelLive()
 		_ = claude.stdin.Close()
-		waitClaudeSessionExit(claude)
+		claude.waitForExit(ctx)
 	}
-	if timeoutErr := timeouts.Err(); timeoutErr != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	} else if timeoutErr := timeouts.Err(); timeoutErr != nil {
 		err = timeoutErr
-	}
-	if err != nil && claude.stderr != nil {
+	} else if err != nil && claude.stderr != nil {
 		msg := strings.TrimSpace(claude.stderr.String())
 		if msg != "" {
 			err = errors.New(msg)
@@ -286,7 +304,7 @@ func (m *OrchestrationManager) discardClaudeSession(session *orchestrationNative
 func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.Context, payload protocol.OrchestrationStartPayload, state *orchestrationSessionState, workerSlot string, runtime orchestrationWorkerRuntime) (*orchestrationClaudeSession, error) {
 	session := state.NativeSession
 	if current := session.claudeSessionLocked(workerSlot); current != nil && current.stdin != nil && current.stdout != nil {
-		if !claudeSessionExited(current) {
+		if current.beginTurn() {
 			return current, nil
 		}
 		// The CLI process died between turns; tear the cached session down and
@@ -366,12 +384,18 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		approvalServer: approvalServer,
 		release:        releaseApprovalServer,
 		exited:         make(chan struct{}),
+		stdoutTurns:    1,
 	}
 	go func(c *orchestrationClaudeSession) {
 		_ = c.cmd.Wait()
+		c.stdoutMu.Lock()
+		defer c.stdoutMu.Unlock()
 		// A child of the CLI can still hold stdout open after CLI exit.
 		_ = c.stdoutPipe.SetReadDeadline(time.Now().Add(c.cmd.WaitDelay))
 		close(c.exited)
+		if c.stdoutTurns == 0 {
+			_ = c.stdoutPipe.Close()
+		}
 	}(claude)
 	session.setClaudeSessionLocked(workerSlot, claude)
 	return claude, nil

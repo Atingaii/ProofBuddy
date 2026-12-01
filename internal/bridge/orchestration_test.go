@@ -2229,9 +2229,29 @@ sys.exit(1)
 func TestClaudeInteractivePreservesFinalFrameAfterProcessExit(t *testing.T) {
 	workspace := t.TempDir()
 	claudePath := filepath.Join(workspace, "claude")
-	script := `#!/bin/sh
-read -r prompt
-echo '{"type":"result","result":"CLI result after exit"}'
+	script := `#!/usr/bin/env python3
+import os
+import signal
+import sys
+from pathlib import Path
+
+sys.stdin.readline()
+ready, notify = os.pipe()
+if os.fork() == 0:
+    for fd in (ready, 0, 1, 2):
+        os.close(fd)
+    def terminated(*_):
+        Path("child-stopped").touch()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, terminated)
+    os.write(notify, b"1")
+    os.close(notify)
+    signal.pause()
+    os._exit(1)
+os.close(notify)
+os.read(ready, 1)
+os.close(ready)
+print('{"type":"result","result":"CLI result after exit"}', flush=True)
 `
 	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -2265,8 +2285,73 @@ echo '{"type":"result","result":"CLI result after exit"}'
 		t.Fatal("Claude fixture did not exit")
 	}
 	content, _, err := manager.scanClaudeJSONLWithOptions(session.stdout, runID, "turn_1", "implementer", claudeScanOptions{ReturnAfterResult: true})
+	session.finishTurn()
 	if err != nil || content != "CLI result after exit" {
 		t.Fatalf("final result = %q, %v", content, err)
+	}
+	if _, err := session.stdoutPipe.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("exited session still holds stdout after the turn: %v", err)
+	}
+	native.close()
+	if _, err := os.Stat(filepath.Join(workspace, "child-stopped")); err != nil {
+		t.Fatalf("session teardown did not terminate the CLI's remaining child: %v", err)
+	}
+}
+
+func TestClaudeInteractiveCancellationStopsErrorDrain(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/usr/bin/env python3
+import os
+import sys
+import time
+from pathlib import Path
+
+os.close(sys.stdout.fileno())
+sys.stdin.read()
+Path("input-closed").touch()
+time.sleep(30)
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_canceled_drain"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := manager.runClaudeInteractive(ctx,
+			protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}, "turn_1", "implementer", "finish", state)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(workspace, "input-closed")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture did not reach stderr drain")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceling stderr drain returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Claude stderr drain did not stop after cancellation")
 	}
 }
 
