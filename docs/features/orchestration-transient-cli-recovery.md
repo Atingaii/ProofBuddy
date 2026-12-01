@@ -75,6 +75,9 @@ the group while the leader's PID is reserved. It reaps the leader afterward.
 If the exit observer is unavailable, the Bridge lets the process run and
 serializes group cancellation with a nonblocking reap. In that fallback,
 natural leader exit relies on the CLI to finish its descendants.
+If the nonblocking wait fails unexpectedly, the Bridge keeps ownership,
+stops the group and tries the command waiter. If it still cannot confirm
+reaping, the slot stays reserved and the next turn reports the cleanup error.
 Cancellation stops the active reader. A slot stays unavailable while the old
 process is being reaped, including when a canceled cleanup wait returns before
 reaping finishes. The next turn verifies the saved transcript before launching

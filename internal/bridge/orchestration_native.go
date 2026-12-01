@@ -788,7 +788,8 @@ func writeClaudeSessionHint(claude *orchestrationClaudeSession, runID, cwd strin
 	}
 	sessionFile := filepath.Join(sessionsDir, claude.sessionID+".json")
 	status := "idle"
-	if claude.cmd != nil && claude.cmd.Process != nil {
+	running := claude.pid > 0 && !claudeSessionExited(claude)
+	if running {
 		status = "running"
 	}
 	sessionData := map[string]any{
@@ -802,8 +803,8 @@ func writeClaudeSessionHint(claude *orchestrationClaudeSession, runID, cwd strin
 		"nativeTranscriptPath":  info.TranscriptPath,
 		"nativeResumeAvailable": info.Visible,
 	}
-	if claude.cmd != nil && claude.cmd.Process != nil {
-		sessionData["pid"] = claude.cmd.Process.Pid
+	if running {
+		sessionData["pid"] = claude.pid
 	}
 	if runID != "" {
 		sessionData["name"] = nativeSessionDisplayName(runID, "claude")

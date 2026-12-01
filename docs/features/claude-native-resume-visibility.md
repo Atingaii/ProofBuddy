@@ -59,10 +59,10 @@ This does not create a separate conversation or overwrite unrelated Claude
 projects. The transcript remains the native resume source, and the browser also
 shows the direct `claude --resume <session-id>` command.
 
-The old `~/.claude/sessions/<session-id>.json` compatibility file is kept only
-as a best-effort hint and must not be the source of truth. It should not remain
-misleadingly marked `busy` after the process is known to be usable as a history
-session.
+The old `~/.claude/sessions/<session-id>.json` compatibility file is a best-effort
+hint. It uses the PID captured at launch while the process is running. If the
+Bridge has observed exit before writing the hint, it writes `idle` and omits
+the PID. The transcript remains the source of truth for resume.
 
 ## Data And Protocol Impact
 
