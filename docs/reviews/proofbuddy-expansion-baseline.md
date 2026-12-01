@@ -142,3 +142,19 @@ agy Neon XHigh 对 `382905e` 的独立评测确认常态续接并复现退出后
   的两种答复时序，并连续执行 30 次答复与归档的专项用例。
 - 浏览器烟测使用受控反向 WebSocket Bridge。Echo 实机兼容演练使用临时账号与临时库。
   Bridge 端文件约束随端点二进制生效。网站发布范围见[部署文档](../deployment.md#default-deployment-scope)。
+
+## 标准网站候选复验
+
+- 从 `f0e1770502cc40fc69a8bd9b0715be5c79566239` 导出干净源码，运行标准
+  `npm run build` 与 Go 1.25.7 Linux ARM64 Hub 构建。嵌入资源由实际 Go Hub
+  提供。配套 SQLite 均为隔离临时数据库。
+- `USE_EMBEDDED_STATIC=1` 下运行 `test:project-work-real-hub`、
+  `test:project-schedules-real-hub` 和 `test:work-execution-assistant-real-hub`，
+  三项退出码均为 0。反向 WebSocket 使用受控 Bridge。用例覆盖原聊天续接、任务提交、
+  定时暂停后的补偿、知识批准重放和账号隔离。
+- 用 `9e53806` 旧 Hub 和 Echo Bridge 建立机器和会话，再依次运行候选、旧版和候选
+  Hub。原机器、会话和消息历史持续可读可写，候选版新增的已批准知识在再次升级后可读。
+  旧 Hub 可打开升级前备份。备份通过 SQLite 完整性检查，并只包含升级前的聊天。
+- `f0e1770` 的全量 Go、定向竞态及 Codex Security 0.1.95 防御性差异复审已通过。
+  复审范围为该提交的变更。此前的原生 CLI 实测按本记录各自的提交和环境追溯。
+- 目标站的构建、备份、更新和公网校验进入独立发布窗口；生产授权仍待确认。
