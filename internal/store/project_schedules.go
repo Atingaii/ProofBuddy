@@ -285,6 +285,9 @@ func (s *Store) UpdateProjectSchedule(ctx context.Context, uid, projectID, sched
 	if err != nil {
 		return ProjectSchedule{}, err
 	}
+	if err := activeProject(ctx, tx, uid, projectID); err != nil {
+		return ProjectSchedule{}, err
+	}
 	if change.ExpectedRevision != current.Revision {
 		return ProjectSchedule{}, ErrProjectScheduleRevision
 	}

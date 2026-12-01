@@ -302,4 +302,17 @@ func TestProjectScheduleAuthorizationAndDispatchRecovery(t *testing.T) {
 	if err != nil || stillRunning.Status != store.OrchestrationRunning {
 		t.Fatalf("pausing unexpectedly affected the active run: %+v, %v", stillRunning, err)
 	}
+	if _, err := st.ArchiveProject(ctx, uid, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	archived := authedJSON(t, s, uid, http.MethodPatch, planPath, map[string]any{
+		"expectedRevision": 5, "enabled": false, "prompt": "Edit a paused plan",
+	}, http.StatusConflict)
+	if archived["code"] != "PROJECT_ARCHIVED" {
+		t.Fatalf("archived project accepted a disabled schedule edit: %#v", archived)
+	}
+	unchanged, err := st.ProjectSchedule(ctx, uid, project.ID, id)
+	if err != nil || unchanged.Revision != 5 || unchanged.Enabled || unchanged.Prompt == "Edit a paused plan" {
+		t.Fatalf("archived schedule changed: %+v, %v", unchanged, err)
+	}
 }
