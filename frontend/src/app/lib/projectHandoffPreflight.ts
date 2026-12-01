@@ -204,7 +204,7 @@ export function projectHandoffScopeKey(
 export function isLegacyHandoffBridge(machine: Pick<Agent, 'online' | 'capabilities'> | null | undefined): boolean {
   if (!machine || !machine.online) return false;
   const version = machine.capabilities?.projectHandoffCheck;
-  return typeof version !== 'number' || !Number.isFinite(version) || version < PROJECT_HANDOFF_CHECK_CAPABILITY_VERSION;
+  return version !== PROJECT_HANDOFF_CHECK_CAPABILITY_VERSION;
 }
 
 export function isEligibleHandoffTargetProject(

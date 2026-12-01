@@ -280,7 +280,7 @@ assert.equal(
 );
 assert.equal(
   handoff.isLegacyHandoffBridge({ online: true, capabilities: { projectHandoffCheck: 2 } }),
-  false,
+  true,
 );
 assert.equal(
   handoff.isLegacyHandoffBridge({ online: true, capabilities: { projectHandoffCheck: 0 } }),

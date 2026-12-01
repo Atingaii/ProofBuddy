@@ -54,9 +54,9 @@ const en = {
   machineOnline: 'Online',
   machineOffline: 'Offline',
   machineUnavailable: 'Machine unavailable',
-  legacyBridgeBadge: 'Legacy Bridge',
+  legacyBridgeBadge: 'Preflight protocol unavailable',
   legacyBridgeHint:
-    'This online machine’s Bridge does not advertise cross-machine preflight capability yet. You can still run the check to confirm live Hub/Bridge status; existing project and delivery flows continue normally.',
+    'This machine’s advertised Bridge protocol is incompatible with preflight. Run the check to confirm its live status.',
   offlineMachineHint:
     'Cached status shows this machine is offline. You can still run the check to verify live connection status from Hub.',
 
@@ -81,13 +81,13 @@ const en = {
   retryButton: 'Retry',
   checkAgainButton: 'Check again',
 
-  readyBadge: 'Ready · Local objects verified',
+  readyBadge: 'Local commit and root tree verified',
   readyTitle: 'Local Git evidence matches on both machines',
   readyRepositoryLabel: 'Canonical repository',
   readyCommitLabel: 'Verified commit',
-  readyTreeLabel: 'Verified tree',
+  readyTreeLabel: 'Verified root tree',
   readyLocalOnlyNotice:
-    'Local-only point-in-time check: this only verifies local Git objects and origin identity at check time. It does not run git fetch, checkout, inspect remote branches, transfer files, or start/resume execution.',
+    'This check verifies the local commit, root tree, and origin identity. An offline checkout also needs the child trees and file objects. The check runs no git fetch and starts no work.',
 
   sideBadges: {
     source: 'Source machine',
@@ -104,11 +104,11 @@ const en = {
         'The target machine’s Bridge is offline or disconnected while running the preflight check. Reconnect the target machine and retry.',
     },
     unsupported: {
-      title: 'Older Bridge does not support preflight',
+      title: 'Bridge protocol does not support preflight',
       sourceDetail:
-        'The source machine is running an older Bridge that does not support cross-machine delivery preflight yet. Existing project and delivery flows continue normally; upgrade that Bridge to enable preflight.',
+        'The source machine needs a Bridge version compatible with this Hub to run preflight.',
       targetDetail:
-        'The target machine is running an older Bridge that does not support cross-machine delivery preflight yet. Existing project and delivery flows continue normally; upgrade that Bridge to enable preflight.',
+        'The target machine needs a Bridge version compatible with this Hub to run preflight.',
     },
     busy: {
       title: 'Machine busy with another preflight check',
@@ -210,9 +210,9 @@ const zh: ProjectHandoffPreflightText = {
   machineOnline: '在线',
   machineOffline: '离线',
   machineUnavailable: '机器不可用',
-  legacyBridgeBadge: '旧版端点',
+  legacyBridgeBadge: '预检协议不可用',
   legacyBridgeHint:
-    '该在线机器的端点尚未声明跨机器预检能力。仍可执行预检以获取 Hub/端点的实时状态；现有项目与交付流程不受影响。',
+    '该机器公布的端点协议与预检不兼容。可执行预检核对实时状态。',
   offlineMachineHint:
     '缓存状态显示该机器当前离线。仍可执行预检以核对 Hub 的实时连接状态。',
 
@@ -237,13 +237,13 @@ const zh: ProjectHandoffPreflightText = {
   retryButton: '重试',
   checkAgainButton: '重新检查',
 
-  readyBadge: '已就绪 · 本地对象已核验',
+  readyBadge: '本地提交与根树已核验',
   readyTitle: '两端本地 Git 证据一致',
   readyRepositoryLabel: '规范仓库',
   readyCommitLabel: '已核验提交',
-  readyTreeLabel: '已核验树对象',
+  readyTreeLabel: '已核验根树',
   readyLocalOnlyNotice:
-    '仅限当次本地对象核验：本次预检只核实检查时两端的本地 Git 对象与 origin 仓库身份，不会执行 git fetch、checkout、检查远程分支、传输文件，也不会启动或恢复任务运行。',
+    '本次核对本地提交、根树和 origin 仓库身份。离线检出还需要子树和文件对象。预检不执行 git fetch，也不启动任务。',
 
   sideBadges: {
     source: '源机器',
@@ -258,11 +258,11 @@ const zh: ProjectHandoffPreflightText = {
       targetDetail: '预检期间目标机器端点离线或已断开连接。请重新连接目标机器后重试。',
     },
     unsupported: {
-      title: '旧版端点暂不支持预检',
+      title: '端点协议暂不支持预检',
       sourceDetail:
-        '源机器正在运行旧版端点，暂不支持跨机器交付预检。原有项目与交付流程可继续正常使用；升级该端点后可开启预检。',
+        '源机器需要与当前 Hub 兼容的端点版本才能运行预检。',
       targetDetail:
-        '目标机器正在运行旧版端点，暂不支持跨机器交付预检。原有项目与交付流程可继续正常使用；升级该端点后可开启预检。',
+        '目标机器需要与当前 Hub 兼容的端点版本才能运行预检。',
     },
     busy: {
       title: '机器正忙于其他预检',
