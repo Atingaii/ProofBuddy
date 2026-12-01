@@ -15,6 +15,11 @@ type ProjectKnowledge struct {
 	Revision        ProjectKnowledgeVersion `json:"revision"`
 }
 
+type ProjectKnowledgeContent struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
 type ProjectKnowledgeVersion struct {
 	EntryID             string `json:"entryId"`
 	Version             int    `json:"version"`

@@ -12,6 +12,7 @@ const (
 	FeatureOrchestrationPlanWorkspace = "orchestration-plan-workspace"
 	FeatureNativeUserInput            = "native-user-input"
 	FeatureOfficialCodexWorkerModels  = "official-codex-worker-models"
+	FeatureScheduledKnowledgeReview   = "scheduled-knowledge-review"
 )
 
 var registeredFeatures = []string{
@@ -19,6 +20,7 @@ var registeredFeatures = []string{
 	FeatureOrchestrationPlanWorkspace,
 	FeatureNativeUserInput,
 	FeatureOfficialCodexWorkerModels,
+	FeatureScheduledKnowledgeReview,
 }
 
 // RegisteredFeatures returns the user-visible capabilities that may be exposed
@@ -87,6 +89,17 @@ func (e Evaluator) Enabled(feature string, subject Subject) bool {
 		}
 	}
 	return false
+}
+
+// HasRollout avoids polling for work whose rollout is absent or disabled.
+// Use Enabled to authorize any subject.
+func (e Evaluator) HasRollout(feature string) bool {
+	switch e.policies[normalizeFeature(feature)] {
+	case "", "off", "disabled":
+		return false
+	default:
+		return true
+	}
 }
 
 func (e Evaluator) EnabledFeatures(features []string, subject Subject) []string {

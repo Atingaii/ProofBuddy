@@ -61,11 +61,38 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, uid string)
 			interactions = append(interactions, item)
 		}
 	}
-	serverutil.WriteJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"interactions": interactions, "deliveries": deliveries, "unavailableRunIds": unavailable,
 		"hasMoreRuns": moreRuns, "hasMoreDeliveries": moreDeliveries, "scheduleIssues": scheduleIssues,
 		"hasMoreScheduleIssues": moreScheduleIssues, "scheduleIssuesUnavailable": scheduleErr != nil,
-	})
+	}
+	s.addInboxKnowledgeReviews(ctx, uid, response)
+	serverutil.WriteJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) addInboxKnowledgeReviews(ctx context.Context, uid string, response map[string]any) {
+	if !s.rollouts.HasRollout(rollout.FeatureScheduledKnowledgeReview) {
+		return
+	}
+	user, err := s.store.UserByID(ctx, uid)
+	if err != nil {
+		response["knowledgeReviewsUnavailable"] = true
+		return
+	}
+	if !s.featureEnabled(rollout.FeatureScheduledKnowledgeReview, user) {
+		return
+	}
+	items, err := s.store.PendingInboxKnowledgeReviews(ctx, uid)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "[hub] inbox knowledge reviews unavailable", "error", err)
+		}
+		items = []store.KnowledgeReviewProposal{}
+	}
+	items, cursor := projectWorkPage(items, func(item store.KnowledgeReviewProposal) string { return item.ID })
+	response["knowledgeReviews"] = items
+	response["hasMoreKnowledgeReviews"] = cursor != ""
+	response["knowledgeReviewsUnavailable"] = err != nil
 }
 
 func (s *Server) inboxSnapshots(parent context.Context, uid string, runs []store.InboxRun) []inboxRunSnapshot {

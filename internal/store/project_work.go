@@ -172,8 +172,20 @@ func (s *Store) ListProjects(ctx context.Context, userID, before string) ([]Proj
 }
 
 func (s *Store) ArchiveProject(ctx context.Context, userID, id string) (Project, error) {
-	return scanProject(s.db.QueryRowContext(ctx, `UPDATE projects SET archived_at = CASE WHEN archived_at = 0 THEN ? ELSE archived_at END
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Project{}, err
+	}
+	defer tx.Rollback()
+	project, err := scanProject(tx.QueryRowContext(ctx, `UPDATE projects SET archived_at = CASE WHEN archived_at = 0 THEN ? ELSE archived_at END
 		WHERE id = ? AND user_id = ? RETURNING `+projectColumns, time.Now().Unix(), id, userID))
+	if err != nil {
+		return Project{}, err
+	}
+	if err := cancelKnowledgeReviewSweep(ctx, tx, project.ID, project.ArchivedAt); err != nil {
+		return Project{}, err
+	}
+	return project, tx.Commit()
 }
 
 func activeProject(ctx context.Context, tx *sql.Tx, userID, id string) error {

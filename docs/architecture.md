@@ -31,7 +31,10 @@ same account. The Hub stores the user's explicit acceptance separately from
 the Bridge's verification result.
 [Knowledge revisions and task context](features/project-knowledge.md) keep
 approved sources, the requirement revision and the exact snapshot used by each
-new task instruction. Resumable native lanes receive changes from their own
+new task instruction. [Scheduled knowledge review](features/scheduled-knowledge-review.md)
+stores bounded review scans and their proposals in SQLite. An explicit approval
+rechecks the source and writes a new immutable version in the same transaction.
+Resumable native lanes receive changes from their own
 previous successful instruction. [Default Assistant](features/default-assistant.md)
 reuses an owned chat session and records user-adopted task proposals.
 The durable graph, accepted prompt, and any project snapshot or Assistant

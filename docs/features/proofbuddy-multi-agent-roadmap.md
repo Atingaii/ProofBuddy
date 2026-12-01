@@ -220,6 +220,7 @@ PB-01 与可直接使用的运行时链路一起验收。
 
 批准版本、任务快照和原生槽位的增量渲染见 [项目知识](project-knowledge.md)。
 项目定时任务和回执的首个切片见 [项目自动化](project-autopilot.md)。
+过期知识的定时扫描、人工决定和默认关闭策略见[定时复核](scheduled-knowledge-review.md)。
 已通过隔离 Hub 的桌面验收，包括计划冲突、批次取消、需求过期后暂停和重新授权后续接。
 定时浏览器验收使用受控 Bridge。独立实机测试用真实 Bridge 和 Antigravity CLI 核对了
 到点派发后的原生会话 ID，详见 [验证记录](../reviews/proofbuddy-expansion-baseline.md)。

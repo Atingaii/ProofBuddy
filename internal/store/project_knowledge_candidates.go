@@ -25,11 +25,6 @@ type ProjectKnowledgeCandidate struct {
 	DecidedAt          int64  `json:"decidedAt,omitempty"`
 }
 
-type ProjectKnowledgeCandidateApproval struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-}
-
 var ErrProjectKnowledgeCandidateStale = errors.New("this delivery belongs to an earlier task requirement version")
 var ErrProjectKnowledgeCandidateDecided = errors.New("this knowledge candidate already has a different decision")
 
@@ -63,7 +58,7 @@ func (s *Store) ListProjectKnowledgeCandidates(ctx context.Context, uid, project
 	return readProjectRows(rows, err, scanProjectKnowledgeCandidate)
 }
 
-func (s *Store) DecideProjectKnowledgeCandidate(ctx context.Context, uid, projectID, deliveryID string, approval *ProjectKnowledgeCandidateApproval) (ProjectKnowledgeCandidate, error) {
+func (s *Store) DecideProjectKnowledgeCandidate(ctx context.Context, uid, projectID, deliveryID string, approval *ProjectKnowledgeContent) (ProjectKnowledgeCandidate, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ProjectKnowledgeCandidate{}, err
@@ -85,7 +80,7 @@ func (s *Store) DecideProjectKnowledgeCandidate(ctx context.Context, uid, projec
 			return item, ErrProjectKnowledgeCandidateDecided
 		}
 		if approval != nil {
-			var original ProjectKnowledgeCandidateApproval
+			var original ProjectKnowledgeContent
 			if err := tx.QueryRowContext(ctx, `SELECT title, body FROM project_knowledge_versions WHERE entry_id = ? AND version = 1`, item.EntryID).
 				Scan(&original.Title, &original.Body); err != nil {
 				return ProjectKnowledgeCandidate{}, err

@@ -102,7 +102,7 @@ func TestProjectKnowledgeCandidateDecisionsAndSnapshots(t *testing.T) {
 		return snapshot
 	}
 	capture(1, "")
-	approval := &ProjectKnowledgeCandidateApproval{Title: "Verified prerequisite", Body: "Check the local README first."}
+	approval := &ProjectKnowledgeContent{Title: "Verified prerequisite", Body: "Check the local README first."}
 	if _, err := st.db.ExecContext(ctx, `CREATE TEMP TRIGGER reject_knowledge_decision BEFORE INSERT ON project_delivery_knowledge_decisions
 		BEGIN SELECT RAISE(ABORT, 'fixture decision failure'); END`); err != nil {
 		t.Fatal(err)
@@ -132,12 +132,12 @@ func TestProjectKnowledgeCandidateDecisionsAndSnapshots(t *testing.T) {
 	if old, err := st.ProjectContextSnapshot(ctx, runID, 3); err != nil || old.Digest != frozen.Digest || len(old.Content.Knowledge) != 1 {
 		t.Fatalf("withdrawal modified frozen snapshot: %#v, %v", old, err)
 	}
-	if _, err := st.DecideProjectKnowledgeCandidate(ctx, owner.ID, project.ID, "accepted", &ProjectKnowledgeCandidateApproval{Title: approval.Title, Body: "Different body"}); !errors.Is(err, ErrProjectKnowledgeCandidateDecided) {
+	if _, err := st.DecideProjectKnowledgeCandidate(ctx, owner.ID, project.ID, "accepted", &ProjectKnowledgeContent{Title: approval.Title, Body: "Different body"}); !errors.Is(err, ErrProjectKnowledgeCandidateDecided) {
 		t.Fatalf("different approval replay returned %v", err)
 	}
 	results := make(chan error, 2)
-	for _, vote := range []*ProjectKnowledgeCandidateApproval{approval, nil} {
-		go func(vote *ProjectKnowledgeCandidateApproval) {
+	for _, vote := range []*ProjectKnowledgeContent{approval, nil} {
+		go func(vote *ProjectKnowledgeContent) {
 			_, err := st.DecideProjectKnowledgeCandidate(ctx, owner.ID, project.ID, "concurrent", vote)
 			results <- err
 		}(vote)

@@ -171,6 +171,13 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	mux.HandleFunc("GET /api/projects/{projectID}/knowledge-candidates", s.withAuth(s.handleListProjectKnowledgeCandidates))
 	mux.HandleFunc("POST /api/projects/{projectID}/knowledge-candidates/{deliveryID}/approve", s.withAuth(s.handleApproveProjectKnowledgeCandidate))
 	mux.HandleFunc("POST /api/projects/{projectID}/knowledge-candidates/{deliveryID}/reject", s.withAuth(s.handleRejectProjectKnowledgeCandidate))
+	mux.HandleFunc("GET /api/projects/{projectID}/knowledge-review/policy", s.withKnowledgeReview(s.handleGetKnowledgeReviewPolicy))
+	mux.HandleFunc("PUT /api/projects/{projectID}/knowledge-review/policy", s.withKnowledgeReview(s.handleSetKnowledgeReviewPolicy))
+	mux.HandleFunc("GET /api/projects/{projectID}/knowledge-review/sweeps", s.withKnowledgeReview(s.handleListKnowledgeReviewSweeps))
+	mux.HandleFunc("GET /api/projects/{projectID}/knowledge-review/proposals", s.withKnowledgeReview(s.handleListKnowledgeReviewProposals))
+	mux.HandleFunc("GET /api/projects/{projectID}/knowledge-review/proposals/{proposalID}", s.withKnowledgeReview(s.handleKnowledgeReviewDetails))
+	mux.HandleFunc("POST /api/projects/{projectID}/knowledge-review/proposals/{proposalID}/approve", s.withKnowledgeReview(s.handleApproveKnowledgeReview))
+	mux.HandleFunc("POST /api/projects/{projectID}/knowledge-review/proposals/{proposalID}/reject", s.withKnowledgeReview(s.handleRejectKnowledgeReview))
 	mux.HandleFunc("POST /api/projects/{projectID}/requirements", s.withAuth(s.handleCreateRequirement))
 	mux.HandleFunc("GET /api/projects/{projectID}/requirements/{requirementID}", s.withAuth(s.handleGetRequirement))
 	mux.HandleFunc("POST /api/projects/{projectID}/requirements/{requirementID}/revisions", s.withAuth(s.handleReviseRequirement))
@@ -268,6 +275,9 @@ func (s *Server) Run(ctx context.Context) error {
 	// terminally recover active work before they get that bounded opportunity.
 	go s.recoverInterruptedRunsAfterGrace(ctx)
 	go s.runProjectSchedules(catalogCtx)
+	if s.rollouts.HasRollout(rollout.FeatureScheduledKnowledgeReview) {
+		go s.runKnowledgeReviews(catalogCtx)
+	}
 
 	errc := make(chan error, 1)
 	go func() {

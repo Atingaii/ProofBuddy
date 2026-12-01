@@ -391,6 +391,10 @@ not saved as orchestration events. Unsupported CLI versions or permission modes
 are shown as unavailable in the orchestration workspace. See
 [native structured user input](features/native-structured-user-input.md).
 
+`scheduled-knowledge-review` defaults to `off`. Enabling the account
+capability allows the project owner to opt in for each project. See the
+[knowledge review contract](features/scheduled-knowledge-review.md).
+
 `official-codex-worker-models: all` permits native official Codex model catalog
 queries and per-worker model/effort overrides. The enhanced leading frontend
 also requires its build flag and a Bridge with `configSwitcher.version >= 3`.

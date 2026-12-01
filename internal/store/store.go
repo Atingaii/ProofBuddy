@@ -409,6 +409,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateProjectKnowledge(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateProjectKnowledgeReview(ctx); err != nil {
+		return fmt.Errorf("migrate project knowledge review: %w", err)
+	}
 	if err := s.migrateRuntimeAssets(ctx); err != nil {
 		return err
 	}

@@ -174,6 +174,7 @@ func Default() Config {
 				"orchestration-plan-workspace": "all",
 				"native-user-input":            "all",
 				"official-codex-worker-models": "all",
+				"scheduled-knowledge-review":   "off",
 			},
 		},
 		Bridge: BridgeConfig{

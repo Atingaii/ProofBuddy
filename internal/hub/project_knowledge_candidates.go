@@ -20,7 +20,7 @@ func (s *Server) handleListProjectKnowledgeCandidates(w http.ResponseWriter, r *
 }
 
 func (s *Server) handleApproveProjectKnowledgeCandidate(w http.ResponseWriter, r *http.Request, uid string) {
-	var approval store.ProjectKnowledgeCandidateApproval
+	var approval store.ProjectKnowledgeContent
 	if !readProjectWorkRequest(w, r, &approval) {
 		return
 	}
@@ -45,7 +45,7 @@ func (s *Server) handleRejectProjectKnowledgeCandidate(w http.ResponseWriter, r 
 	s.decideProjectKnowledgeCandidate(w, r, uid, nil)
 }
 
-func (s *Server) decideProjectKnowledgeCandidate(w http.ResponseWriter, r *http.Request, uid string, approval *store.ProjectKnowledgeCandidateApproval) {
+func (s *Server) decideProjectKnowledgeCandidate(w http.ResponseWriter, r *http.Request, uid string, approval *store.ProjectKnowledgeContent) {
 	item, err := s.store.DecideProjectKnowledgeCandidate(r.Context(), uid, r.PathValue("projectID"), r.PathValue("deliveryID"), approval)
 	switch {
 	case errors.Is(err, store.ErrProjectKnowledgeCandidateStale):
