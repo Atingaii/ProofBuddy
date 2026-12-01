@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/config"
+	"github.com/tencent/codex-bridge/internal/providerprobe"
 )
 
 const antigravityACPMinimumVersion = "1.5.0"
@@ -37,7 +38,7 @@ func antigravityChatAvailable(cfg *config.Config) (bool, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, command, "--version").Output()
+	output, err := bridgeCommand(ctx, command, "--version").Output()
 	if err != nil || !userInputVersionAtLeast(strings.TrimSpace(string(output)), antigravityACPMinimumVersion) {
 		return false, "Antigravity ACP requires a verified agy version of at least " + antigravityACPMinimumVersion
 	}
@@ -79,7 +80,8 @@ func verifyAntigravityWorkerMCP(hubURL string) error {
 			continue
 		}
 		remote, _ := url.Parse(server.ServerURL)
-		sameHub := hub != nil && remote != nil && strings.EqualFold(hub.Host, remote.Host) && strings.TrimRight(remote.Path, "/") == strings.TrimRight(hub.Path, "/")+"/mcp"
+		sameHub := hub != nil && remote != nil && providerprobe.SameOrigin(hubURL, server.ServerURL) &&
+			strings.TrimRight(remote.Path, "/") == strings.TrimRight(hub.Path, "/")+"/mcp"
 		name = strings.ToLower(strings.TrimSpace(name))
 		if sameHub || name == "proofbuddy" || name == "proofbridge" {
 			return errors.New("managed Antigravity requires its local ProofBuddy MCP entry to be disabled")

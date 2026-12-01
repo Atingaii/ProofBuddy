@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/store"
@@ -123,5 +124,39 @@ func TestDurableCancellationTimeoutRemainsWhenNoValidAck(t *testing.T) {
 				t.Fatal("late ACK replaced timeout result or notification snapshot")
 			}
 		})
+	}
+}
+
+func TestDurableCancellationTimeoutFencesLateTaskOutput(t *testing.T) {
+	s, st, uid, agentID, run, ref := cancellationAckFixture(t)
+	ctx := t.Context()
+	if err := st.UpdateOrchestrationRunSession(ctx, run.ID, "original-thread", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	browser := &BrowserConn{wsSender: wsSender{send: make(chan protocol.Envelope, 2), done: make(chan struct{})}}
+	s.pool.AddOrchestrationBrowser(run.ID, browser)
+	s.scheduleOrchestrationCancelTimeout(run.ID, 0)
+	select {
+	case env := <-browser.send:
+		event, err := protocol.Decode[protocol.OrchestrationEventPayload](env)
+		if err != nil || event.Kind != "run.cancelled" {
+			t.Fatalf("unexpected timeout observation: %+v, %v", event, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation did not settle")
+	}
+	s.handleOrchestrationEventFromAgent(ctx, agentID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", protocol.OrchestrationEventPayload{
+		RunID: run.ID, Kind: "turn.end", Task: &ref, Content: "Late task output", Data: map[string]any{"threadId": "late-thread"},
+	}))
+	if len(browser.send) != 0 {
+		t.Fatal("the browser received output from a closed task attempt")
+	}
+	closed, err := st.OrchestrationRunByID(ctx, run.ID, uid)
+	if err != nil || closed.CodexThreadID != "original-thread" || closed.Status != store.OrchestrationCanceled {
+		t.Fatalf("late output changed the closed run: %+v, %v", closed, err)
+	}
+	events, err := st.ListOrchestrationEvents(ctx, run.ID, 100)
+	if err != nil || len(events) == 0 || events[len(events)-1].Kind != "run.cancelled" {
+		t.Fatalf("late output changed the persisted transcript: %+v, %v", events, err)
 	}
 }

@@ -90,23 +90,28 @@ func handoffProbeStatus(ctx context.Context, result protocol.ProjectHandoffProbe
 	return result
 }
 
-type handoffGitOutput struct{ buffer bytes.Buffer }
+type localGitOutput struct{ buffer bytes.Buffer }
 
-func (output *handoffGitOutput) Write(data []byte) (int, error) {
+func (output *localGitOutput) Write(data []byte) (int, error) {
 	if output.buffer.Len()+len(data) > 4096 {
-		return 0, errors.New("Git handoff output exceeded the limit")
+		return 0, errors.New("local Git output exceeded the limit")
 	}
 	return output.buffer.Write(data)
 }
 
 func readHandoffGit(ctx context.Context, directory string, args ...string) string {
-	cmd := handoffGitCommand(ctx, directory, args...)
-	var output handoffGitOutput
+	output, _ := readLocalGit(ctx, directory, args...)
+	return output
+}
+
+func readLocalGit(ctx context.Context, directory string, args ...string) (string, error) {
+	cmd := localGitCommand(ctx, directory, args...)
+	var output localGitOutput
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil {
-		return ""
+		return "", err
 	}
-	return output.buffer.String()
+	return output.buffer.String(), nil
 }
 
 func verifyHandoffObject(ctx context.Context, directory, objectID, objectType string) bool {
@@ -122,7 +127,7 @@ func verifyHandoffObject(ctx context.Context, directory, objectID, objectType st
 		digest = sha256.New()
 	}
 	_, _ = fmt.Fprintf(digest, "%s %d\x00", objectType, size)
-	cmd := handoffGitCommand(ctx, directory, "cat-file", objectType, objectID)
+	cmd := localGitCommand(ctx, directory, "cat-file", objectType, objectID)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return false
@@ -139,11 +144,11 @@ func verifyHandoffObject(ctx context.Context, directory, objectID, objectType st
 	return hex.EncodeToString(digest.Sum(nil)) == objectID
 }
 
-func handoffGitCommand(ctx context.Context, directory string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
+func localGitCommand(ctx context.Context, directory string, args ...string) *exec.Cmd {
+	cmd := bridgeCommand(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir = directory
 	cmd.WaitDelay = 250 * time.Millisecond
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "GIT_") })
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(value string) bool { return strings.HasPrefix(value, "GIT_") })
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
 	return cmd

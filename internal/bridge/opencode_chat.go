@@ -24,7 +24,7 @@ func openCodeChatCommand(cfg *config.Config) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	version, err := exec.CommandContext(ctx, command, "--version").Output()
+	version, err := bridgeCommand(ctx, command, "--version").Output()
 	value := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(version)), "opencode "), "v")
 	if err != nil || !strings.HasPrefix(value, "2.") || !userInputVersionAtLeast(value, "2.4.3") {
 		return "", errors.New("OpenCode ACP requires a verified version from V2.4.3 onwards in the V2 release line")

@@ -40,7 +40,7 @@ func TestStrictWorkspaceCommandUsesCanonicalBoundRoot(t *testing.T) {
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, ""); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(cmd.Args, " ")
@@ -50,7 +50,7 @@ func TestStrictWorkspaceCommandUsesCanonicalBoundRoot(t *testing.T) {
 
 	outsideCmd := exec.Command("/bin/true")
 	outsideCmd.Dir = outside
-	if err := configureStrictWorkspaceCommand(outsideCmd, &cfg, outside); err == nil || !strings.Contains(err.Error(), "outside bound workspace") {
+	if err := configureStrictWorkspaceCommand(outsideCmd, &cfg, outside, ""); err == nil || !strings.Contains(err.Error(), "outside bound workspace") {
 		t.Fatalf("outside cwd error = %v", err)
 	}
 }
@@ -65,7 +65,7 @@ func TestStrictWorkspaceCommandDisabledLeavesExistingRunnersUntouched(t *testing
 	wantArgs := append([]string(nil), cmd.Args...)
 	wantEnv := append([]string(nil), cmd.Env...)
 
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, "/outside/does-not-need-to-exist"); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, "/outside/does-not-need-to-exist", ""); err != nil {
 		t.Fatal(err)
 	}
 	if cmd.Path != wantPath || !reflect.DeepEqual(cmd.Args, wantArgs) || !reflect.DeepEqual(cmd.Env, wantEnv) || cmd.Dir != "/legacy/workspace" {
@@ -99,13 +99,22 @@ func TestStrictWorkspaceCommandPreservesRealHomeAndXDGConfig(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config-custom"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".data-custom"))
+	operatorCodexHome := filepath.Join(home, "operator-codex")
+	operatorClaudeHome := filepath.Join(home, "operator-claude")
+	for _, path := range []string{operatorCodexHome, operatorClaudeHome} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CODEX_HOME", operatorCodexHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", operatorClaudeHome)
 	t.Setenv("CODEX_BRIDGE_RUNTIME_DIR", runtimeDir)
 	cfg := config.Default()
 	cfg.Bridge.CWD = workspace
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, ""); err != nil {
 		t.Fatal(err)
 	}
 	env := "\n" + strings.Join(cmd.Env, "\n") + "\n"
@@ -118,6 +127,27 @@ func TestStrictWorkspaceCommandPreservesRealHomeAndXDGConfig(t *testing.T) {
 		if !strings.Contains(env, "\n"+private) {
 			t.Fatalf("strict command did not isolate %s: %#v", private, cmd.Env)
 		}
+	}
+	for _, arg := range cmd.Args {
+		if arg == operatorCodexHome || arg == operatorClaudeHome {
+			t.Fatalf("inherited CLI home became a writable launcher path: %q", arg)
+		}
+	}
+	if env := commandEnvValues(cmd, "CODEX_HOME", "CLAUDE_CONFIG_DIR"); env["CODEX_HOME"] == operatorCodexHome || env["CLAUDE_CONFIG_DIR"] == operatorClaudeHome {
+		t.Fatalf("strict command inherited the operator's writable CLI home: %v", env)
+	}
+	profileDir := filepath.Join(home, ".codex-bridge", "orchestration-profiles", "run", "worker")
+	profileHome := filepath.Join(profileDir, "codex")
+	if err := os.MkdirAll(profileHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profileCmd := exec.Command("/bin/true")
+	profileCmd.Dir = workspace
+	if err := configureStrictWorkspaceCommand(profileCmd, &cfg, workspace, profileDir); err != nil {
+		t.Fatal(err)
+	}
+	if env := commandEnvValues(profileCmd, "CODEX_HOME"); env["CODEX_HOME"] != profileHome {
+		t.Fatalf("bound worker profile not passed to the CLI: %v", env)
 	}
 }
 
@@ -715,7 +745,7 @@ func TestConfiguredStrictWorkspaceRunsPATHToolWithoutExposingSiblingProject(t *t
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/sh", "-c", "first-run-tool")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, ""); err != nil {
 		t.Fatal(err)
 	}
 	helperArgs := append([]string{"-test.run=TestStrictWorkspaceSandboxHelper", "--"}, cmd.Args[2:]...)

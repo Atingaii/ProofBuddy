@@ -7,6 +7,11 @@ of silently creating a new run. A user should be able to send an initial task,
 wait for completion, type another task, and have the Bridge receive prior run
 context in the same `runID`.
 
+Before launching or resuming Codex and Claude, the Bridge validates the stored
+native session ID as a bounded ASCII identifier. When an ID is invalid, the
+existing run reports the error and retains its history. Claude transcript
+verification opens the file relative to the selected transcript directory.
+
 ## Non-Goals
 
 - Do not merge orchestration runs with chat sessions.

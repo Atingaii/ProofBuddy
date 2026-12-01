@@ -126,6 +126,12 @@ The event-history endpoint returns an authoritative earlier-page indicator, and
 a terminal offline error records the bounded transport close reason. See
 [orchestration history and terminal reasons](features/orchestration-history-and-terminal-reasons.md).
 
+The private Bridge supplies a scoped environment to native CLI and local
+helper processes. Managed MCP credentials stay in the Bridge service and go
+only to the matching adapter configuration. Bridge-owned uploads and proof
+archive extraction are limited to an existing directory under the bound
+workspace. [Workspace boundary](features/strict-workspace-auto-execute.md)
+
 CLI endpoints created with the review-required profile use
 `internal/bridge/appserver_runner.go` instead of `codex exec --json` for Codex
 chat. That runner keeps a `codex app-server --listen stdio://` JSON-RPC session

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,6 +21,30 @@ const nativeContextCompactionTimeout = 90 * time.Second
 const finalNativeMaintenanceTimeout = 5 * time.Second
 const claudeTranscriptStableWait = 2 * time.Second
 const claudeTranscriptStablePoll = 100 * time.Millisecond
+
+var nativeCLIIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+func validNativeCLIIdentity(id string) bool {
+	return nativeCLIIdentityPattern.MatchString(id)
+}
+
+func validateOrchestrationNativeCLIIdentities(payload protocol.OrchestrationStartPayload) error {
+	identities := []string{payload.CodexThreadID}
+	for _, slot := range []map[string]string{payload.CodexThreadIDs, payload.ClaudeSessionIDs} {
+		for _, id := range slot {
+			identities = append(identities, id)
+		}
+	}
+	if binding := payload.NativeBinding; binding != nil && (binding.Runtime == "codex" || binding.Runtime == "claude") {
+		identities = append(identities, binding.SessionID)
+	}
+	for _, id := range identities {
+		if id != "" && !validNativeCLIIdentity(id) {
+			return errors.New("stored native CLI session identity is invalid")
+		}
+	}
+	return nil
+}
 
 func (m *OrchestrationManager) runNativeContextCompaction(ctx context.Context, runID, turnID, role, cli string, enabled bool, session *orchestrationNativeSession, native any) {
 	if !enabled || session == nil {
@@ -423,7 +448,7 @@ func claudeSessionFilePath(cwd, sessionID string) string {
 
 func claudeSessionFilePathForConfig(cwd, sessionID, configDir string) string {
 	dir := claudeProjectDirForConfig(cwd, configDir)
-	if dir == "" || strings.TrimSpace(sessionID) == "" {
+	if dir == "" || !validNativeCLIIdentity(sessionID) {
 		return ""
 	}
 	return filepath.Join(dir, sessionID+".jsonl")
@@ -433,7 +458,15 @@ func verifyClaudeTranscript(path, sessionID string) (bool, string) {
 	if strings.TrimSpace(path) == "" {
 		return false, "Claude transcript path could not be resolved."
 	}
-	data, err := os.ReadFile(path)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, "Claude transcript has not been written yet; use the direct resume command after the turn is flushed."
+		}
+		return false, "Claude transcript directory could not be opened: " + err.Error()
+	}
+	defer root.Close()
+	data, err := root.ReadFile(filepath.Base(path))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, "Claude transcript has not been written yet; use the direct resume command after the turn is flushed."

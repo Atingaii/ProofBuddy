@@ -265,7 +265,11 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		slog.Warn("[bridge] claude interactive session process exited; respawning", "run_id", payload.RunID)
 	}
 	resume := state.claudeStarted(workerSlot)
-	args := m.claudeArgsWithStreamInputForSlot(payload, workerSlot, state.claudeSessionID(workerSlot), resume)
+	sessionID := state.claudeSessionID(workerSlot)
+	if !validNativeCLIIdentity(sessionID) {
+		return nil, errors.New("stored Claude session identity is invalid")
+	}
+	args := m.claudeArgsWithStreamInputForSlot(payload, workerSlot, sessionID, resume)
 	// Don't set --name, let Claude CLI use default project name based on cwd
 	approvalServer, releaseApprovalServer, err := m.prepareClaudeApprovalServer(ctx, payload, "", "", workerSlot)
 	if err != nil {
@@ -274,7 +278,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 	if approvalServer != nil {
 		args = m.withClaudeStreamApprovalArgs(args, approvalServer.configPath)
 	}
-	cmd := exec.CommandContext(context.Background(), m.claudePath(), args...)
+	cmd := bridgeCommand(context.Background(), m.claudePath(), args...)
 	configureManagedCommand(cmd)
 	configureClaudeCommandEnv(cmd)
 	applyWorkerRuntime(cmd, runtime)
@@ -286,7 +290,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		releaseApprovalServer()
 		return nil, err
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, runtime.dir); err != nil {
 		releaseApprovalServer()
 		return nil, err
 	}
@@ -361,6 +365,9 @@ func (m *OrchestrationManager) runClaudeWithSession(ctx context.Context, payload
 }
 
 func (m *OrchestrationManager) runClaudeWithSessionAttempt(ctx context.Context, payload protocol.OrchestrationStartPayload, turnID, role, prompt, sessionID string, resume bool, approvalServer *claudeApprovalServer) (string, []RunnerToolEvent, error) {
+	if sessionID != "" && !validNativeCLIIdentity(sessionID) {
+		return "", nil, errors.New("stored Claude session identity is invalid")
+	}
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	args := m.claudeArgsWithSession(payload, prompt, sessionID, resume)
@@ -373,7 +380,7 @@ func (m *OrchestrationManager) runClaudeWithSessionAttempt(ctx context.Context, 
 	if approvalServer != nil {
 		args = m.withClaudeApprovalArgs(args, approvalServer.configPath)
 	}
-	cmd := exec.CommandContext(cmdCtx, m.claudePath(), args...)
+	cmd := bridgeCommand(cmdCtx, m.claudePath(), args...)
 	configureManagedCommand(cmd)
 	configureClaudeCommandEnv(cmd)
 	runtime, runtimeErr := m.workerRuntime(payload, "claude", "claude", m.nativeSession(payload.RunID, m.cwd(payload)))
@@ -387,7 +394,7 @@ func (m *OrchestrationManager) runClaudeWithSessionAttempt(ctx context.Context, 
 	if err := isolateAutomationEntrypoint(cmd, "claude", m.cwd(payload)); err != nil {
 		return "", nil, err
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, m.cwd(payload)); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, m.cfg, m.cwd(payload), runtime.dir); err != nil {
 		return "", nil, err
 	}
 	stdout, err := cmd.StdoutPipe()

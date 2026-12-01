@@ -47,8 +47,10 @@ The Landlock allowlist grants:
 
 - read/write access to the Bridge-bound workspace and a Bridge-owned private
   runtime directory used through `TMPDIR`;
-- read/write access to the native CLI state directories required for model
-  configuration, skills, MCP configuration, and native session continuity;
+- read/write access to Bridge-owned native CLI state for model configuration,
+  skills, MCP configuration, and session continuity. Explicit encrypted worker
+  profiles can use their materialized private CLI state. CLI-home variables
+  inherited from the Bridge environment grant no writable paths;
 - read/execute access to standard operating-system and runtime trees, including
   `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/usr`, `/opt`, and `/var`;
 - read/execute access to filesystem branches outside the endpoint owner's home
@@ -71,12 +73,16 @@ workspace root. Symlinks do not expand the allowlist because Landlock checks
 the resolved filesystem object.
 
 The Bridge anchors runtime refreshes to the private runtime root. Chat image
-staging uses a fresh directory beneath the configured workspace. In strict
-mode the Bridge validates the chat or orchestration directory before staging.
-The preparation code opens that directory through the configured workspace
-root for orchestration uploads, archive contents and proof records. File
-preparation and orchestration source checks use the resolved directory. The
-native session keeps its stored working-directory identity for resumption.
+staging uses a fresh directory beneath the configured workspace. Bridge-owned
+orchestration staging opens the target through the configured workspace root
+in all permission profiles. It uses bounded archive extraction and rejects a
+directory outside the root before writing uploads or proof records. In strict
+mode, the Bridge also validates the directory before starting a native command.
+The native session keeps its stored working-directory identity for resumption.
+Formal-proof archives share a per-prompt limit of 4,096 entries and 256 MiB
+expanded data, with a 64 MiB per-entry limit. TAR reads also bound the expanded
+stream, including metadata. If a later file cannot be extracted, already
+written project files remain available for inspection.
 
 The Bridge deliberately uses one filesystem boundary in this profile. Codex is
 started with its `dangerFullAccess`/bypass sandbox setting only *inside* the

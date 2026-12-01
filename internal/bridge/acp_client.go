@@ -59,15 +59,15 @@ const (
 // non-empty, is used as the process working directory; env, when non-nil,
 // replaces the process environment.
 func startACPClient(ctx context.Context, command string, args []string, cwd string, env []string, cfg *config.Config) (*acpClient, error) {
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := bridgeCommand(ctx, command, args...)
 	configureManagedCommand(cmd)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
 	if env != nil {
-		cmd.Env = env
+		cmd.Env = bridgeChildEnvironment(env)
 	}
-	if err := configureStrictWorkspaceCommand(cmd, cfg, cwd); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, cfg, cwd, ""); err != nil {
 		return nil, err
 	}
 	stdin, err := cmd.StdinPipe()

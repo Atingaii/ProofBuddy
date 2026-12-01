@@ -268,7 +268,7 @@ func (m *OrchestrationManager) runSilentVerifierCLI(ctx context.Context, payload
 			args = append(args, "--effort", effort)
 		}
 		args = append(args, prompt)
-		cmd = exec.CommandContext(ctx, m.claudePath(), args...)
+		cmd = bridgeCommand(ctx, m.claudePath(), args...)
 		configureClaudeCommandEnv(cmd)
 	default:
 		args := []string{"exec", "--json", "--color", "never", "--skip-git-repo-check"}
@@ -287,7 +287,7 @@ func (m *OrchestrationManager) runSilentVerifierCLI(ctx context.Context, payload
 			args = append(args, "-c", "model_reasoning_effort="+quoteTomlString(effort))
 		}
 		args = append(args, "--cd", cwd, "-")
-		cmd = exec.CommandContext(ctx, m.codexPath(), args...)
+		cmd = bridgeCommand(ctx, m.codexPath(), args...)
 		cmd.Stdin = strings.NewReader(sanitizePromptText(prompt))
 	}
 	configureManagedCommand(cmd)
@@ -296,7 +296,7 @@ func (m *OrchestrationManager) runSilentVerifierCLI(ctx context.Context, payload
 	if err := isolateAutomationEntrypoint(cmd, assignment.CLI, cwd); err != nil {
 		return silentVerifierOutput{}, err
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, runtime.dir); err != nil {
 		return silentVerifierOutput{}, err
 	}
 	var stderr bytes.Buffer

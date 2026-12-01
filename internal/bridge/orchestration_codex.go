@@ -8,7 +8,6 @@ import (
 	"errors"
 	"github.com/tencent/codex-bridge/internal/protocol"
 	"io"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +85,7 @@ func (m *OrchestrationManager) runCodexInteractive(ctx context.Context, payload 
 		PromptID:        turnID,
 		CWD:             m.cwd(payload),
 		Env:             runtime.env,
+		profileDir:      runtime.dir,
 		Model:           runtime.model,
 		ReasoningEffort: runtime.reasoningEffort,
 		OfficialLogin:   runtime.officialLogin,
@@ -240,6 +240,7 @@ func (m *OrchestrationManager) ensureCodexInteractiveSessionLocked(ctx context.C
 		RunID:           payload.RunID,
 		CWD:             m.cwd(payload),
 		Env:             runtime.env,
+		profileDir:      runtime.dir,
 		Model:           runtime.model,
 		ReasoningEffort: runtime.reasoningEffort,
 		OfficialLogin:   runtime.officialLogin,
@@ -430,13 +431,16 @@ type codexExecAttempt struct {
 }
 
 func (m *OrchestrationManager) runCodexExecAttempt(ctx context.Context, payload protocol.OrchestrationStartPayload, turnID, role, workerSlot, prompt, threadID string) codexExecAttempt {
+	if threadID != "" && !validNativeCLIIdentity(threadID) {
+		return codexExecAttempt{threadID: threadID, err: errors.New("stored Codex thread identity is invalid")}
+	}
 	prompt = sanitizePromptText(prompt)
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	args := m.codexOrchestrationArgs(payload, workerSlot, threadID)
 	cwd := m.cwd(payload)
 
-	cmd := exec.CommandContext(cmdCtx, m.codexPath(), args...)
+	cmd := bridgeCommand(cmdCtx, m.codexPath(), args...)
 	configureManagedCommand(cmd)
 	runtime, runtimeErr := m.codexRuntime(payload, workerSlot)
 	if runtimeErr != nil {
@@ -449,7 +453,7 @@ func (m *OrchestrationManager) runCodexExecAttempt(ctx context.Context, payload 
 	if err := isolateAutomationEntrypoint(cmd, "codex", cwd); err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, runtime.dir); err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
 	}
 	stdout, err := cmd.StdoutPipe()
@@ -611,6 +615,7 @@ func (m *OrchestrationManager) runCodexAppServerWithThread(ctx context.Context, 
 		PromptID:        turnID,
 		CWD:             m.cwd(payload),
 		Env:             runtime.env,
+		profileDir:      runtime.dir,
 		Model:           runtime.model,
 		ReasoningEffort: runtime.reasoningEffort,
 		OfficialLogin:   runtime.officialLogin,

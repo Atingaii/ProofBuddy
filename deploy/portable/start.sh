@@ -187,9 +187,9 @@ export APP_HOST
 export APP_PORT
 export HUB_DB_PATH="$DATA_DIR/codex-bridge.db"
 export HUB_COOKIE_SECURE="${HUB_COOKIE_SECURE:-false}"
-export JWT_SECRET
 export HUB_USERNAME="$ADMIN_USERNAME"
-export HUB_PASSWORD="$ADMIN_PASSWORD"
+unset HUB_PASSWORD
+export -n JWT_SECRET ADMIN_PASSWORD
 export BRIDGE_HUB_URL="${BRIDGE_HUB_URL:-$LOCAL_HUB_URL}"
 export BRIDGE_TOKEN_FILE="$BRIDGE_TOKEN_FILE"
 export BRIDGE_NAME
@@ -202,19 +202,18 @@ export LOG_LEVEL="${LOG_LEVEL:-info}"
 export LOG_FORMAT="${LOG_FORMAT:-console}"
 
 if [[ ! -f "$STATE_DIR/admin_initialized" || "$RESET_ADMIN_PASSWORD" == "1" ]]; then
-  "$BIN" user --username "$ADMIN_USERNAME" --password "$ADMIN_PASSWORD"
+  HUB_PASSWORD="$ADMIN_PASSWORD" "$BIN" user --username "$ADMIN_USERNAME"
   date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE_DIR/admin_initialized"
 else
   printf 'Admin user already initialized. Set RESET_ADMIN_PASSWORD=1 to update it.\n'
 fi
 
 if [[ ! -s "$BRIDGE_TOKEN_FILE" ]]; then
-  TOKEN="$(random_token)"
-  "$BIN" enroll --username "$ADMIN_USERNAME" --token "$TOKEN" --ttl "$ENROLL_TTL" >/dev/null
+  TOKEN="$("$BIN" enroll --username "$ADMIN_USERNAME" --ttl "$ENROLL_TTL")"
   write_secret_file "$BRIDGE_TOKEN_FILE" "$TOKEN"
 fi
 
-start_process "Hub" "$HUB_PID_FILE" "$HUB_LOG" "$BIN" hub
+JWT_SECRET="$JWT_SECRET" HUB_PASSWORD="$ADMIN_PASSWORD" start_process "Hub" "$HUB_PID_FILE" "$HUB_LOG" "$BIN" hub
 if ! wait_for_health "$LOCAL_HUB_URL"; then
   printf 'Hub did not become healthy at %s. Recent log:\n' "$LOCAL_HUB_URL" >&2
   tail -n 120 "$HUB_LOG" >&2 || true

@@ -560,7 +560,7 @@ func BridgeCapabilities(cfg *config.Config) *protocol.BridgeCapabilities {
 func supportedCodexUserInputVersion(path string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	output, err := bridgeCommand(ctx, path, "--version").Output()
 	version, ok := strings.CutPrefix(strings.TrimSpace(string(output)), "codex-cli ")
 	return err == nil && ok && userInputVersionAtLeast(version, codexUserInputMinimumVersion)
 }
@@ -595,7 +595,7 @@ func claudeRuntimeVersion(path string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, resolved, "--version").Output()
+	output, err := bridgeCommand(ctx, resolved, "--version").Output()
 	version, ok := strings.CutSuffix(strings.TrimSpace(string(output)), " (Claude Code)")
 	if err != nil || !ok {
 		version = ""
@@ -840,9 +840,9 @@ func (c *Client) stopLocalUserService() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", serviceName).Run()
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "reset-failed", serviceName).Run()
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
+	_ = bridgeCommand(ctx, "systemctl", "--user", "disable", "--now", serviceName).Run()
+	_ = bridgeCommand(ctx, "systemctl", "--user", "reset-failed", serviceName).Run()
+	_ = bridgeCommand(ctx, "systemctl", "--user", "daemon-reload").Run()
 }
 
 func bridgeUserServiceName(machineIDFile string) string {

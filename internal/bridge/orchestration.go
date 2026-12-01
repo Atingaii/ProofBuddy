@@ -858,6 +858,10 @@ func (m *OrchestrationManager) run(ctx context.Context, payload protocol.Orchest
 		}
 		m.emit(payload.RunID, event)
 	}
+	if err := validateOrchestrationNativeCLIIdentities(payload); err != nil {
+		emit(protocol.OrchestrationEventPayload{Kind: "run.error", Status: store.OrchestrationFailed, Error: err.Error()})
+		return
+	}
 	if m.cfg.Bridge.StrictWorkspace {
 		_, directory, err := strictWorkspaceDirectory(m.cfg.Bridge.CWD, runCWD)
 		if err != nil {

@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,10 +21,8 @@ func verifyProjectSource(ctx context.Context, root string) projectSourceSnapshot
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	gitRead := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
-		cmd.Dir = root
-		data, err := cmd.Output()
-		return strings.TrimSpace(string(data)), err
+		data, err := readLocalGit(ctx, root, args...)
+		return strings.TrimSpace(data), err
 	}
 	top, err := gitRead("rev-parse", "--show-toplevel")
 	if err != nil {

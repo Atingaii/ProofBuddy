@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,29 @@ import (
 
 	"github.com/tencent/codex-bridge/internal/config"
 )
+
+func bridgeCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = bridgeChildEnvironment(os.Environ())
+	return cmd
+}
+
+func bridgeChildEnvironment(env []string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, assignment := range env {
+		name, _, _ := strings.Cut(assignment, "=")
+		if strings.HasPrefix(name, "PROOFBUDDY_MCP_") {
+			continue
+		}
+		switch name {
+		case "BRIDGE_TOKEN", "BRIDGE_TOKEN_FILE", "JWT_SECRET", "HUB_PASSWORD", "ADMIN_PASSWORD",
+			"TURNSTILE_SECRET", "SMTP_PASSWORD", "PROOFBRIDGE_MCP_TOKEN":
+			continue
+		}
+		filtered = append(filtered, assignment)
+	}
+	return filtered
+}
 
 func configureManagedCommand(cmd *exec.Cmd) {
 	if cmd == nil {
@@ -27,7 +51,7 @@ func configureManagedCommand(cmd *exec.Cmd) {
 	}
 }
 
-func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd string) error {
+func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd, profileDir string) error {
 	if cmd == nil || cfg == nil || !cfg.Bridge.StrictWorkspace {
 		return nil
 	}
@@ -38,10 +62,10 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd stri
 	if err != nil {
 		return err
 	}
-	// A worker-bound orchestration supplies an already materialized private CLI
-	// home. Preserve it through strict mode and grant the sandbox access only to
-	// that exact directory, rather than falling back to the shared CLI state.
-	profileEnv := commandEnvValues(cmd, "CODEX_HOME", "CLAUDE_CONFIG_DIR")
+	profileEnv, err := strictWorkerProfileEnvironment(profileDir)
+	if err != nil {
+		return err
+	}
 	runtimeDir := filepath.Join(strictWorkspaceRuntimeBase(), strictWorkspaceID(workspace))
 	privateStateHome, err := prepareStrictWorkspaceHome(runtimeDir)
 	if err != nil {
@@ -71,10 +95,9 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd stri
 	for _, path := range strictWorkspaceDevicePaths() {
 		args = append(args, "--state", path)
 	}
-	for _, path := range profileEnv {
-		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
-			args = append(args, "--state", path)
-		}
+	for _, assignment := range profileEnv {
+		_, path, _ := strings.Cut(assignment, "=")
+		args = append(args, "--state", path)
 	}
 	args = append(args, "--", target)
 	if len(cmd.Args) > 1 {
@@ -89,10 +112,45 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd stri
 		"XDG_CACHE_HOME="+filepath.Join(privateStateHome, ".cache"),
 		"TMPDIR="+filepath.Join(runtimeDir, "tmp"), "TMP="+filepath.Join(runtimeDir, "tmp"), "TEMP="+filepath.Join(runtimeDir, "tmp"),
 	)
-	for key, value := range profileEnv {
-		replaceCommandEnv(cmd, key+"="+value)
-	}
+	replaceCommandEnv(cmd, profileEnv...)
 	return nil
+}
+
+func strictWorkerProfileEnvironment(profileDir string) ([]string, error) {
+	if profileDir == "" {
+		return nil, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	home, err = canonicalDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	profileDir, err = canonicalDirectory(profileDir)
+	if err != nil {
+		return nil, err
+	}
+	if !strictPathWithin(filepath.Join(home, ".codex-bridge", "orchestration-profiles"), profileDir) {
+		return nil, errors.New("strict workspace worker profile is outside Bridge-owned state")
+	}
+	var env []string
+	for _, cli := range []struct{ directory, key string }{{"codex", "CODEX_HOME"}, {"claude", "CLAUDE_CONFIG_DIR"}} {
+		path := filepath.Join(profileDir, cli.directory)
+		dir, err := canonicalDirectory(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || dir != path {
+			return nil, fmt.Errorf("strict workspace worker profile %s is unavailable", cli.directory)
+		}
+		env = append(env, cli.key+"="+dir)
+	}
+	if len(env) == 0 {
+		return nil, errors.New("strict workspace worker profile has no private CLI state")
+	}
+	return env, nil
 }
 
 func strictWorkspaceDirectory(bound, cwd string) (string, string, error) {

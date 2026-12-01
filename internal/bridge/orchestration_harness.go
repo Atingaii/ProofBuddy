@@ -30,6 +30,10 @@ const (
 	formalProofFollowupEnd         = "<!-- bridge-followups:end -->"
 	formalProofFollowupWindow      = 8
 	formalProofFollowupPromptLimit = 2 * 1024
+	formalProofArchiveEntries      = 4096
+	formalProofArchiveFileBytes    = 64 << 20
+	formalProofArchiveTotalBytes   = 256 << 20
+	formalProofTarMetadataBytes    = 16 << 20
 )
 
 var formalProofFollowupPattern = regexp.MustCompile(`(?ms)\n?### 请求 ([0-9]+)\n\n` + "```text\\n" + `(.*?)\n` + "```\\n?")
@@ -189,18 +193,7 @@ func writeFormalProofPromptMarker(root *os.Root, path string, marker formalProof
 }
 
 func openOrchestrationProject(cfg *config.Config, cwd string) (*os.Root, error) {
-	if strings.TrimSpace(cwd) == "" {
-		cwd = cfg.Bridge.CWD
-	}
-	projectDir := formalProofProjectDir(cwd)
-	if !cfg.Bridge.StrictWorkspace {
-		if err := os.MkdirAll(projectDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create orchestration project directory: %w", err)
-		}
-		return os.OpenRoot(projectDir)
-	}
-
-	workspace, directory, err := strictWorkspaceDirectory(cfg.Bridge.CWD, projectDir)
+	workspace, directory, err := strictWorkspaceDirectory(cfg.Bridge.CWD, cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -217,18 +210,6 @@ func openOrchestrationProject(cfg *config.Config, cwd string) (*os.Root, error) 
 	}
 	defer root.Close()
 	return root.OpenRoot(relative)
-}
-
-func formalProofProjectDir(baseCWD string) string {
-	base := strings.TrimSpace(baseCWD)
-	if base == "" {
-		base = "."
-	}
-	base = expandHome(base)
-	if abs, err := filepath.Abs(base); err == nil {
-		base = abs
-	}
-	return base
 }
 
 func formalProofNotesExists(root *os.Root, path string) (bool, error) {
@@ -274,6 +255,7 @@ func decodeFormalProofHarnessFiles(cfg *config.Config, files []protocol.Attachme
 }
 
 func materializeFormalProofProjectFiles(root *os.Root, files []formalProofHarnessFile, result *formalProofHarnessResult) error {
+	budget := formalProofArchiveBudget{remainingEntries: formalProofArchiveEntries, remainingBytes: formalProofArchiveTotalBytes}
 	for i, file := range files {
 		name := safeOrchestrationUploadName(file.Name)
 		if name == "" {
@@ -281,19 +263,19 @@ func materializeFormalProofProjectFiles(root *os.Root, files []formalProofHarnes
 		}
 		switch {
 		case formalProofLooksLikeZip(file):
-			entries, err := extractFormalProofZip(root, file.Raw)
+			entries, err := extractFormalProofZip(root, file.Raw, &budget)
 			if err != nil {
 				return fmt.Errorf("extract zip %q: %w", file.Name, err)
 			}
 			result.Extracted = append(result.Extracted, entries...)
 		case formalProofLooksLikeTarGz(file):
-			entries, err := extractFormalProofTar(root, file.Raw, true)
+			entries, err := extractFormalProofTar(root, file.Raw, true, &budget)
 			if err != nil {
 				return fmt.Errorf("extract tar.gz %q: %w", file.Name, err)
 			}
 			result.Extracted = append(result.Extracted, entries...)
 		case formalProofLooksLikeTar(file):
-			entries, err := extractFormalProofTar(root, file.Raw, false)
+			entries, err := extractFormalProofTar(root, file.Raw, false, &budget)
 			if err != nil {
 				return fmt.Errorf("extract tar %q: %w", file.Name, err)
 			}
@@ -358,10 +340,29 @@ func formalProofLooksLikeTar(file formalProofHarnessFile) bool {
 	return strings.HasSuffix(strings.ToLower(file.Name), ".tar") || strings.Contains(lower, "application/x-tar")
 }
 
-func extractFormalProofZip(root *os.Root, raw []byte) ([]string, error) {
+type formalProofArchiveBudget struct {
+	remainingEntries int
+	remainingBytes   uint64
+}
+
+func (b *formalProofArchiveBudget) reserve(size uint64) error {
+	if b.remainingEntries == 0 || size > b.remainingBytes || size > formalProofArchiveFileBytes {
+		return errors.New("formal-proof archive exceeds extraction limits")
+	}
+	b.remainingEntries--
+	b.remainingBytes -= size
+	return nil
+}
+
+func extractFormalProofZip(root *os.Root, raw []byte, budget *formalProofArchiveBudget) ([]string, error) {
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, err
+	}
+	for _, item := range reader.File {
+		if err := budget.reserve(item.UncompressedSize64); err != nil {
+			return nil, err
+		}
 	}
 	var entries []string
 	for _, item := range reader.File {
@@ -391,7 +392,7 @@ func extractFormalProofZip(root *os.Root, raw []byte) ([]string, error) {
 	return entries, nil
 }
 
-func extractFormalProofTar(root *os.Root, raw []byte, gz bool) ([]string, error) {
+func extractFormalProofTar(root *os.Root, raw []byte, gz bool, budget *formalProofArchiveBudget) ([]string, error) {
 	var reader io.Reader = bytes.NewReader(raw)
 	if gz {
 		gzr, err := gzip.NewReader(reader)
@@ -401,14 +402,22 @@ func extractFormalProofTar(root *os.Root, raw []byte, gz bool) ([]string, error)
 		defer gzr.Close()
 		reader = gzr
 	}
-	tr := tar.NewReader(reader)
+	// Extended headers and skipped entries also consume decompression work.
+	bounded := &io.LimitedReader{R: reader, N: int64(budget.remainingBytes) + formalProofTarMetadataBytes + 1}
+	tr := tar.NewReader(bounded)
 	var entries []string
 	for {
 		header, err := tr.Next()
+		if bounded.N == 0 {
+			return nil, errors.New("formal-proof tar exceeds expanded stream limit")
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err := budget.reserve(uint64(header.Size)); err != nil {
 			return nil, err
 		}
 		target, err := formalProofArchivePath(header.Name, header.Typeflag == tar.TypeDir)
