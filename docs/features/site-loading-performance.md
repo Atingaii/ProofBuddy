@@ -143,6 +143,14 @@ even when a page contains no displayable content. Safe orchestration content
 is grouped within each source page; a turn spanning pages appears in parts.
 The preview never aggregates the entire transcript before applying its limit.
 
+## Per-run usage reads
+
+`internal/store/orchestration_usage_timeline.go:readOrchestrationUsageTimeline`
+captures a sequence high-water mark and releases the SQLite connection after
+reading each bounded batch. Decode event payloads after closing the rows.
+Preserve the complete prefix and check that its high-water event still exists
+before publishing totals. Propagate cancellation or deletion as a failed read.
+The batch byte limit is soft when a single event exceeds it.
 
 ## Authentication recovery after maintenance
 
@@ -153,5 +161,8 @@ a context deadline to 504, and other account-read failures to 503; neither
 `handleMe` nor `withAdmin` clears the session cookie for these failures.
 `internal/hub/auth_availability_test.go:TestAuthUserReadFailuresDoNotInvalidateSession`
 covers missing accounts, cancellation, deadlines, a closed database, and recovery
-with the same account. The browser must preserve the original route and pending
-work while retrying GET session verification; it must not replay submissions.
+with the same account. Preserve the original route and pending work. Retry
+session verification with capped backoff while the page is visible and online.
+A 401 ends automatic recovery. Manual, online and visibility triggers share
+one in-flight read. `frontend/auth-recovery-browser-check.mjs` covers recovery
+without replaying tasks or answers.

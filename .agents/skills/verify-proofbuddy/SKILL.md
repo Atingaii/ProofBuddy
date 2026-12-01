@@ -63,7 +63,7 @@ for an authorized deployment.
 
 ## Capture evidence and clean up
 
-In the existing Trellis task or feature record, list the exact command, SHA,
+In the existing feature or review record, list the exact command, SHA,
 flags, expected behavior, observed IDs/results and elapsed time if relevant.
 Distinguish fixture endpoints, compiled Hub/SQLite, actual Bridges and real CLI
 or physical-machine verification. Keep raw logs in a temporary location for

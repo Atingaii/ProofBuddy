@@ -17,7 +17,7 @@ A separate Hub process with a new isolated database loaded the real SMTP configu
 
 Resend list and retrieve operations matched the same unique message by recipient, fixed subject and timestamp; both reported `delivered`. This proves acceptance by the recipient's mail server. No claim is made about inbox visibility, spam placement or rendering in the recipient's email client.
 
-The real account preferences, database, live Hub, Bridge and ArraySet workers were unchanged. Temporary Hub, database, binaries, scripts and private copies were removed. Detailed redacted evidence is in `.trellis/tasks/11-06-mcp-run-detail-selection/validation/resend-smtp-application-test.md`.
+The test used a temporary Hub, database and account. Cleanup removed the temporary Hub, database, binaries, scripts and private copies.
 
 ## Live activation and deployment
 

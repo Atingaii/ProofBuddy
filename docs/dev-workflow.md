@@ -10,44 +10,6 @@ Android maintenance was reactivated for the lightweight host and shared phone
 layout. APK builds use a separate toolchain and remain outside routine website
 release scope; see [Android release](#android-release).
 
-## Trellis for Codex
-
-Trellis is optional development tooling, initialized at version `0.6.17` for
-Codex only. It does not change the Hub, Bridge, or deployment runtime.
-
-```bash
-# User-local global installation (ensure ~/.local/bin is on PATH)
-npm install -g --prefix "$HOME/.local" @mindfoldhq/trellis@0.6.17
-trellis --version
-trellis platforms
-```
-
-The checked-in `.trellis/`, `.agents/skills/`, and `.codex/` files are the
-project setup. On a new checkout, initialize only your local developer identity:
-
-```bash
-python3 .trellis/scripts/init_developer.py your-name
-python3 .trellis/scripts/get_context.py
-```
-
-In Codex, use `$trellis-start` to load project context, `$trellis-continue` to
-resume a task, and `$trellis-finish-work` to finish it. Repository rules in
-`AGENTS.md` override generic generated workflow instructions. The backend and
-frontend spec indexes link to the existing canonical docs. Journal/task
-auto-commit is disabled in `.trellis/config.yaml`; commits still follow R6.
-
-Codex hook injection requires the user-level `features.hooks = true` setting
-and, on versions requiring hook review, approval of this repository's two
-hooks through `/hooks`. Installed hooks are declared in `.codex/hooks.json`.
-Until approved, use `$trellis-start` to load context explicitly. Do not copy
-another repository's hook trust hashes.
-
-The accompanying `grill-me` skill from
-[mattpocock/skills](https://github.com/mattpocock/skills) is installed separately
-in the user's Codex skills directory, together with its `grilling` dependency.
-Use `$grill-me` for a requirements interview; these user-level skills are not
-bundled in this repository. New Codex turns can discover the installed skills.
-
 ## Autonomous development and release
 
 The owner starts each finite `/goal` in a session with an allowed model and
@@ -107,8 +69,8 @@ development policy separate from the product's configurable runtime directory.
    boundary. See [deployment scope](deployment.md#default-deployment-scope).
 4. Keep requirements and boundaries in the roadmap and feature/ADR docs.
    Record the latest verified commit, evidence links, live revision, outstanding
-   approvals and the next gate in the existing roadmap or Trellis task when
-   active. Record limits such as fixture Bridges, read-only health checks or
+   approvals and the next gate in the existing roadmap or review record.
+   Record limits such as fixture Bridges, read-only health checks or
    unsupported targets. Keep credentials, unredacted traces and environment
    secrets out of Git. Recover from these records and the live Git/T3 state
    after a context change.

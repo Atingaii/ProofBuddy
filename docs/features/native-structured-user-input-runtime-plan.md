@@ -2,7 +2,7 @@
 
 状态：**用户已批准实施；Q0 原生契约核实和代码实现进行中，尚未完成端到端验收或部署。**
 
-本计划承接[功能契约](native-structured-user-input.md)、[ADR 024](../adr/024-native-structured-user-input.md)和[v3 回归修复](native-structured-user-input-regression-plan.md)。原有协议、可靠性修复和历史验证保留；本次补全用户再次确认的运行时交互，并完成此前缺失的真实端到端验收。任务沿用 `.trellis/tasks/09-24-native-user-interaction`，最新授权范围为制定计划。
+本计划承接[功能契约](native-structured-user-input.md)、[ADR 024](../adr/024-native-structured-user-input.md)和[v3 回归修复](native-structured-user-input-regression-plan.md)。原有协议、可靠性修复和历史验证保留；本次补全用户再次确认的运行时交互，并完成此前缺失的真实端到端验收。制定计划时的授权范围和历史验证见[实施清单](../reviews/native-user-input-evidence/implement.md)。
 
 ## Goal
 

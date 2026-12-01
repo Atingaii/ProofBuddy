@@ -3,16 +3,6 @@
 This is the entry brief for AI coding sessions. Read this file first, then load
 the detailed docs linked below only when the task needs them.
 
-## Trellis (Codex)
-
-This repository is initialized with Trellis 0.6.17. Use `$trellis-start` to
-load session context and the relevant `.trellis/spec/` indexes. Setup and
-usage: [docs/dev-workflow.md](docs/dev-workflow.md#trellis-for-codex).
-Existing project rules and explicit user instructions take precedence over
-generated Trellis workflow defaults. Keep detailed architecture and coupling
-rules in the canonical docs below; Trellis specs link to them.
-Session/task auto-commit is disabled; retain the commit contract in R6.
-
 ## Positioning
 
 ProofBuddy is a workbench for continuing native AI sessions and delivering
