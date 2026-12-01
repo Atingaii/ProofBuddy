@@ -40,6 +40,7 @@ and public registration name reservation.
 | Public conversation shares | `internal/hub/share.go` |
 | Browser chat WebSocket | `internal/hub/ws_browser.go` |
 | Explicit chat runtime binding | `internal/hub/server.go:handleCreateSession`, `internal/hub/pool.go:sendToChatAgent`, `internal/store/store.go:CreateSessionWithRuntime`, `internal/bridge/session.go:runnerForChat`, `internal/bridge/antigravity_chat.go:antigravityChatAvailable`, [ADR 035](adr/035-chat-runtime-binding.md) |
+| Chat cancellation and first native binding | `internal/bridge/session.go:Cancel`, `internal/hub/ws_bridge.go:handleBridgeError`, `internal/store/chat_usage.go:CancelActiveChatRun`, [ADR 049](adr/049-chat-native-binding-on-cancel.md) |
 | Chat turn usage | `internal/bridge/appserver_usage.go:appServerUsageAccumulator`, `internal/protocol/chat_usage.go:CodexChatUsage`, `internal/store/chat_usage.go:ListChatUsageRuns`, `internal/hub/chat_usage.go:handleChatUsage`, [chat usage contract](features/chat-turn-usage.md) |
 | Bridge reverse WebSocket | `internal/hub/ws_bridge.go`, `internal/bridge/client.go` |
 | Machine-scoped linking and repair | `machine_link.go:prepareMachineLink`, `link.go:runLink`, `internal/hub/server.go:bridgeTokenResponse`, `internal/store/store.go:ConsumeEnrollTokenInfoWithMode`, [machine setup](features/machine-scoped-registration.md) |

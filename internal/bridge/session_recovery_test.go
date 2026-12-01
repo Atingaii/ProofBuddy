@@ -236,6 +236,32 @@ func TestSessionPromptDoesNotRetryCancellation(t *testing.T) {
 	}
 }
 
+func TestChatCancelKeepsNewerPromptActive(t *testing.T) {
+	cfg := config.Default()
+	manager := NewSessionManager(&cfg)
+	const sid = "continued-chat"
+	out := make(chan protocol.Envelope, 2)
+	if err := manager.Open(sid, "", "", out); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(sid)
+	_, _, turn, finish, err := manager.beginPrompt(sid, "new-run", "new-prompt", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+
+	manager.Cancel(sid, "old-run", "new-prompt")
+	manager.Cancel(sid, "new-run", "old-prompt")
+	if turn.Err() != nil {
+		t.Fatal("stale cancellation stopped the continued prompt")
+	}
+	manager.Cancel(sid, "new-run", "new-prompt")
+	if !errors.Is(turn.Err(), context.Canceled) {
+		t.Fatal("matching cancellation left the prompt active")
+	}
+}
+
 func TestSessionApprovalRequesterRetriesAfterReconnect(t *testing.T) {
 	cfg := config.Default()
 	manager := NewSessionManager(&cfg)
