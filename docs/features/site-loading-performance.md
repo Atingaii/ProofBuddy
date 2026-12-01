@@ -166,3 +166,56 @@ session verification with capped backoff while the page is visible and online.
 A 401 ends automatic recovery. Manual, online and visibility triggers share
 one in-flight read. `frontend/auth-recovery-browser-check.mjs` covers recovery
 without replaying tasks or answers.
+
+## Product evolution baseline
+
+The 2026-12-01 baseline uses deployed source `eb88d94a1b57` on a four-CPU
+Linux ARM64 host with Go 1.25.7, Node 22.23.5 and Chromium 158.0.8127.88.
+Keep the fixture, toolchain and correctness checks fixed for each comparison.
+
+| Current backend path | Fixture | Median and range over five samples | Median allocated bytes per operation |
+| --- | --- | --- | --- |
+| Progress projection | 270,000 events, 27 matching plan records | 0.478 ms, 0.393–0.499 ms | 65,424 |
+| Per-run usage timeline | 1,516 typed events with 9,600-character prompts | 210.2 ms, 208.1–221.0 ms | 63,475,878 |
+| Full usage overview handler | 32 runs with 2,064 events each, usage index enabled | 51.6 ms, 51.2–52.5 ms | 10,561,093 |
+
+The separate timeline profile attributes the largest allocation shares to
+SQLite text copies and JSON decoding. Inspect which fields usage consumers
+need before designing a smaller projection. Compare API responses and
+historical recovery results before replacing any reads. The allocation measure
+is per operation. Record peak process RSS separately for memory goals.
+
+```bash
+GOTOOLCHAIN=local GOPROXY=off GOMAXPROCS=4 TMPDIR=/tmp \
+  go test -p 1 -run '^$' \
+  -bench '^Benchmark(OrchestrationProgressLongHistory|UsageTimelineLargePayload|UsageOverviewLargeHistory)$' \
+  -benchmem -benchtime=12x -count=5 ./internal/store ./internal/hub
+```
+
+The browser baseline uses an isolated Hub, real cookie login and one empty
+account. Each 1440×900 sample starts in a fresh browser context with the same
+test session and measures from navigation until the page landmark is visible.
+Run the routes in rotating order. Browser requests are limited to loopback
+during measurement. Asset counts include completed embedded resource transfers
+at the observation point.
+
+| Route | Median and range over five samples | Embedded transfer bytes |
+| --- | --- | --- |
+| Work | 336 ms, 282–415 ms | 1,023,719 |
+| Inbox | 365 ms, 294–427 ms | 751,105 |
+| Orchestration | 435 ms, 400–498 ms | 1,282,144 |
+
+Build the desired release artifact and set its absolute path, checksum and
+`/health` version before running the [browser harness](../../scripts/benchmark-browser-shell.cjs).
+`PB_CHROMIUM` can pin the same Chromium executable across builds.
+
+```bash
+PB_BASELINE_HUB=/absolute/path/to/codex-bridge \
+PB_BASELINE_HUB_SHA256="$artifact_sha256" \
+PB_BASELINE_VERSION="$release_version" \
+  node scripts/benchmark-browser-shell.cjs > browser-shell.jsonl
+```
+
+For optimization decisions, compare interleaved baseline and candidate runs
+under the same workload. Recheck authenticated loaded projects, concurrent
+reads and continued sessions separately from the empty-account browser run.
