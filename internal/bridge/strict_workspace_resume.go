@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/tencent/codex-bridge/internal/config"
@@ -55,7 +56,7 @@ func strictCodexTranscriptPath(root *os.Root, threadID string) (string, error) {
 			if err != nil {
 				return err
 			}
-			if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".jsonl" && codexRolloutID(entry.Name()) == threadID {
+			if entry.Type().IsRegular() && matchesCodexTranscript(entry.Name(), threadID) {
 				found = path
 				return fs.SkipAll
 			}
@@ -66,6 +67,14 @@ func strictCodexTranscriptPath(root *os.Root, threadID string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+func matchesCodexTranscript(name, threadID string) bool {
+	if filepath.Ext(name) != ".jsonl" {
+		return false
+	}
+	return codexRolloutID(name) == threadID || (strings.HasPrefix(threadID, "thr_") &&
+		(name == threadID+".jsonl" || strings.HasSuffix(name, "-"+threadID+".jsonl")))
 }
 
 func strictClaudeConfigDirectory(cfg *config.Config, cwd string) (string, error) {

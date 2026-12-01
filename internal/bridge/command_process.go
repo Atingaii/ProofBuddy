@@ -29,7 +29,7 @@ func bridgeChildEnvironment(env []string) []string {
 		}
 		switch name {
 		case "BRIDGE_TOKEN", "BRIDGE_TOKEN_FILE", "JWT_SECRET", "HUB_PASSWORD", "ADMIN_PASSWORD",
-			"TURNSTILE_SECRET", "SMTP_PASSWORD", "PROOFBRIDGE_MCP_TOKEN":
+			"TURNSTILE_SECRET", "SMTP_PASSWORD", "PROOFBRIDGE_MCP_TOKEN", "CODEX_BRIDGE_ENV_FILE":
 			continue
 		}
 		filtered = append(filtered, assignment)
@@ -149,7 +149,8 @@ func strictWorkerProfileEnvironment(profileDir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strictPathWithin(filepath.Join(home, ".codex-bridge", "orchestration-profiles"), profileDir) {
+	profileRoot := filepath.Join(home, ".codex-bridge", "orchestration-profiles")
+	if profileDir == profileRoot || !strictPathWithin(profileRoot, profileDir) {
 		return nil, errors.New("strict workspace worker profile is outside Bridge-owned state")
 	}
 	var env []string

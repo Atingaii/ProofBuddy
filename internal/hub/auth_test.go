@@ -979,6 +979,7 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 	waitingRun := createOrchestrationRun(t, st, user.ID, agent.ID)
 	createHubTaskGraph(t, st, waitingRun)
 	removingRun := createOrchestrationRun(t, st, user.ID, agent.ID)
+	createHubTaskGraph(t, st, removingRun)
 	if _, _, err := st.RequestDeleteOrchestrationRun(ctx, removingRun.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -1024,8 +1025,11 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 	if err != nil || waitingRun.Status != store.OrchestrationFailed {
 		t.Fatalf("deletion left the waiting run active: %+v, %v", waitingRun, err)
 	}
-	if _, err := st.OrchestrationRunByID(ctx, removingRun.ID, user.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.OrchestrationRunByIDAnyUser(ctx, removingRun.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("machine settlement postponed an explicit run removal: %v", err)
+	}
+	if _, err := st.TaskGraphByRun(ctx, removingRun.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("machine settlement left the removed run's graph: %v", err)
 	}
 	browser := &BrowserConn{wsSender: wsSender{send: make(chan protocol.Envelope, 2), done: make(chan struct{})}}
 	s.handleBrowserEnvelope(httptest.NewRequest(http.MethodGet, "/ws", nil), user.ID, session, browser,

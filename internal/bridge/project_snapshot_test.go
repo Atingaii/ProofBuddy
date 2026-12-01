@@ -51,4 +51,27 @@ func TestProjectVerificationBindsARealCleanGitCommit(t *testing.T) {
 	if actual := projectVerification(payload, before, verifyProjectSource(ctx, root), tools); actual != nil {
 		t.Fatalf("changed content retained prior verification: %+v", actual)
 	}
+	git("add", "README.md")
+	if err := os.WriteFile(file, []byte("# Initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if actual := verifyProjectSource(ctx, root); actual != (projectSourceSnapshot{}) {
+		t.Fatalf("staged differences produced project evidence: %+v", actual)
+	}
+	git("add", "README.md")
+	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("untracked notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if actual := verifyProjectSource(ctx, root); actual != (projectSourceSnapshot{}) {
+		t.Fatalf("untracked files produced project evidence: %+v", actual)
+	}
+	if err := os.Remove(filepath.Join(root, "untracked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if actual := verifyProjectSource(ctx, root); actual != (projectSourceSnapshot{}) {
+		t.Fatalf("an executable-bit change produced project evidence: %+v", actual)
+	}
 }

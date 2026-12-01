@@ -84,4 +84,16 @@ func TestStrictWorkspaceResumeImportsOnlyTheIdentifiedNativeTranscript(t *testin
 		t.Fatalf("Claude verification and launch chose different homes: %+v", info)
 	}
 	read(info.TranscriptPath, `{"sessionId":"`+claudeID+`"}`+"\n")
+
+	acp := NewACPRunner(&cfg)
+	if got := acp.strictWorkspaceResumeOptions(claudeID); got.resumeCLI != "claude" || got.resumeID != claudeID {
+		t.Fatalf("stored ACP Claude session is not passed to the strict launcher: %+v", got)
+	}
+	cfg.Bridge.ACP.CLI = "codex"
+	if got := acp.strictWorkspaceResumeOptions(codexID); got.resumeCLI != "codex" || got.resumeID != codexID {
+		t.Fatalf("stored ACP Codex session is not passed to the strict launcher: %+v", got)
+	}
+	if got := acp.strictWorkspaceResumeOptions("adapter-session-without-native-binding"); got.resumeID != "" {
+		t.Fatalf("opaque ACP session was mistaken for a native transcript: %+v", got)
+	}
 }

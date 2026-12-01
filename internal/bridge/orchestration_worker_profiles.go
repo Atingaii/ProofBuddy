@@ -138,7 +138,12 @@ func (m *OrchestrationManager) workerRuntime(payload protocol.OrchestrationStart
 	if err != nil {
 		return orchestrationWorkerRuntime{}, err
 	}
-	dir := filepath.Join(home, ".codex-bridge", "orchestration-profiles", safeOrchestrationRuntimeName(payload.RunID), safeOrchestrationRuntimeName(slot))
+	runName := safeOrchestrationRuntimeName(payload.RunID)
+	slotName := safeOrchestrationRuntimeName(slot)
+	if runName == "" || slotName == "" {
+		return orchestrationWorkerRuntime{}, fmt.Errorf("worker profile requires valid run and slot names")
+	}
+	dir := filepath.Join(home, ".codex-bridge", "orchestration-profiles", runName, slotName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return orchestrationWorkerRuntime{}, err
 	}
@@ -245,7 +250,7 @@ func (m *OrchestrationManager) claudeEffortForPayloadSlot(payload protocol.Orche
 }
 
 func safeOrchestrationRuntimeName(value string) string {
-	return safeOrchestrationFileName.ReplaceAllString(strings.TrimSpace(value), "_")
+	return strings.Trim(safeOrchestrationFileName.ReplaceAllString(strings.TrimSpace(value), "_"), ".")
 }
 
 func applyWorkerRuntime(cmd *exec.Cmd, runtime orchestrationWorkerRuntime) {

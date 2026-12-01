@@ -372,6 +372,9 @@ func extractFormalProofZip(root *os.Root, raw []byte, budget *formalProofArchive
 			return nil, err
 		}
 		if isDir {
+			if err := validateFormalProofArchiveDirectory(root, target); err != nil {
+				return nil, err
+			}
 			if err := root.MkdirAll(target, 0o700); err != nil {
 				return nil, err
 			}
@@ -426,6 +429,9 @@ func extractFormalProofTar(root *os.Root, raw []byte, gz bool, budget *formalPro
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
+			if err := validateFormalProofArchiveDirectory(root, target); err != nil {
+				return nil, err
+			}
 			if err := root.MkdirAll(target, 0o700); err != nil {
 				return nil, err
 			}
@@ -448,10 +454,35 @@ func formalProofArchivePath(name string, isDir bool) (string, error) {
 	if (!isDir && clean == ".") || !filepath.IsLocal(clean) {
 		return "", fmt.Errorf("unsafe archive path %q", name)
 	}
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		switch strings.ToLower(part) {
+		case ".git", ".codex-bridge", ".codex", ".claude":
+			return "", fmt.Errorf("archive path %q enters project control state", name)
+		}
+	}
 	return clean, nil
 }
 
+func validateFormalProofArchiveDirectory(root *os.Root, directory string) error {
+	for current := directory; current != "."; current = filepath.Dir(current) {
+		info, err := root.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("archive destination %q is not an ordinary directory", current)
+		}
+	}
+	return nil
+}
+
 func copyFormalProofProjectFile(root *os.Root, path string, src io.Reader) error {
+	if err := validateFormalProofArchiveDirectory(root, filepath.Dir(path)); err != nil {
+		return err
+	}
 	mode := os.FileMode(0o600)
 	info, err := root.Lstat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

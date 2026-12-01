@@ -90,10 +90,13 @@ func handoffProbeStatus(ctx context.Context, result protocol.ProjectHandoffProbe
 	return result
 }
 
-type localGitOutput struct{ buffer bytes.Buffer }
+type localGitOutput struct {
+	buffer bytes.Buffer
+	limit  int
+}
 
 func (output *localGitOutput) Write(data []byte) (int, error) {
-	if output.buffer.Len()+len(data) > 4096 {
+	if output.buffer.Len()+len(data) > output.limit {
 		return 0, errors.New("local Git output exceeded the limit")
 	}
 	return output.buffer.Write(data)
@@ -105,8 +108,12 @@ func readHandoffGit(ctx context.Context, directory string, args ...string) strin
 }
 
 func readLocalGit(ctx context.Context, directory string, args ...string) (string, error) {
+	return readBoundedLocalGit(ctx, directory, 4096, args...)
+}
+
+func readBoundedLocalGit(ctx context.Context, directory string, limit int, args ...string) (string, error) {
 	cmd := localGitCommand(ctx, directory, args...)
-	var output localGitOutput
+	output := localGitOutput{limit: limit}
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil {
 		return "", err
@@ -120,13 +127,7 @@ func verifyHandoffObject(ctx context.Context, directory, objectID, objectType st
 	if err != nil || size < 0 || size > maxHandoffObjectBytes {
 		return false
 	}
-	var digest hash.Hash
-	if len(objectID) == sha1.Size*2 {
-		digest = sha1.New() // Git SHA-1 object identity.
-	} else {
-		digest = sha256.New()
-	}
-	_, _ = fmt.Fprintf(digest, "%s %d\x00", objectType, size)
+	digest := gitObjectHasher(objectID, objectType, size)
 	cmd := localGitCommand(ctx, directory, "cat-file", objectType, objectID)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -144,8 +145,17 @@ func verifyHandoffObject(ctx context.Context, directory, objectID, objectType st
 	return hex.EncodeToString(digest.Sum(nil)) == objectID
 }
 
+func gitObjectHasher(objectID, objectType string, size int64) hash.Hash {
+	var digest hash.Hash = sha256.New()
+	if len(objectID) == sha1.Size*2 {
+		digest = sha1.New() // Git SHA-1 object identity.
+	}
+	_, _ = fmt.Fprintf(digest, "%s %d\x00", objectType, size)
+	return digest
+}
+
 func localGitCommand(ctx context.Context, directory string, args ...string) *exec.Cmd {
-	cmd := bridgeCommand(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
+	cmd := bridgeCommand(ctx, "git", append([]string{"--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir = directory
 	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(value string) bool { return strings.HasPrefix(value, "GIT_") })

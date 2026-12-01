@@ -138,7 +138,7 @@ func (r *ACPRunner) OpenSession(ctx context.Context, req OpenSessionRequest) (Se
 			return SessionHandle{}, err
 		}
 	}
-	client, err := startACPClient(context.WithoutCancel(ctx), command, args, cwd, env, r.cfg)
+	client, err := startACPClient(context.WithoutCancel(ctx), command, args, cwd, env, r.cfg, r.strictWorkspaceResumeOptions(req.RemoteThreadID))
 	if err != nil {
 		return SessionHandle{}, fmt.Errorf("start acp adapter %q: %w", command, err)
 	}
@@ -544,6 +544,20 @@ func (r *ACPRunner) acpCLI() string {
 	return "claude"
 }
 
+func (r *ACPRunner) strictWorkspaceResumeOptions(acpSessionID string) strictWorkspaceCommandOptions {
+	if !r.cfg.Bridge.StrictWorkspace || acpSessionID == "" || r.antigravityPath != "" || r.openCodePath != "" {
+		return strictWorkspaceCommandOptions{}
+	}
+	cli, id := r.acpCLI(), acpSessionID
+	if cli == "codex" {
+		id = codexNativeResumeFromACP(acpSessionID)
+	}
+	if !validNativeCLIIdentity(id) {
+		return strictWorkspaceCommandOptions{}
+	}
+	return strictWorkspaceCommandOptions{resumeCLI: cli, resumeID: id}
+}
+
 // resolveNativeResumeID returns the underlying CLI's own session id used for a
 // local resume command (target B), or "" when it cannot be honestly resolved.
 func (r *ACPRunner) resolveNativeResumeID(acpSessionID, cwd string) string {
@@ -560,20 +574,15 @@ func (r *ACPRunner) resolveNativeResumeID(acpSessionID, cwd string) string {
 		}
 		return scanCodexSessionID(cwd)
 	default: // claude
-		// The Claude ACP adapter's sessionId equals the native .jsonl id. We only
-		// offer it when the native rollout file actually exists for this cwd so we
-		// never fabricate an unresolvable command.
-		if claudeSessionFileExists(cwd, acpSessionID) {
+		if validNativeCLIIdentity(acpSessionID) {
 			return acpSessionID
 		}
-		// The rollout file may not be flushed yet right after session/new; still
-		// offer the id because Claude reuses the ACP id verbatim.
-		return acpSessionID
+		return ""
 	}
 }
 
 func (r *ACPRunner) nativeResumeCommand(nativeID string) string {
-	if nativeID == "" {
+	if !validNativeCLIIdentity(nativeID) {
 		return ""
 	}
 	switch r.acpCLI() {
@@ -760,7 +769,7 @@ func codexNativeResumeFromACP(acpSessionID string) string {
 	// Codex ACP adapters may report the native thread id directly as the ACP
 	// sessionId. We accept it when it looks like a codex thread/rollout id.
 	id := strings.TrimSpace(acpSessionID)
-	if id == "" {
+	if !validNativeCLIIdentity(id) {
 		return ""
 	}
 	if strings.HasPrefix(id, "thr_") || looksLikeUUID(id) {
@@ -788,15 +797,6 @@ func looksLikeUUID(s string) bool {
 		}
 	}
 	return true
-}
-
-func claudeSessionFileExists(cwd, sessionID string) bool {
-	dir := claudeProjectDir(cwd)
-	if dir == "" || sessionID == "" {
-		return false
-	}
-	_, err := os.Stat(filepath.Join(dir, sessionID+".jsonl"))
-	return err == nil
 }
 
 // claudeProjectDir maps an absolute cwd to ~/.claude/projects/<encoded-cwd>.
