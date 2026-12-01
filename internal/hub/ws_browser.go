@@ -133,6 +133,16 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "BAD_ATTACHMENT", Message: err.Error()}))
 			return
 		}
+		s.bridgeRecoveryMu.Lock()
+		defer s.bridgeRecoveryMu.Unlock()
+		if _, err := s.store.AgentByID(r.Context(), session.AgentID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				_ = conn.Send(s.bridgeErrorToBrowser(session.ID, ErrAgentOffline))
+			} else {
+				_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to load agent"}))
+			}
+			return
+		}
 		if active, err := s.store.ActiveRunBySession(r.Context(), session.ID); err == nil && active.ID != "" {
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{
 				Code:     "RUN_ACTIVE",

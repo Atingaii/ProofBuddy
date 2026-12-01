@@ -712,6 +712,8 @@ func (s *Server) failUnresumableTask(ctx context.Context, run store.Orchestratio
 }
 
 func (s *Server) dispatchReadyTaskGraphsForAgent(ctx context.Context, agentID string) {
+	s.orchestrationInputMu.Lock()
+	defer s.orchestrationInputMu.Unlock()
 	if !s.pool.AgentOnline(agentID) {
 		return
 	}

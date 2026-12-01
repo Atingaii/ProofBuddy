@@ -451,7 +451,7 @@ func TestAutomationFailureAndCancellationRecoveryCreateFinalReport(t *testing.T)
 					_, _, err = s.CancelOrchestrationRunIfStillCanceling(ctx, run.ID, "cancel timeout")
 				}
 			case "disconnect-recovery":
-				_, err = s.MarkActiveOrchestrationRunsForAgentFailed(ctx, a.ID, "Bridge disconnected")
+				_, err = s.SettleInterruptedAgentWork(ctx, a.ID, "Bridge disconnected")
 			}
 			if err != nil {
 				t.Fatal(err)

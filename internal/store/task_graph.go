@@ -828,12 +828,22 @@ func (s *Store) RecoverTaskGraphsForAgent(ctx context.Context, agentID, reason s
 }
 
 func (s *Store) recoverTaskGraphs(ctx context.Context, agentID, reason string) (int64, error) {
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	count, err := recoverTaskGraphsTx(ctx, tx, agentID, reason, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func recoverTaskGraphsTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) (int64, error) {
 	activeTaskFilter := ""
 	args := []any{reason}
 	if agentID != "" {
@@ -894,10 +904,23 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID, reason string) (
 	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_task_graphs SET status = 'unknown', updated_at = ? WHERE status = 'running' AND id IN (SELECT graph_id FROM orchestration_tasks WHERE status = 'unknown')`+graphFilter, graphArgs...); err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
 	return count, nil
+}
+
+func blockRemainingDeletedAgentTasksTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orchestration_tasks SET status = 'blocked', error = ?, updated_at = ?, finished_at = ?
+		WHERE status IN ('pending','ready') AND graph_id IN (
+			SELECT g.id FROM orchestration_task_graphs g JOIN orchestration_runs r ON r.id = g.run_id
+			WHERE r.agent_id = ? AND g.status IN ('running','unknown')
+		)`, reason, now, now, agentID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE orchestration_task_graphs SET status = 'blocked', updated_at = ?, finished_at = ?
+		WHERE status = 'running' AND run_id IN (SELECT id FROM orchestration_runs WHERE agent_id = ?)
+	`, now, now, agentID)
+	return err
 }
 
 func (s *Store) HasActiveTaskGraph(ctx context.Context, runID string) (bool, error) {

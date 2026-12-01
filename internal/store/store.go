@@ -177,6 +177,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 			created_at INTEGER,
 			connection_mode TEXT NOT NULL DEFAULT '',
 			target_machine_id TEXT NOT NULL DEFAULT '',
+			binding_version INTEGER NOT NULL DEFAULT 0,
 			FOREIGN KEY (user_id) REFERENCES users(id)
 		);`,
 		`ALTER TABLE enroll_tokens ADD COLUMN user_id TEXT;`,
@@ -184,6 +185,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE enroll_tokens ADD COLUMN created_at INTEGER;`,
 		`ALTER TABLE enroll_tokens ADD COLUMN connection_mode TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE enroll_tokens ADD COLUMN target_machine_id TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE enroll_tokens ADD COLUMN binding_version INTEGER NOT NULL DEFAULT 0;`,
+		`WITH deleted_machines AS (SELECT machine_id FROM agents WHERE deleted_at IS NOT NULL)
+		DELETE FROM enroll_tokens WHERE substr(used_by_machine, 1, 8) = 'deleted:'
+			OR used_by_machine IN deleted_machines OR target_machine_id IN deleted_machines
+			OR (binding_version = 0 AND COALESCE(used_by_machine, '') = '' AND target_machine_id = '' AND label GLOB 'repair *');`,
 		`CREATE TABLE IF NOT EXISTS orchestration_runs (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
@@ -913,8 +919,11 @@ func (s *Store) MarkActiveRunsForAgentFailed(ctx context.Context, agentID, reaso
 	if reason == "" {
 		reason = "bridge disconnected while run was active"
 	}
-	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `
+	return failActiveChatRunsForAgent(ctx, s.db, agentID, reason, time.Now().Unix())
+}
+
+func failActiveChatRunsForAgent(ctx context.Context, exec orchestrationExecutor, agentID, reason string, now int64) (int64, error) {
+	res, err := exec.ExecContext(ctx, `
 		UPDATE runs
 		SET status = ?, error = ?, finished_at = ?, updated_at = ?
 		WHERE status IN ('queued','running')
@@ -926,44 +935,43 @@ func (s *Store) MarkActiveRunsForAgentFailed(ctx context.Context, agentID, reaso
 	return res.RowsAffected()
 }
 
-func (s *Store) MarkActiveOrchestrationRunsForAgentFailed(ctx context.Context, agentID, reason string) ([]OrchestrationRun, error) {
-	if agentID == "" {
-		return nil, errors.New("agent id is required")
+func settleCancelingOrchestrationRunsTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) ([]OrchestrationEvent, error) {
+	query := `SELECT id FROM orchestration_runs WHERE status = ?`
+	args := []any{OrchestrationCanceling}
+	if agentID != "" {
+		query += ` AND agent_id = ?`
+		args = append(args, agentID)
 	}
-	if reason == "" {
-		reason = "bridge disconnected while orchestration run was active"
-	}
-	return s.markActiveOrchestrationRunsFailed(ctx, agentID, reason)
-}
-
-// SettleCancelingOrchestrationRunsForAgent preserves cancellation convergence
-// after a Hub restart for an endpoint that did not return during grace.
-func (s *Store) SettleCancelingOrchestrationRunsForAgent(ctx context.Context, agentID, reason string) error {
-	if agentID == "" {
-		return errors.New("agent id is required")
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM orchestration_runs WHERE agent_id = ? AND status = ?`, agentID, OrchestrationCanceling)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return err
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		return err
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var events []OrchestrationEvent
 	for _, id := range ids {
-		if _, _, err := s.CancelOrchestrationRunIfStillCanceling(ctx, id, reason); err != nil {
-			return err
+		event, changed, err := cancelOrchestrationRunIfStillCancelingTx(ctx, tx, id, reason, now)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			events = append(events, event)
 		}
 	}
-	return nil
+	return events, nil
 }
 
 // InterruptedAgentIDs returns the endpoints that own active chat or
@@ -1006,41 +1014,35 @@ func (s *Store) MarkUnfinishedOrchestrationRunsFailed(ctx context.Context, reaso
 	if reason == "" {
 		reason = "hub restarted while orchestration run was active"
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM orchestration_runs WHERE status = ?`, OrchestrationCanceling)
-	if err != nil {
-		return nil, err
-	}
-	var cancelingIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		cancelingIDs = append(cancelingIDs, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, id := range cancelingIDs {
-		if _, _, err := s.CancelOrchestrationRunIfStillCanceling(ctx, id, reason); err != nil {
-			return nil, err
-		}
-	}
-	return s.markActiveOrchestrationRunsFailed(ctx, "", reason)
-}
-
-func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, reason string) ([]OrchestrationRun, error) {
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := settleCancelingOrchestrationRunsTx(ctx, tx, "", reason, now); err != nil {
+		return nil, err
+	}
+	settled, err := failActiveOrchestrationRunsTx(ctx, tx, "", reason, now)
+	if err != nil {
+		return nil, err
+	}
+	var runs []OrchestrationRun
+	for _, item := range settled {
+		runs = append(runs, item.run)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
 
+type interruptedOrchestration struct {
+	run   OrchestrationRun
+	event OrchestrationEvent
+}
+
+func failActiveOrchestrationRunsTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) ([]interruptedOrchestration, error) {
 	where := `status IN (?, ?) AND NOT EXISTS (SELECT 1 FROM orchestration_task_graphs g WHERE g.run_id = orchestration_runs.id AND g.status = 'running')`
 	args := []any{OrchestrationQueued, OrchestrationRunning}
 	if agentID != "" {
@@ -1071,19 +1073,20 @@ func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range runs {
-		runs[i].Status = OrchestrationFailed
-		runs[i].Error = reason
-		runs[i].UpdatedAt = now
-		runs[i].FinishedAt = now
+	var settled []interruptedOrchestration
+	for _, run := range runs {
+		run.Status = OrchestrationFailed
+		run.Error = reason
+		run.UpdatedAt = now
+		run.FinishedAt = now
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE orchestration_runs
 			SET status = ?, error = ?, finished_at = ?, updated_at = ?
 			WHERE id = ? AND status IN (?, ?)
-		`, OrchestrationFailed, reason, now, now, runs[i].ID, OrchestrationQueued, OrchestrationRunning); err != nil {
+		`, OrchestrationFailed, reason, now, now, run.ID, OrchestrationQueued, OrchestrationRunning); err != nil {
 			return nil, err
 		}
-		turnEnd, ok, err := orchestrationDisconnectTurnEndEvent(ctx, tx, runs[i].ID, reason, now)
+		turnEnd, ok, err := orchestrationDisconnectTurnEndEvent(ctx, tx, run.ID, reason, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1092,10 +1095,10 @@ func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, 
 				return nil, err
 			}
 		}
-		eventContent := orchestrationDisconnectRunErrorContent(tx, runs[i].ID, reason)
+		eventContent := orchestrationDisconnectRunErrorContent(tx, run.ID, reason)
 		event := OrchestrationEvent{
 			ID:       NewID("evt"),
-			RunID:    runs[i].ID,
+			RunID:    run.ID,
 			Kind:     "run.error",
 			Source:   "bridge",
 			Severity: "error",
@@ -1109,14 +1112,13 @@ func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, 
 			},
 			CreatedAt: now,
 		}
-		if _, err := insertOrchestrationEventTx(ctx, tx, event, now); err != nil {
+		stored, err := insertOrchestrationEventTx(ctx, tx, event, now)
+		if err != nil {
 			return nil, err
 		}
+		settled = append(settled, interruptedOrchestration{run: run, event: stored})
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return runs, nil
+	return settled, nil
 }
 
 func orchestrationDisconnectTurnEndEvent(ctx context.Context, tx *sql.Tx, runID, reason string, now int64) (OrchestrationEvent, bool, error) {
@@ -1592,32 +1594,39 @@ func (s *Store) ListAgentsForUser(ctx context.Context, userID string, includeUno
 	return scanAgents(rows)
 }
 
-func (s *Store) DeleteAgent(ctx context.Context, id string) error {
+func (s *Store) DeleteAgent(ctx context.Context, id string) ([]OrchestrationEvent, error) {
 	if id == "" {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var machineID string
 	err = tx.QueryRowContext(ctx, `UPDATE agents SET deleted_at = ?, last_seen_at = ?
 		WHERE id = ? AND deleted_at IS NULL RETURNING machine_id`, now, now, id).Scan(&machineID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if machineID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE enroll_tokens SET used_by_machine = ?
-			WHERE used_by_machine = ? OR target_machine_id = ?`, "deleted:"+machineID, machineID, machineID); err != nil {
-			return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM enroll_tokens
+			WHERE used_by_machine = ? OR target_machine_id = ?`, machineID, machineID); err != nil {
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	events, err := settleInterruptedAgentWorkTx(ctx, tx, id, "Bridge deleted by user", now, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 func scanAgents(rows *sql.Rows) ([]Agent, error) {
@@ -2593,16 +2602,25 @@ func (s *Store) CancelOrchestrationRunIfStillCanceling(ctx context.Context, id, 
 	if id == "" {
 		return OrchestrationEvent{}, false, errors.New("run id is required")
 	}
-	if strings.TrimSpace(reason) == "" {
-		reason = "orchestration cancellation timed out"
-	}
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OrchestrationEvent{}, false, err
 	}
 	defer tx.Rollback()
+	event, changed, err := cancelOrchestrationRunIfStillCancelingTx(ctx, tx, id, reason, time.Now().Unix())
+	if err != nil || !changed {
+		return event, changed, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationEvent{}, false, err
+	}
+	return event, true, nil
+}
 
+func cancelOrchestrationRunIfStillCancelingTx(ctx context.Context, tx *sql.Tx, id, reason string, now int64) (OrchestrationEvent, bool, error) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "orchestration cancellation timed out"
+	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE orchestration_runs
 		SET status = ?, error = ?, finished_at = ?, updated_at = ?
@@ -2675,9 +2693,6 @@ func (s *Store) CancelOrchestrationRunIfStillCanceling(ctx context.Context, id, 
 		return OrchestrationEvent{}, false, err
 	}
 	if err := automationEventTx(ctx, tx, event); err != nil {
-		return OrchestrationEvent{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
 		return OrchestrationEvent{}, false, err
 	}
 	return event, true, nil
@@ -3299,8 +3314,8 @@ func (s *Store) CreateEnrollTokenForUserWithMode(ctx context.Context, token, use
 		expires = sql.NullInt64{Int64: expiresAt.Unix(), Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO enroll_tokens (token, user_id, label, expires_at, created_at, connection_mode, target_machine_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO enroll_tokens (token, user_id, label, expires_at, created_at, connection_mode, target_machine_id, binding_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 1)
 	`, token, nullString(userID), nullString(strings.TrimSpace(label)), expires, time.Now().Unix(), mode, targetMachineID)
 	return err
 }
@@ -3316,7 +3331,7 @@ func (s *Store) ConsumeEnrollTokenInfo(ctx context.Context, token, machineID str
 
 func (s *Store) ConsumeEnrollTokenInfoWithMode(ctx context.Context, token, machineID, mode string) (EnrollToken, error) {
 	token = CleanToken(token)
-	if token == "" {
+	if token == "" || strings.HasPrefix(machineID, "deleted:") {
 		return EnrollToken{}, ErrUnauthorized
 	}
 

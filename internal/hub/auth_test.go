@@ -976,6 +976,8 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 	if _, _, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, ""); err != nil || !claimed {
 		t.Fatalf("claim graph task: claimed=%v err=%v", claimed, err)
 	}
+	waitingRun := createOrchestrationRun(t, st, user.ID, agent.ID)
+	createHubTaskGraph(t, st, waitingRun)
 
 	cookie := loginCookie(t, s, map[string]string{"username": "worker", "password": "abc1234567"})
 	authRequestWithCookie(t, s, http.MethodDelete, "/api/agents/"+agent.ID, cookie, http.StatusOK)
@@ -1009,6 +1011,20 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 	closedGraph, err := st.TaskGraphByRun(ctx, run.ID)
 	if err != nil || closedGraph.Status != store.TaskGraphUnknown || closedGraph.Tasks[0].Status != store.TaskUnknown {
 		t.Fatalf("deletion lost the uncertain graph outcome: %+v, %v", closedGraph, err)
+	}
+	waitingGraph, err := st.TaskGraphByRun(ctx, waitingRun.ID)
+	if err != nil || waitingGraph.Status != store.TaskGraphBlocked || waitingGraph.Tasks[0].Status != store.TaskBlocked {
+		t.Fatalf("deletion left a graph ready for dispatch: %+v, %v", waitingGraph, err)
+	}
+	waitingRun, err = st.OrchestrationRunByID(ctx, waitingRun.ID, user.ID)
+	if err != nil || waitingRun.Status != store.OrchestrationFailed {
+		t.Fatalf("deletion left the waiting run active: %+v, %v", waitingRun, err)
+	}
+	browser := &BrowserConn{wsSender: wsSender{send: make(chan protocol.Envelope, 2), done: make(chan struct{})}}
+	s.handleBrowserEnvelope(httptest.NewRequest(http.MethodGet, "/ws", nil), user.ID, session, browser,
+		protocol.MustEnvelope(protocol.TypePrompt, session.ID, protocol.PromptPayload{PromptID: "after-deletion", Content: "Continue"}))
+	if _, err := st.RunByPromptID(ctx, session.ID, "after-deletion"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("existing chat socket created a run after machine deletion: %v", err)
 	}
 }
 

@@ -1696,6 +1696,8 @@ func (s *Server) handleGetOrchestration(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) handleDeleteOrchestration(w http.ResponseWriter, r *http.Request, uid string) {
+	s.orchestrationInputMu.Lock()
+	defer s.orchestrationInputMu.Unlock()
 	runID := r.PathValue("runID")
 	run, action, err := s.store.RequestDeleteOrchestrationRun(r.Context(), runID, uid)
 	if err != nil {
@@ -1834,6 +1836,8 @@ func (s *Server) scheduleOrchestrationCancelTimeout(runID string, delay time.Dur
 		if delay > 0 {
 			time.Sleep(delay)
 		}
+		s.orchestrationInputMu.Lock()
+		defer s.orchestrationInputMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		reason := "selected CLI endpoint did not acknowledge cancellation before timeout"
@@ -2294,7 +2298,8 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 		return
 	}
 	isTaskEvent := payload.Task != nil
-	if isTaskEvent {
+	lifecycleStatus := orchestrationEventRunStatus(payload.Kind)
+	if isTaskEvent || lifecycleStatus != "" {
 		s.orchestrationInputMu.Lock()
 		defer s.orchestrationInputMu.Unlock()
 	}
@@ -2359,26 +2364,11 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 		}
 		payload.Data["task"] = payload.Task
 	}
-	status := payload.Status
-	runStatus := ""
-	if !isTaskEvent {
-		switch payload.Kind {
-		case "run.start":
-			runStatus = store.OrchestrationRunning
-			if status == "" {
-				status = runStatus
-			}
-		case "run.end":
-			runStatus = store.OrchestrationCompleted
-			status = runStatus
-		case "run.error":
-			runStatus = store.OrchestrationFailed
-			status = runStatus
-		case "run.cancelled":
-			runStatus = store.OrchestrationCanceled
-			status = runStatus
-		case "run.canceling":
-			runStatus = store.OrchestrationCanceling
+	status, runStatus := payload.Status, ""
+	if !isTaskEvent && lifecycleStatus != "" {
+		// Stagnation handling can normalize an error into a completed run.
+		runStatus = orchestrationEventRunStatus(payload.Kind)
+		if payload.Kind != "run.start" || status == "" {
 			status = runStatus
 		}
 	}
@@ -2450,6 +2440,23 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 		if taskErr := s.handleTaskGraphEvent(ctx, taskGraph, payload); taskErr != nil {
 			slog.Error("[hub] durable task event failed", "run_id", payload.RunID, "task_id", payload.Task.TaskID, "error", taskErr)
 		}
+	}
+}
+
+func orchestrationEventRunStatus(kind string) string {
+	switch kind {
+	case "run.start":
+		return store.OrchestrationRunning
+	case "run.end":
+		return store.OrchestrationCompleted
+	case "run.error":
+		return store.OrchestrationFailed
+	case "run.cancelled":
+		return store.OrchestrationCanceled
+	case "run.canceling":
+		return store.OrchestrationCanceling
+	default:
+		return ""
 	}
 }
 

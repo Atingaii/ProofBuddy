@@ -567,6 +567,8 @@ type agentResponse struct {
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, uid string) {
 	s.bridgeRecoveryMu.Lock()
 	defer s.bridgeRecoveryMu.Unlock()
+	s.orchestrationInputMu.Lock()
+	defer s.orchestrationInputMu.Unlock()
 	agentID := r.PathValue("agentID")
 	agent, err := s.visibleAgentByID(r.Context(), uid, agentID)
 	if err != nil {
@@ -577,7 +579,8 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, uid s
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load agent")
 		return
 	}
-	if err := s.store.DeleteAgent(r.Context(), agent.ID); err != nil {
+	events, err := s.store.DeleteAgent(r.Context(), agent.ID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			serverutil.WriteError(w, http.StatusNotFound, "NOT_FOUND", "agent not found")
 			return
@@ -593,11 +596,7 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, uid s
 		timer.Stop()
 		delete(s.bridgeRecoveryTimers, agent.ID)
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-	defer cancel()
-	if err := s.settleBridgeInterruptedWork(ctx, agent.ID, "Bridge deleted by user"); err != nil {
-		slog.Error("[hub] settle deleted Bridge work", "agent_id", agent.ID, "error", err)
-	}
+	s.publishBridgeSettlement(agent.ID, events)
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "agentId": agent.ID})
 }
 
@@ -721,11 +720,7 @@ func (s *Server) handleCreateAgentRepairToken(w http.ResponseWriter, r *http.Req
 	if strings.TrimSpace(agent.UserID) != "" {
 		tokenUserID = agent.UserID
 	}
-	var targetMachineID string
-	if agent.ConnectionMode == protocol.BridgeConnectionModeMachine {
-		targetMachineID = agent.MachineID
-	}
-	if err := s.store.CreateEnrollTokenForUserWithMode(r.Context(), value, tokenUserID, label, &expiresAt, agent.ConnectionMode, targetMachineID); err != nil {
+	if err := s.store.CreateEnrollTokenForUserWithMode(r.Context(), value, tokenUserID, label, &expiresAt, agent.ConnectionMode, agent.MachineID); err != nil {
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create repair token")
 		return
 	}

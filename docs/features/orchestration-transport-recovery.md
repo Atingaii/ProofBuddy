@@ -38,6 +38,11 @@ persisted events.
    Bridge older than `v0.3.1`, the first release with transport-detached run
    ownership. Chat remains available so an outdated endpoint is not presented
    as completely offline, and the rejection tells the user to update Bridge.
+7. Hub serializes durable task event admission and persistence with run
+   deletion, cancellation timeout and endpoint settlement. Once any of these
+   transitions closes an attempt, subsequent events for that attempt leave the
+   transcript and native session binding unchanged. Explicit endpoint deletion
+   also settles active work in the deletion transaction.
 
 ## Implementation
 

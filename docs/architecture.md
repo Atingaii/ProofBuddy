@@ -689,6 +689,9 @@ restart reason and a `run.error` conclusion event, and `canceling` runs settle
 as `canceled`. Follow-up prompts claim a terminal run back to `running`
 atomically (`store.ClaimOrchestrationRunForContinue`), so two concurrent
 continues cannot double-start the same run on the Bridge.
+Explicit [machine deletion](features/delete-agent.md) commits the soft delete,
+credential revocation and active work settlement in the same transaction. Hub
+serializes this transition with task admission and persistence.
 
 Chat session isolation:
 

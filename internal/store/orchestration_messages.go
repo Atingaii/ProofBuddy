@@ -107,7 +107,7 @@ func (s *Store) FailOrchestrationMessages(ctx context.Context, runID, execution,
 	_, err := s.db.ExecContext(ctx, query, args...)
 	return err
 }
-func (s *Store) FailOrchestrationMessagesForAgent(ctx context.Context, agentID, reason string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE orchestration_messages SET status='failed',error=?,updated_at=? WHERE status IN ('queued','sending') AND run_id IN (SELECT id FROM orchestration_runs WHERE agent_id=?)`, reason, time.Now().UnixMilli(), agentID)
+func failOrchestrationMessagesForAgentTx(ctx context.Context, tx *sql.Tx, agentID, reason string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE orchestration_messages SET status='failed',error=?,updated_at=? WHERE status IN ('queued','sending') AND run_id IN (SELECT id FROM orchestration_runs WHERE agent_id=?)`, reason, time.Now().UnixMilli(), agentID)
 	return err
 }

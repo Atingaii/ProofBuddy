@@ -256,7 +256,9 @@ SMTP connectivity test or delivery guarantee.
 After registration or account creation, the user follows this path:
 
 1. Connect the user's machine using **Settings → Add CLI endpoint**. The existing
-   Bridge enrollment token is separate from the personal MCP Token.
+   Bridge enrollment token is separate from the personal MCP Token. Removing a
+   machine revokes its enrollment and repair credentials. For re-enrollment, issue
+   a fresh token. [Machine deletion](features/delete-agent.md)
 2. Expand **Settings → Terminal & email** and choose Codex or Claude Code. The panel
    directly shows the complete generated MCP configuration, including the canonical
    `/mcp` URL and `Authorization: Bearer ...` header, under the label `proofbridge`.

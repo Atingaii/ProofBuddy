@@ -77,7 +77,7 @@ func TestMachineLinkCommandScopeAndRepairAreBound(t *testing.T) {
 		map[string]string{}, http.StatusCreated)
 	authRequestWithCookie(t, s, http.MethodDelete, "/api/agents/"+agent.ID, owner, http.StatusOK)
 	for _, deletedToken := range []string{token, repairToken, outstanding["token"].(string)} {
-		if _, _, err := s.enrollBridge(ctx, nil, protocol.RegisterPayload{MachineID: machineID, ConnectionMode: mode}, deletedToken); !errors.Is(err, store.ErrTokenConsumed) {
+		if _, _, err := s.enrollBridge(ctx, nil, protocol.RegisterPayload{MachineID: machineID, ConnectionMode: mode}, deletedToken); !errors.Is(err, store.ErrUnauthorized) {
 			t.Fatalf("deletion left a bound credential usable: %v", err)
 		}
 	}
@@ -142,6 +142,7 @@ func TestBridgeTokenOptionalMachineName(t *testing.T) {
 
 func TestBridgeRepairTokenPreservesMachineNameAndIdentity(t *testing.T) {
 	s, st := newAuthTestServer(t)
+	ctx := t.Context()
 	cookie := loginCookie(t, s, map[string]string{"username": "admin", "password": "secret12345"})
 	user, err := st.UserByUsername(context.Background(), "admin")
 	if err != nil {
@@ -160,11 +161,21 @@ func TestBridgeRepairTokenPreservesMachineNameAndIdentity(t *testing.T) {
 				t.Fatalf("repair identity/label changed: %#v", body)
 			}
 			assertBridgeTokenNameCommands(t, body, agent.Name, agent.MachineID, agent.WorkingDirs[0])
-			after, err := st.AgentByID(context.Background(), agent.ID)
+			token := body["token"].(string)
+			if err := st.ConsumeEnrollToken(ctx, token, "different-machine"); !errors.Is(err, store.ErrUnauthorized) {
+				t.Fatalf("legacy repair was not bound to its machine: %v", err)
+			}
+			after, err := st.AgentByID(ctx, agent.ID)
 			if err != nil || !reflect.DeepEqual(after, agent) {
 				t.Fatalf("repair token mutated agent: %#v, %v", after, err)
 			}
 		})
+	}
+	issued := authJSONRequestWithCookie(t, s, http.MethodPost, "/api/agents/"+agent.ID+"/repair-token", cookie,
+		map[string]string{}, http.StatusCreated)
+	authRequestWithCookie(t, s, http.MethodDelete, "/api/agents/"+agent.ID, cookie, http.StatusOK)
+	if err := st.ConsumeEnrollToken(ctx, issued["token"].(string), agent.MachineID); !errors.Is(err, store.ErrUnauthorized) {
+		t.Fatalf("deleted legacy endpoint's outstanding repair is still usable: %v", err)
 	}
 }
 

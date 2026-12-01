@@ -43,7 +43,7 @@ and public registration name reservation.
 | Chat turn usage | `internal/bridge/appserver_usage.go:appServerUsageAccumulator`, `internal/protocol/chat_usage.go:CodexChatUsage`, `internal/store/chat_usage.go:ListChatUsageRuns`, `internal/hub/chat_usage.go:handleChatUsage`, [chat usage contract](features/chat-turn-usage.md) |
 | Bridge reverse WebSocket | `internal/hub/ws_bridge.go`, `internal/bridge/client.go` |
 | Machine-scoped linking and repair | `machine_link.go:prepareMachineLink`, `link.go:runLink`, `internal/hub/server.go:bridgeTokenResponse`, `internal/store/store.go:ConsumeEnrollTokenInfoWithMode`, [machine setup](features/machine-scoped-registration.md) |
-| Bridge process replacement recovery | `internal/hub/ws_bridge.go:registerBridge`, `internal/hub/ws_bridge.go:settleBridgeInterruptedWork`, `internal/store/task_graph.go:RecoverTaskGraphsForAgent` |
+| Bridge process replacement recovery | `internal/hub/ws_bridge.go:registerBridge`, `internal/hub/ws_bridge.go:settleBridgeInterruptedWork`, `internal/store/agent_recovery.go:SettleInterruptedAgentWork` |
 | Orchestration transport recovery | `internal/bridge/client.go:connectOnce`, `internal/bridge/orchestration_events.go:send`, `internal/hub/ws_bridge.go:bridgeReconnectGrace` |
 | Orchestration transient CLI recovery | `internal/bridge/appserver_runner.go:readEvents`, `internal/bridge/orchestration_relay.go:isRecoverableCLITransportError`, `internal/bridge/orchestration.go:runRelayTurnWithContinuations`, `docs/features/orchestration-transient-cli-recovery.md` |
 | Browser/Bridge connection pools | `internal/hub/pool.go` |
@@ -170,7 +170,8 @@ and public registration name reservation.
    stores them through `internal/store/store.go:TouchAgentWorkingDirs`.
 7. `internal/bridge/client.go:requestShutdown` handles remote endpoint
    shutdown and local user-service cleanup.
-8. `internal/store/store.go:DeleteAgent` owns agent soft deletion.
+8. `internal/store/store.go:DeleteAgent` atomically soft-deletes the endpoint,
+   revokes its credentials and settles its work.
 9. `frontend/src/app/components/Settings.tsx:SettingsModal` renders
    add/delete/detail/repair controls.
 10. `frontend/src/app/components/AgentSelector.tsx:AgentSelector` renders online

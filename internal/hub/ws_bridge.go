@@ -336,39 +336,21 @@ func (s *Server) settleOfflineBridge(ctx context.Context, agentID, reason string
 func (s *Server) settleBridgeInterruptedWork(ctx context.Context, agentID, reason string) error {
 	s.orchestrationInputMu.Lock()
 	defer s.orchestrationInputMu.Unlock()
-	if _, err := s.store.RecoverTaskGraphsForAgent(ctx, agentID, reason); err != nil {
-		return err
-	}
-	if err := s.store.FailOrchestrationMessagesForAgent(ctx, agentID, reason+"; instruction delivery uncertain, automatic retry disabled"); err != nil {
-		return err
-	}
-	if _, err := s.store.MarkActiveRunsForAgentFailed(ctx, agentID, reason); err != nil {
-		return err
-	}
-	// Close chat runs in storage before draining their buffers so a late
-	// update cannot find an active run and recreate a drained buffer.
-	s.clearAssistantBuffersForAgent(agentID)
-	if err := s.store.SettleCancelingOrchestrationRunsForAgent(ctx, agentID, reason); err != nil {
-		return err
-	}
-	runs, err := s.store.MarkActiveOrchestrationRunsForAgentFailed(ctx, agentID, reason)
+	events, err := s.store.SettleInterruptedAgentWork(ctx, agentID, reason)
 	if err != nil {
 		return err
 	}
-	for _, run := range runs {
-		events, err := s.store.ListOrchestrationEvents(ctx, run.ID, 10000)
-		if err != nil {
-			slog.Error("[hub] list failed orchestration events failed", "run_id", run.ID, "error", err)
-			continue
-		}
-		for i := len(events) - 1; i >= 0; i-- {
-			if events[i].Kind == "run.error" {
-				s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(events[i])))
-				break
-			}
-		}
-	}
+	s.publishBridgeSettlement(agentID, events)
 	return nil
+}
+
+func (s *Server) publishBridgeSettlement(agentID string, events []store.OrchestrationEvent) {
+	// Close chat runs in storage before draining their buffers so a late
+	// update cannot find an active run and recreate a drained buffer.
+	s.clearAssistantBuffersForAgent(agentID)
+	for _, event := range events {
+		s.pool.BroadcastToOrchestrationBrowsers(event.RunID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
+	}
 }
 
 func (s *Server) handleBridgeHeartbeat(ctx context.Context, conn *BridgeConn, env protocol.Envelope) {

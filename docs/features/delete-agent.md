@@ -15,9 +15,18 @@ agent is asked to shut down before its Hub connection is closed.
 ## Data And Protocol Impact
 
 - `internal/store.Store.Migrate` adds `agents.deleted_at` for soft deletion.
-- `internal/store.Store.DeleteAgent` marks an agent deleted instead of removing
-  the row, preserving foreign-key references from sessions and orchestration
-  history.
+- `internal/store/store.go:DeleteAgent` soft-deletes the machine, removes its
+  consumed enrollment tokens and outstanding machine-bound repair tokens, and
+  settles its active work in one SQLite transaction. Session IDs, run IDs and
+  prior evidence remain available. In-flight graph attempts become `unknown`.
+  Graphs awaiting further dispatch stop until the owner explicitly resumes work.
+- Upgrade removes legacy revocation markers and repair tokens still bound to
+  deleted machines. Earlier legacy repair tokens did not record their machine.
+  Upgrade invalidates unused unbound tokens with the old `repair ` label prefix,
+  including custom enrollment tokens that used the same label. Reissue the
+  command when needed. New repair tokens are bound to the original machine in
+  both connection modes. Enrollment reserves the legacy marker prefix so it
+  cannot become a machine identity.
 - `DELETE /api/agents/{agentID}` deletes only agents visible to the current
   user. Admin users may delete any agent visible through the admin listing.
 - Hub sends a best-effort `protocol.TypeAgentShutdown` frame through
@@ -25,8 +34,8 @@ agent is asked to shut down before its Hub connection is closed.
 - `internal/bridge/client.go:requestShutdown` stops active work, tries to
   disable the generated `systemd --user` service for the endpoint, and exits.
   For `nohup` fallback endpoints, exiting the process is the cleanup action.
-- The endpoint revokes enroll tokens consumed by the deleted machine id so a
-  background process cannot immediately reconnect with the same token.
+- Hub requests shutdown only after the transaction commits. A storage failure
+  leaves the machine and its work intact so the owner can retry the deletion.
 
 ## Implementation Steps
 
@@ -46,6 +55,9 @@ agent is asked to shut down before its Hub connection is closed.
 - `/usr/local/go/bin/go test ./...`
 - `make doc-lint`
 - `make build`
+- Check that failed settlement rolls back the deletion and credential changes.
+  Check that successful deletion settles in-flight chat and orchestration and
+  preserves other machines' enrollment and unbound tokens.
 
 ## Reviewer Q&A
 
@@ -60,4 +72,4 @@ If the endpoint is online and was started by the generated connect command, the
 Bridge receives `agent_shutdown`, disables its matching `systemd --user`
 service, and exits. If the endpoint was started by the `nohup` fallback, the
 Bridge exits and is not restarted by ProofBuddy. If the endpoint is offline,
-Hub still soft-deletes it and revokes consumed enroll tokens.
+Hub still soft-deletes it and revokes its enrollment and repair credentials.
