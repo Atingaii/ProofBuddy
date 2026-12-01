@@ -3,6 +3,7 @@ package bridge
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -2380,6 +2381,74 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 	content, _, _, err := manager.runClaudeInteractive(context.Background(), payload, "turn_2", "implementer", "start", state)
 	if err != nil || content != "replacement ready" {
 		t.Fatalf("replacement result = %q, %v", content, err)
+	}
+}
+
+func TestClaudeInteractiveWithoutExitObserver(t *testing.T) {
+	for _, outcome := range []string{"natural exit", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			cmd := bridgeCommand(context.Background(), "/bin/sh", "-c", `IFS= read -r answer
+printf '%s\n' "$answer"
+IFS= read -r finish`)
+			configureManagedCommand(cmd)
+			stdout, stdoutWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+			defer stdoutWriter.Close()
+			stderr, stderrWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderr.Close()
+			defer stderrWriter.Close()
+			cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdin.Close()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = stdoutWriter.Close()
+			_ = stderrWriter.Close()
+			group := &claudeProcessGroup{process: cmd.Process, pgid: cmd.Process.Pid}
+			claude := &orchestrationClaudeSession{
+				cmd: cmd, stdin: stdin, stdoutPipe: stdout, stderrPipe: stderr,
+				stopGroup: group.stop, release: func() {},
+				exited: make(chan struct{}), reaped: make(chan struct{}), stdoutTurns: 1,
+			}
+			go claude.monitorExit(group, stdin, func(int) bool { return false })
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			defer claude.close(ctx)
+			_ = stdout.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if _, err := io.WriteString(stdin, "healthy\n"); err != nil {
+				t.Fatal(err)
+			}
+			reply, err := bufio.NewReader(stdout).ReadString('\n')
+			if err != nil || reply != "healthy\n" {
+				t.Fatalf("fallback reply = %q, %v", reply, err)
+			}
+			if outcome == "natural exit" {
+				if _, err := io.WriteString(stdin, "done\n"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				group.stop()
+			}
+			if err := claude.waitForExit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			group.mu.Lock()
+			stopped := group.stopped
+			group.mu.Unlock()
+			if !stopped {
+				t.Fatal("reaped process still allows group signaling")
+			}
+		})
 	}
 }
 

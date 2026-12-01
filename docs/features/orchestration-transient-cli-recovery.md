@@ -72,6 +72,9 @@ stderr until cancellation or the exit timeout to preserve the provider error.
 The stdout reader has an exit deadline and closes when the last turn releases
 it. On Linux and macOS, the Bridge observes the leader's exit and cleans up
 the group while the leader's PID is reserved. It reaps the leader afterward.
+If the exit observer is unavailable, the Bridge lets the process run and
+serializes group cancellation with a nonblocking reap. In that fallback,
+natural leader exit relies on the CLI to finish its descendants.
 Cancellation stops the active reader. Reopening an exited slot waits for
 group cleanup and verifies the saved transcript before launching the next
 process. The Bridge clears buffered stderr when it starts a turn on a reused

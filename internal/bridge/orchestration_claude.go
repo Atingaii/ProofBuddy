@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
@@ -43,6 +44,79 @@ type orchestrationClaudeSession struct {
 	reaped      chan struct{}
 	stdoutMu    sync.Mutex
 	stdoutTurns int
+}
+
+type claudeProcessGroup struct {
+	process *os.Process
+	pgid    int
+	mu      sync.Mutex
+	stopped bool
+}
+
+func (g *claudeProcessGroup) stop() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return
+	}
+	g.stopped = true
+	_ = terminateKnownProcessGroup(g.pgid)
+	_ = g.process.Kill()
+}
+
+// A nonblocking reap and group signaling share the same mutex. Once the
+// leader is reaped, its numeric process group can be reused by the kernel.
+func (g *claudeProcessGroup) reapWithoutObserver() error {
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		g.mu.Lock()
+		pid, err := syscall.Wait4(g.pgid, nil, syscall.WNOHANG, nil)
+		if err == syscall.EINTR {
+			g.mu.Unlock()
+			continue
+		}
+		if err != nil || pid == g.pgid {
+			g.stopped = true
+			g.mu.Unlock()
+			_ = g.process.Release()
+			return err
+		}
+		g.mu.Unlock()
+		<-poll.C
+	}
+}
+
+func (claude *orchestrationClaudeSession) monitorExit(group *claudeProcessGroup, stdin io.Closer, observe func(int) bool) {
+	observed := observe(group.pgid)
+	var reapErr error
+	if !observed {
+		slog.Warn("[bridge] Claude exit observer unavailable; using nonblocking reap", "pid", group.pgid)
+		reapErr = group.reapWithoutObserver()
+		if reapErr != nil && reapErr != syscall.ECHILD {
+			slog.Warn("[bridge] could not reap Claude leader", "pid", group.pgid, "error", reapErr)
+		}
+		// The fallback owns the reap and therefore closes Cmd's stdin pipe.
+		_ = stdin.Close()
+	}
+	claude.stdoutMu.Lock()
+	deadline := time.Now().Add(claude.cmd.WaitDelay)
+	_ = claude.stdoutPipe.SetReadDeadline(deadline)
+	_ = claude.stderrPipe.SetReadDeadline(deadline)
+	close(claude.exited)
+	if claude.stdoutTurns == 0 {
+		_ = claude.stdoutPipe.Close()
+	}
+	claude.stdoutMu.Unlock()
+	if observed {
+		// The observer keeps the leader's PID reserved through group cleanup.
+		group.stop()
+		_ = claude.cmd.Wait()
+	}
+	claude.release()
+	if reapErr == nil || reapErr == syscall.ECHILD {
+		close(claude.reaped)
+	}
 }
 
 // syncBuffer allows the stderr reader to copy while the turn reports an error.
@@ -430,26 +504,20 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		releaseApprovalServer()
 		return nil, err
 	}
-	pgid := cmd.Process.Pid
 	mode := "claude-interactive-session"
 	if resume {
 		mode = "claude-interactive-resume"
 	}
-	var groupCleanup sync.Once
+	group := &claudeProcessGroup{process: cmd.Process, pgid: cmd.Process.Pid}
 	claude := &orchestrationClaudeSession{
-		cmd:        cmd,
-		stdin:      &lockedClaudeInput{WriteCloser: stdin},
-		stdout:     bufio.NewReaderSize(stdout, 64*1024),
-		stdoutPipe: stdout,
-		stderr:     stderr,
-		stderrPipe: stderrPipe,
-		stderrDone: make(chan struct{}),
-		stopGroup: func() {
-			groupCleanup.Do(func() {
-				_ = terminateKnownProcessGroup(pgid)
-				_ = cmd.Process.Kill()
-			})
-		},
+		cmd:            cmd,
+		stdin:          &lockedClaudeInput{WriteCloser: stdin},
+		stdout:         bufio.NewReaderSize(stdout, 64*1024),
+		stdoutPipe:     stdout,
+		stderr:         stderr,
+		stderrPipe:     stderrPipe,
+		stderrDone:     make(chan struct{}),
+		stopGroup:      group.stop,
 		sessionID:      state.claudeSessionID(workerSlot),
 		mode:           mode,
 		approvalServer: approvalServer,
@@ -463,33 +531,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		_ = stderrPipe.Close()
 		close(claude.stderrDone)
 	}()
-	go func(c *orchestrationClaudeSession) {
-		// The original group is safe to signal while the leader's PID is
-		// reserved. Neither stream holds up exit observation or reaping.
-		observed := waitManagedProcessExit(pgid)
-		if !observed {
-			// If observation fails, use just the process handle, before
-			// reaping. This also disarms any later group signal.
-			groupCleanup.Do(func() { _ = c.cmd.Process.Kill() })
-			slog.Warn("[bridge] could not observe Claude leader before reaping", "pid", c.cmd.Process.Pid)
-			_ = c.cmd.Wait()
-		}
-		c.stdoutMu.Lock()
-		deadline := time.Now().Add(c.cmd.WaitDelay)
-		_ = c.stdoutPipe.SetReadDeadline(deadline)
-		_ = c.stderrPipe.SetReadDeadline(deadline)
-		close(c.exited)
-		if c.stdoutTurns == 0 {
-			_ = c.stdoutPipe.Close()
-		}
-		c.stdoutMu.Unlock()
-		if observed {
-			c.stopGroup()
-			_ = c.cmd.Wait()
-		}
-		c.release()
-		close(c.reaped)
-	}(claude)
+	go claude.monitorExit(group, stdin, waitManagedProcessExit)
 	session.setClaudeSessionLocked(workerSlot, claude)
 	return claude, nil
 }
