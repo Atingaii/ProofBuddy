@@ -152,6 +152,21 @@ Preserve the complete prefix and check that its high-water event still exists
 before publishing totals. Propagate cancellation or deletion as a failed read.
 The batch byte limit is soft when a single event exceeds it.
 
+The usage reader keeps SQLite's original JSON bytes in each closed batch and
+passes them directly to the Go decoder. It validates the typed turn-start
+prompt without allocating the prompt string. Statistics and session recovery
+use the surrounding identity, timing and accounting fields. Decode malformed
+typed events through the existing legacy fallback using the original bytes.
+Preserve the optional turn-start object and the legacy metadata map. Reads
+serving full history and completion notification snapshots retain their full
+event fields and existing transaction boundaries.
+
+This read-side change requires no table migration or Bridge upgrade. Verify
+the shared decoder against historical, malformed, duplicate and case-variant
+keys. Compare authenticated stats and overview responses on a long history
+with both stored prompt copies, verify the notification cutoff and transcript,
+and check account lookup latency while a stats read is in progress.
+
 ## Authentication recovery after maintenance
 
 Authentication reads share the Hub's single SQLite connection with statistics.

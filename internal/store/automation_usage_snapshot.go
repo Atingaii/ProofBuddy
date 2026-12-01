@@ -55,7 +55,7 @@ func (s *Store) ReadAutomationNotificationUsage(ctx context.Context, uid, runID 
 			break
 		}
 		for _, raw := range batch {
-			input.Timeline = append(input.Timeline, decodeOrchestrationEvent(raw.event, raw.dataJSON))
+			input.Timeline = append(input.Timeline, decodeOrchestrationEventBytes(raw.event, raw.dataJSON, false))
 		}
 		after = batch[len(batch)-1].event.Seq
 	}
