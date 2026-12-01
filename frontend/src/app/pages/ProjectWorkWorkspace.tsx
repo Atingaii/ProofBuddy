@@ -148,6 +148,7 @@ export function ProjectWorkWorkspace({
 
   // Sidebar data: machines + paginated projects
   const [machines, setMachines] = useState<Agent[]>([]);
+  const [machinesLoaded, setMachinesLoaded] = useState(false);
   const [loadingMachines, setLoadingMachines] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [nextProjectsBeforeId, setNextProjectsBeforeId] = useState('');
@@ -311,12 +312,21 @@ export function ProjectWorkWorkspace({
       setLoadingProjects(true);
       setProjectsError('');
       try {
+        let fetchedMachines = false;
         const [machineList, projectPage] = await Promise.all([
-          listProjectMachines(signal).catch(() => [] as Agent[]),
+          listProjectMachines(signal)
+            .then((list) => {
+              fetchedMachines = true;
+              return list;
+            })
+            .catch(() => [] as Agent[]),
           listProjects(undefined, signal),
         ]);
         if (signal?.aborted) return;
-        setMachines(machineList);
+        if (fetchedMachines) {
+          setMachines(machineList);
+          setMachinesLoaded(true);
+        }
         setProjects(projectPage.projects);
         setNextProjectsBeforeId(projectPage.nextBeforeId);
       } catch (err) {
@@ -1067,6 +1077,7 @@ export function ProjectWorkWorkspace({
       .then((machineList) => {
         if (!mountedRef.current || currentUserIdRef.current !== submitUserId) return;
         setMachines(machineList);
+        setMachinesLoaded(true);
       })
       .catch(() => {
         // Non-fatal machine refresh failure.
@@ -1102,6 +1113,11 @@ export function ProjectWorkWorkspace({
   };
 
   const activeProject = scopedProjectDetail?.project || null;
+  const fallbackRouteProject = useMemo(
+    () => projects.find((item) => item.id === routeProjectId) || null,
+    [projects, routeProjectId],
+  );
+  const inspectorSourceProject = activeProject || fallbackRouteProject;
   const activeProjectArchived = isProjectArchived(activeProject);
   const activeMachine = activeProject ? machinesById[activeProject.agentId] || null : null;
 
@@ -2495,9 +2511,13 @@ export function ProjectWorkWorkspace({
               userId={user.id}
               projectId={routeProjectId}
               taskId={routeTaskId}
-              projectArchived={activeProjectArchived}
+              projectArchived={activeProjectArchived || isProjectArchived(inspectorSourceProject)}
               projectCwd={activeProject?.cwd || ''}
+              sourceProject={inspectorSourceProject}
               machine={activeMachine}
+              machines={machines}
+              machinesLoaded={machinesLoaded}
+              loadingMachines={loadingMachines}
               taskSummary={selectedTask}
               requirementsById={requirementsById}
               highlightedDeliveryId={routeDeliveryId}

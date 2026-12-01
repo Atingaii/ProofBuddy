@@ -37,6 +37,7 @@ export type BridgeCapabilities = {
   durableTaskGraph?: boolean;
   collaborationTemplates?: string[];
   projectTasks?: number;
+  projectHandoffCheck?: number;
   orchestrationLiveInput?: number;
 	usageLedger?: boolean;
   usageModelRecovery?: number;

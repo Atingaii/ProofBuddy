@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Archive,
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   Clock,
@@ -27,6 +28,7 @@ import {
   prependOrReplaceById,
   PROJECT_WORK_LIMITS,
   utf8ByteLength,
+  type Project,
   type ProjectTask,
   type ProjectTaskStatus,
   type Requirement,
@@ -68,7 +70,13 @@ import {
   type ProjectWorkExecutionText,
 } from '../../lib/projectWorkExecutionI18n';
 import { cn, copyText } from '../../lib/utils';
+import {
+  canShowDeliveryHandoffPreflight,
+  projectHandoffScopeKey,
+} from '../../lib/projectHandoffPreflight';
+import { projectHandoffPreflightText } from '../../lib/projectHandoffPreflightI18n';
 import { Button, Input } from '../ui';
+import { DeliveryHandoffPreflightPanel } from './DeliveryHandoffPreflightPanel';
 
 type ApiErrorState = {
   code?: string;
@@ -89,7 +97,11 @@ export type TaskExecutionInspectorProps = {
   taskId: string;
   projectArchived: boolean;
   projectCwd: string;
+  sourceProject?: Project | null;
   machine: Agent | null;
+  machines?: Agent[];
+  machinesLoaded?: boolean;
+  loadingMachines?: boolean;
   taskSummary: ProjectTask | null;
   requirementsById: Map<string, Requirement>;
   highlightedDeliveryId?: string;
@@ -220,7 +232,11 @@ export function TaskExecutionInspector({
   taskId,
   projectArchived,
   projectCwd,
+  sourceProject = null,
   machine,
+  machines = [],
+  machinesLoaded = false,
+  loadingMachines = false,
   taskSummary,
   requirementsById,
   highlightedDeliveryId,
@@ -233,6 +249,7 @@ export function TaskExecutionInspector({
   wt,
 }: TaskExecutionInspectorProps) {
   const et = projectWorkExecutionText[language];
+  const ht = projectHandoffPreflightText[language];
 
   // Data state
   const [taskDetail, setTaskDetail] = useState<ProjectTaskExecutionDetail | null>(null);
@@ -257,6 +274,8 @@ export function TaskExecutionInspector({
   const [deliverySubmitError, setDeliverySubmitError] = useState<ApiErrorState | null>(null);
   const [acceptingDeliveryId, setAcceptingDeliveryId] = useState('');
   const [acceptErrorById, setAcceptErrorById] = useState<Record<string, ApiErrorState>>({});
+  // At most one accepted delivery's inline cross-machine preflight panel is open at a time.
+  const [openHandoffDeliveryId, setOpenHandoffDeliveryId] = useState('');
 
   // Copy feedback state
   const [copiedLink, setCopiedLink] = useState(false);
@@ -397,6 +416,7 @@ export function TaskExecutionInspector({
       setDeliverySubmitError(null);
       setAcceptingDeliveryId('');
       setAcceptErrorById({});
+      setOpenHandoffDeliveryId('');
     }
 
     const controller = new AbortController();
@@ -449,6 +469,11 @@ export function TaskExecutionInspector({
   };
 
   const effectiveArchived = Boolean(taskDetail?.archived || projectArchived);
+  useEffect(() => {
+    if (effectiveArchived && openHandoffDeliveryId) {
+      setOpenHandoffDeliveryId('');
+    }
+  }, [effectiveArchived, openHandoffDeliveryId]);
   const effectiveTask = useMemo<ProjectTaskExecutionDetail | null>(() => {
     if (!taskDetail) return null;
     return {
@@ -1676,6 +1701,18 @@ export function TaskExecutionInspector({
                       const acceptedText = delivery.acceptedAt
                         ? formatWorkTimestamp(delivery.acceptedAt, language)
                         : '';
+                      const canHandoffPreflight = canShowDeliveryHandoffPreflight(
+                        delivery,
+                        effectiveArchived,
+                      );
+                      const isHandoffOpen =
+                        canHandoffPreflight && openHandoffDeliveryId === delivery.id;
+                      const handoffScopeKey = projectHandoffScopeKey(
+                        userId,
+                        projectId,
+                        taskId,
+                        delivery.id,
+                      );
 
                       return (
                         <article
@@ -1915,6 +1952,51 @@ export function TaskExecutionInspector({
                               onRefresh={handleManualRefresh}
                               refreshDisabled={loading}
                             />
+                          )}
+
+                          {/* Explicit Cross-Machine Delivery Preflight (active projects + accepted deliveries, including historical/superseded accepted deliveries) */}
+                          {canHandoffPreflight && (
+                            <div className="space-y-2.5 border-t border-border pt-2.5">
+                              <Button
+                                type="button"
+                                variant={isHandoffOpen ? 'primary' : 'secondary'}
+                                size="sm"
+                                className="w-full gap-1.5"
+                                onClick={() => {
+                                  setOpenHandoffDeliveryId((prev) =>
+                                    prev === delivery.id ? '' : delivery.id,
+                                  );
+                                }}
+                                aria-expanded={isHandoffOpen}
+                                data-handoff-open={isHandoffOpen ? 'true' : 'false'}
+                                data-testid={`work-delivery-handoff-toggle-${delivery.id}`}
+                              >
+                                <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+                                <span>
+                                  {isHandoffOpen ? ht.toggleCloseButton : ht.toggleOpenButton}
+                                </span>
+                              </Button>
+
+                              {isHandoffOpen && (
+                                <DeliveryHandoffPreflightPanel
+                                  key={handoffScopeKey}
+                                  userId={userId}
+                                  projectId={projectId}
+                                  projectName={sourceProject?.name || ''}
+                                  projectCwd={projectCwd || sourceProject?.cwd || ''}
+                                  projectArchived={effectiveArchived}
+                                  sourceAgentId={sourceProject?.agentId || ''}
+                                  sourceMachine={machine}
+                                  machines={machines}
+                                  machinesLoaded={machinesLoaded}
+                                  loadingMachines={loadingMachines}
+                                  taskId={taskId}
+                                  delivery={delivery}
+                                  language={language}
+                                  onClose={() => setOpenHandoffDeliveryId('')}
+                                />
+                              )}
+                            </div>
                           )}
                         </article>
                       );

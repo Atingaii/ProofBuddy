@@ -583,6 +583,45 @@
   background: var(--muted-foreground);
 }
 
+/* Cross-machine delivery preflight inline panel (compact desktop 448px / 400px inspector safe) */
+.work-handoff-panel {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.work-handoff-summary-card {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.work-handoff-select {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.work-handoff-badge {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.work-handoff-evidence-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  padding: 6px 8px;
+}
+
 /* Compact short-height protection (covers 844x390 and 390x400 with or without coarse pointer) */
 @media (max-height: 500px) {
   .work-top-header {
