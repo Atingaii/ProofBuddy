@@ -29,7 +29,10 @@ export function MessageItem({ msg, t, readOnly = false }: { msg: Extract<ChatIte
   if (!isUser && !hasVisibleContent) return null;
 
   return (
-    <div className="flex gap-4 w-full max-w-4xl mx-auto rounded-lg border border-border/70 bg-card/50 px-3 py-3 group">
+    <div
+      data-transcript-anchor-id={msg.id}
+      className="flex gap-4 w-full max-w-4xl mx-auto rounded-lg border border-border/70 bg-card/50 px-3 py-3 group"
+    >
       <div className="shrink-0 mt-1">
         {isUser ? (
           <div className="h-6 w-6 rounded-md bg-secondary flex items-center justify-center border border-border shadow-sm">
@@ -69,7 +72,7 @@ export function MessageItem({ msg, t, readOnly = false }: { msg: Extract<ChatIte
   );
 }
 
-export function ToolItem({ tool, t }: { tool: ToolEvent, t: UIText }) {
+export function ToolItem({ tool, t, anchorId }: { tool: ToolEvent, t: UIText, anchorId?: string }) {
   const [copied, setCopied] = useState(false);
   const content = [tool.command, tool.output, typeof tool.exitCode === 'number' ? `exit: ${tool.exitCode}` : ''].filter(Boolean).join('\n\n');
 
@@ -84,7 +87,10 @@ export function ToolItem({ tool, t }: { tool: ToolEvent, t: UIText }) {
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto mt-2 bg-muted/30 border border-border rounded-lg overflow-hidden text-[13px] group/tool">
+    <div
+      data-transcript-anchor-id={anchorId || tool.id || undefined}
+      className="w-full max-w-4xl mx-auto mt-2 bg-muted/30 border border-border rounded-lg overflow-hidden text-[13px] group/tool"
+    >
       <div className="flex items-center gap-2 px-3 py-1.5 bg-muted/50 border-b border-border">
         <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="font-medium text-xs">{t.run}: {tool.name || t.bash}</span>

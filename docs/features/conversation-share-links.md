@@ -53,6 +53,9 @@ Public API:
 
 - `GET /api/public/shares/{shareID}`
 
+Hub request logs mask the bearer identifier on browser, API, and revoke
+paths. Operators enabling separate reverse-proxy logs also redact these paths.
+
 The public response is normalized:
 
 ```json

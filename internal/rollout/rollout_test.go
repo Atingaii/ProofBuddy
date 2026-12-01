@@ -50,6 +50,20 @@ func TestMalformedAndEmptyPoliciesFailClosed(t *testing.T) {
 	}
 }
 
+func TestHasRolloutRecognizesOnlyPoliciesThatCanAdmitUsers(t *testing.T) {
+	for _, value := range []string{"", "off", "disabled", "percent:0", "percent:-4", "percent:nope", "users:", "users: , ", "false", "sometimes"} {
+		e := New(map[string]string{"candidate": value})
+		if e.HasRollout("candidate") || e.Enabled("candidate", Subject{ID: "id", Username: "alice", Admin: true}) {
+			t.Errorf("policy %q unexpectedly enables a rollout", value)
+		}
+	}
+	for _, value := range []string{"all", "on", "enabled", "ADMIN", "percent:1", "percent:100", " users: , Alice "} {
+		if !New(map[string]string{"candidate": value}).HasRollout(" CANDIDATE ") {
+			t.Errorf("policy %q did not enable a rollout", value)
+		}
+	}
+}
+
 func TestRegisteredFeaturesAreNormalizedAndUnique(t *testing.T) {
 	features := RegisteredFeatures()
 	seen := make(map[string]bool, len(features))

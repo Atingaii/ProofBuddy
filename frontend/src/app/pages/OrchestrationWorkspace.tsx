@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ExecutionConfigurationCard, type OrchestrationExecutionConfiguration } from '../components/ExecutionConfigurationCard';
 import {
   Activity,
@@ -13,9 +13,11 @@ import {
   Command,
   FileUp,
   FolderInput,
+  FolderKanban,
   GitBranch,
   HelpCircle,
   History,
+  Inbox,
   Maximize2,
   Menu,
   MessageSquare,
@@ -33,6 +35,7 @@ import {
   Share2,
   ShieldCheck,
   ShieldQuestion,
+  Sparkles,
   Square,
   BarChart3,
   PieChart,
@@ -40,16 +43,47 @@ import {
   Trash2,
   UsersRound,
   Workflow,
+  X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import {
+  ANTIGRAVITY_WORKER_SLOT,
+  COLLABORATION_TEMPLATE_THREE_RUNTIMES,
+  buildOrchestrationSubmitBody,
+  collaborationTemplateCapability,
+  collaborationTemplateParticipants,
+  collaborationTemplateRunDegradation,
+  isThreeRuntimeTemplate,
+  normalizeCollaborationTemplate,
+  projectOrchestrationProgressTask,
+} from '../lib/collaborationTemplate';
 import { beginStatsRequest, StatsTimeoutError } from '../lib/statsRequest';
 import { createRunReadRequests } from '../lib/runReadRequests';
 import { useOrchestrationDraft } from '../lib/orchestrationDrafts';
+import {
+  canPersistNavigationContinuity,
+  forgetOrchestrationRun,
+  isDefinitiveInvalidationError,
+  isOwnedByAccount,
+  listOrchestrationRecoveryCandidates,
+  orchestrationScrollTargetKey,
+  readInitialOrchestrationAgentId,
+  readTranscriptScroll,
+  rememberOrchestrationNewDraft,
+  rememberOrchestrationRun,
+  writeTranscriptScroll,
+  type TranscriptScrollSnapshot,
+} from '../lib/navigationContinuity';
+import {
+  applyTranscriptScrollSnapshot,
+  captureTranscriptScrollSnapshot,
+} from '../lib/transcriptScroll';
 import type {
   Agent,
   ApprovalItemState,
   ApprovalRequest,
   CLIConfigPreset,
+  CollaborationTemplateId,
   Envelope,
   NativeContextCompaction,
   OfficialCLIModel,
@@ -66,6 +100,7 @@ import type {
   WorkerPair,
 } from '../lib/types';
 import type { Language, UIText } from '../lib/i18n';
+import { actionInboxNavLabel } from '../lib/actionInboxI18n';
 import { MobileSurface, MobileViewport } from '../components/MobileSurface';
 import { AgentSelector } from '../components/AgentSelector';
 import { OrchestrationFileRow } from '../components/OrchestrationFiles';
@@ -82,12 +117,11 @@ import {
 import { OrchestrationLiveInput } from '../components/OrchestrationLiveInput';
 import { SettingsModal } from '../components/Settings';
 import { UserInputCard } from '../components/UserInputCard';
-import { clearUserInputStorage, loadUserInputStorage, saveUserInputStorage, confirmPendingUserInputs, decodeUserInputRequest, decodeUserInputSnapshot, decodeUserInputStatus, decodeUserInputSyncError, emptyUserInputCollection, receiveUserInputRequest, receiveUserInputSnapshot, receiveUserInputStatus, submittingUserInput } from '../lib/userInput';
+import { loadUserInputStorage, saveUserInputStorage, confirmPendingUserInputs, decodeUserInputRequest, decodeUserInputSnapshot, decodeUserInputStatus, decodeUserInputSyncError, emptyUserInputCollection, receiveUserInputRequest, receiveUserInputSnapshot, receiveUserInputStatus, submittingUserInput } from '../lib/userInput';
 import type { UserInputCollection } from '../lib/userInput';
 import { Button, Input } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
-  activeOrchestrationRunStorageKey,
   activeOrchestrationStatus,
   terminalOrchestrationStatus,
   applyOrchestrationEventToRun,
@@ -115,8 +149,6 @@ import {
   orchestrationWorkerLabel,
   preferredAgentID,
   readUploadAttachment,
-  forgetActiveOrchestrationRunForAgent,
-  rememberActiveOrchestrationRunForAgent,
   sessionDateLabel,
   formatDuration,
   startWSHeartbeat,
@@ -136,19 +168,10 @@ const orchestrationReplyLookbackLimit = 1000;
 const orchestrationReplyLookbackPages = 3;
 const orchestrationReplyLookbackTimeoutMs = 3_000;
 const OFFICIAL_LOGIN_PRESET_ID = '__official__';
+const compactDesktopQuery = '(min-width: 1024px) and (max-width: 1279px)';
+const shortMobileQuery = '(max-height: 500px) and (pointer: coarse), (max-width: 767px) and (max-height: 500px)';
 
 type RunHistoryPage = { key: string; ids: string[]; nextCursor: string; loading: boolean; error: boolean };
-
-function readWorkspaceSelection(key: string) {
-  try { return localStorage.getItem(key) || ''; } catch { return ''; }
-}
-
-function saveWorkspaceSelection(key: string, value: string) {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch { /* Selection and sending must work without browser storage. */ }
-}
 
 function runHistoryParams(agentId: string, filters: { q: string; status: string; archived: string }) {
   const params = new URLSearchParams({ agentId, archived: filters.archived, limit: '50' });
@@ -218,13 +241,37 @@ export function OrchestrationWorkspace({
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
   const { containerRef, desktop, panels, setCollapsed, changeWidth, saveWidths } = useOrchestrationSidebarLayout();
+  const [compactDesktop, setCompactDesktop] = useState(() => typeof window !== 'undefined' && window.matchMedia(compactDesktopQuery).matches);
+  const [shortMobile, setShortMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(shortMobileQuery).matches);
+  const shortMobileRef = useRef(shortMobile);
+  shortMobileRef.current = shortMobile;
+  useEffect(() => {
+    const compactMedia = window.matchMedia(compactDesktopQuery);
+    const shortMedia = window.matchMedia(shortMobileQuery);
+    const updateCompact = () => setCompactDesktop(compactMedia.matches);
+    const updateShort = () => setShortMobile(shortMedia.matches);
+    updateCompact();
+    updateShort();
+    compactMedia.addEventListener('change', updateCompact);
+    shortMedia.addEventListener('change', updateShort);
+    return () => {
+      compactMedia.removeEventListener('change', updateCompact);
+      shortMedia.removeEventListener('change', updateShort);
+    };
+  }, []);
+  const toggleDesktopSidebar = useCallback((side: 'history' | 'configuration', nextCollapsed: boolean) => {
+    setCollapsed(side, nextCollapsed);
+    if (!nextCollapsed && desktop && compactDesktop) {
+      setCollapsed(side === 'history' ? 'configuration' : 'history', true);
+    }
+  }, [compactDesktop, desktop, setCollapsed]);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [mobileConfigOpen, setMobileConfigOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [mobileConversationOpen, setMobileConversationOpen] = useState(false);
   const openMobilePanel = (panel: 'history' | 'configuration' | 'actions' | 'conversation') => {
     if (desktop) {
-      if (panel === 'configuration') setCollapsed('configuration', false);
+      if (panel === 'configuration') toggleDesktopSidebar('configuration', false);
       return;
     }
     setMobileHistoryOpen(panel === 'history');
@@ -234,7 +281,7 @@ export function OrchestrationWorkspace({
   };
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
-  const [selectedAgentId, setSelectedAgentId] = useState(() => readWorkspaceSelection('codexBridge.selectedAgentId'));
+  const [selectedAgentId, setSelectedAgentId] = useState(() => readInitialOrchestrationAgentId(user.id));
   const [runs, setRuns] = useState<OrchestrationRun[]>([]);
   const [executionConfigurations, setExecutionConfigurations] = useState<Record<string, OrchestrationExecutionConfiguration | null>>({});
   const [historySearch, setHistorySearch] = useState('');
@@ -264,6 +311,7 @@ export function OrchestrationWorkspace({
   const deliveredInputRequestsRef = useRef(new Set<string>());
   const [inputPanelOpen, setInputPanelOpen] = useState(false);
   const [selectedInputRequestId, setSelectedInputRequestId] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState<'' | CollaborationTemplateId>('');
   const [mode, setMode] = useState<'collaboration' | 'debate'>('collaboration');
   const [workerPair, setWorkerPair] = useState<WorkerPair>('claude-codex');
   const [presets, setPresets] = useState<CLIConfigPreset[]>([]);
@@ -339,8 +387,26 @@ export function OrchestrationWorkspace({
   const orchestrationBootedRef = useRef(false);
   const agentSelectionEpochRef = useRef(0);
   const draftingRunRef = useRef(false);
+  const restoringRememberedRunRef = useRef(false);
+  const [restoringRememberedRun, setRestoringRememberedRun] = useState(false);
+  const [scrollHydrationTick, setScrollHydrationTick] = useState(0);
+  const hydratedScrollRunIdRef = useRef('');
+  const pendingScrollRestoreRef = useRef<{ runId: string; snapshot: TranscriptScrollSnapshot | null } | null>(null);
+  const restoringScrollRef = useRef(false);
+  const lastCapturedScrollRef = useRef<{ runId: string; snapshot: TranscriptScrollSnapshot } | null>(null);
+  const pendingScrollWriteRef = useRef<{ runId: string; snapshot: TranscriptScrollSnapshot } | null>(null);
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  const scrollLastSavedAtRef = useRef(0);
+  const scrollingToBottomRef = useRef<{ lastScrollTop: number; expiresAt: number } | null>(null);
+  const loggingOutRef = useRef(false);
   const pathRunId = useMemo(() => orchestrationRunIdFromPath(path), [path]);
-  const selectionBlocked = Boolean(activeRunId || pathRunId) && (!runLoad.ready || runLoad.runId !== activeRunId || Boolean(pathRunId && pathRunId !== activeRunId));
+  const prevPathRunIdRef = useRef(pathRunId);
+  const selectionBlocked = Boolean(activeRunId || pathRunId || restoringRememberedRun || runLoad.error) && (
+    !runLoad.ready ||
+    runLoad.runId !== activeRunId ||
+    Boolean(pathRunId && pathRunId !== activeRunId) ||
+    restoringRememberedRun
+  );
   const draftTarget = activeRunId || pathRunId ? `run:${encodeURIComponent(activeRunId || pathRunId)}` : `new:${encodeURIComponent(selectedAgentId)}`;
   const { text: prompt, setText: setPrompt, clearSubmitted: clearSubmittedPrompt, persistenceFailed: draftPersistenceFailed } = useOrchestrationDraft(user.id, draftTarget);
   const draftTargetRef = useRef(draftTarget);
@@ -390,8 +456,27 @@ export function OrchestrationWorkspace({
   }, [activeRun, events]);
   const visibleEvents = useMemo(() => activeRun ? visibleOrchestrationEvents(events, activeRunId, activeRun, t).filter((event) => event.kind !== 'run.conclusion') : [], [activeRun, events, activeRunId, t]);
   const finalConclusion = useMemo(() => events.slice().reverse().find((event) => event.runId === activeRunId && Boolean(event.runConclusion) && (event.kind === 'run.conclusion' || event.kind === 'run.end' || event.kind === 'run.error' || event.kind === 'run.cancelled'))?.runConclusion || null, [events, activeRunId]);
+  const activeRunTemplate = normalizeCollaborationTemplate(activeRun?.template);
+  const activeRunIsThreeRuntime = isThreeRuntimeTemplate(activeRunTemplate);
+  const effectiveTemplate = activeRun ? activeRunTemplate : selectedTemplate;
+  const threeRuntimeActive = isThreeRuntimeTemplate(effectiveTemplate);
+  const templateFollowUpLocked = Boolean(activeRun && activeRunIsThreeRuntime);
+  const draftTemplateCapability = useMemo(
+    () => collaborationTemplateCapability(selectedAgent, COLLABORATION_TEMPLATE_THREE_RUNTIMES),
+    [selectedAgent],
+  );
+  const activeRunTemplateDegradation = useMemo(
+    () => collaborationTemplateRunDegradation(activeRun, runInputAgent),
+    [activeRun, runInputAgent],
+  );
+  const templateParticipants = useMemo(
+    () => collaborationTemplateParticipants(effectiveTemplate),
+    [effectiveTemplate],
+  );
   const isRunning = activeOrchestrationStatus(activeRun?.status);
-  const dynamicExecution = activeRun ? activeRun.executionMode === 'dynamic' : leadingEdition;
+  const dynamicExecution = activeRun
+    ? activeRun.executionMode === 'dynamic' && !activeRunIsThreeRuntime
+    : (leadingEdition && !isThreeRuntimeTemplate(selectedTemplate));
   const currentTurnInfo = useMemo(() => activeRun ? orchestrationTurnInfoFromEvents(events, activeRun.id, dynamicExecution ? undefined : activeRun.maxTurns, isRunning && !dynamicExecution) : {}, [activeRun, dynamicExecution, events, isRunning]);
   const currentTurnLabel = useMemo(() => orchestrationTurnLabel(currentTurnInfo, t), [currentTurnInfo, t]);
   const visibleApprovals = useMemo(() => approvals.filter((item) => item.approval.runId === activeRunId), [approvals, activeRunId]);
@@ -443,7 +528,16 @@ export function OrchestrationWorkspace({
   const canCancelRun = canCancelOrchestrationStatus(activeRun?.status);
   const historyBoundary = historyBoundaryByRun[activeRunId];
   const hasOlderEvents = Boolean(historyBoundary?.hasMoreBefore);
-  const capabilityProblems = useMemo(() => orchestrationCapabilityProblems(selectedAgent, t, workerPair), [selectedAgent, t, workerPair]);
+  const capabilityProblems = useMemo(() => {
+    if (activeRunIsThreeRuntime) {
+      if (!activeRunTemplateDegradation.degraded) return [];
+      return [activeRunTemplateDegradation.reason === 'offline' ? t.collaborationTemplateOfflineBody : t.collaborationTemplateDegradedBody];
+    }
+    if (!activeRun && threeRuntimeActive) {
+      return draftTemplateCapability.available ? [] : [t.collaborationTemplateUnavailableHint];
+    }
+    return orchestrationCapabilityProblems(selectedAgent, t, workerPair);
+  }, [activeRun, activeRunIsThreeRuntime, activeRunTemplateDegradation, draftTemplateCapability.available, selectedAgent, t, threeRuntimeActive, workerPair]);
   const workingDirs = useMemo(() => {
     return Array.from(new Set((selectedAgent?.workingDirs || []).map((dir) => dir.trim()).filter(Boolean)));
   }, [selectedAgent]);
@@ -469,7 +563,7 @@ export function OrchestrationWorkspace({
 
   const loadAgents = useCallback(async () => {
     const data = await api<{ agents: Agent[] }>('/api/agents');
-    const nextAgents = data.agents || [];
+    const nextAgents = (data.agents || []).filter((agent) => isOwnedByAccount(agent, user.id));
     setAgents(nextAgents);
     setAgentsLoaded(true);
     setSelectedAgentId((current) => {
@@ -477,19 +571,18 @@ export function OrchestrationWorkspace({
         ? current
         : preferredAgentID(nextAgents, current);
       selectedAgentIdRef.current = next;
-      saveWorkspaceSelection('codexBridge.selectedAgentId', next);
       return next;
     });
     return nextAgents;
-  }, []);
+  }, [user.id]);
 
   const refreshAgentsQuietly = useCallback(async () => {
     const data = await api<{ agents: Agent[] }>('/api/agents');
-    const nextAgents = data.agents || [];
+    const nextAgents = (data.agents || []).filter((agent) => isOwnedByAccount(agent, user.id));
     setAgents(nextAgents);
     setAgentsLoaded(true);
     return nextAgents;
-  }, []);
+  }, [user.id]);
 
   const loadRuns = useCallback(async (append = false) => {
     const agentId = selectedAgentIdRef.current;
@@ -511,7 +604,8 @@ export function OrchestrationWorkspace({
     try {
       const data = await api<{ runs: OrchestrationRun[]; nextCursor?: string }>(`/api/orchestrations?${params.toString()}`, { signal: controller.signal });
       if (!isCurrent()) return [];
-      const incoming = Array.isArray(data.runs) ? data.runs.filter(isOrchestrationRun) : [];
+      const incoming = (Array.isArray(data.runs) ? data.runs.filter(isOrchestrationRun) : [])
+        .filter((run) => isOwnedByAccount(run, user.id));
       setRuns((current) => {
         const merged = new Map(current.map((run) => [run.id, run]));
         incoming.forEach((run) => merged.set(run.id, run));
@@ -529,7 +623,7 @@ export function OrchestrationWorkspace({
       }
       return [];
     } finally { window.clearTimeout(timer); }
-  }, []);
+  }, [user.id]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setHistoryQuery(historySearch.trim()), 250);
@@ -543,11 +637,13 @@ export function OrchestrationWorkspace({
 
   const loadRun = useCallback(async (runId: string) => {
     const data = await runReads.read<{ run: OrchestrationRun; executionConfiguration?: OrchestrationExecutionConfiguration }>(`/api/orchestrations/${encodeURIComponent(runId)}`);
-    if (!isOrchestrationRun(data.run)) throw new Error(t.failedLoadOrchestration);
+    if (!isOrchestrationRun(data.run) || !isOwnedByAccount(data.run, user.id)) {
+      throw new ApiError(t.failedLoadOrchestration, 404, 'NOT_FOUND');
+    }
     setRuns((current) => upsertOrchestrationRun(current, { ...data.run, archivedAt: data.run.archivedAt || 0 }));
     setExecutionConfigurations((current) => ({ ...current, [data.run.id]: data.executionConfiguration || null }));
     return data.run;
-  }, [runReads, t.failedLoadOrchestration]);
+  }, [runReads, t.failedLoadOrchestration, user.id]);
 
   const loadRunEvents = useCallback(async (runId: string, replace = false, mode: 'latest' | 'after' | 'before' = 'latest') => {
     const generation = runReads.generation;
@@ -614,6 +710,122 @@ export function OrchestrationWorkspace({
     return promise;
   }, [runReads]);
 
+  const cancelScheduledScrollSave = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+    pendingScrollWriteRef.current = null;
+  }, []);
+
+  const persistScrollSnapshot = useCallback((runId: string, snapshot: TranscriptScrollSnapshot) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
+    const targetKey = orchestrationScrollTargetKey(runId);
+    if (!targetKey) return;
+    writeTranscriptScroll(user.id, targetKey, snapshot);
+    lastCapturedScrollRef.current = { runId, snapshot };
+    scrollLastSavedAtRef.current = Date.now();
+  }, [user.id]);
+
+  const persistBottomScrollForActiveRun = useCallback((targetRunId?: string) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
+    const runId = targetRunId || activeRunIdRef.current;
+    if (!runId) return;
+    const container = scrollRef.current;
+    const scrollHeight = container && Number.isFinite(container.scrollHeight) ? Math.max(0, container.scrollHeight) : 0;
+    const clientHeight = container && Number.isFinite(container.clientHeight) ? Math.max(0, container.clientHeight) : 0;
+    const scrollTop = Math.max(0, scrollHeight - clientHeight);
+    cancelScheduledScrollSave();
+    persistScrollSnapshot(runId, {
+      mode: 'bottom',
+      scrollTop,
+      scrollHeight,
+      clientHeight,
+      updatedAt: Date.now(),
+    });
+  }, [cancelScheduledScrollSave, persistScrollSnapshot, user.id]);
+
+  const scheduleScrollSnapshotSave = useCallback((runId: string, snapshot: TranscriptScrollSnapshot) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
+    lastCapturedScrollRef.current = { runId, snapshot };
+    const now = Date.now();
+    const elapsed = now - scrollLastSavedAtRef.current;
+    if (elapsed >= 100) {
+      cancelScheduledScrollSave();
+      persistScrollSnapshot(runId, snapshot);
+      return;
+    }
+    pendingScrollWriteRef.current = { runId, snapshot };
+    if (scrollSaveTimerRef.current === null) {
+      scrollSaveTimerRef.current = window.setTimeout(() => {
+        scrollSaveTimerRef.current = null;
+        const queued = pendingScrollWriteRef.current;
+        pendingScrollWriteRef.current = null;
+        if (!queued || loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
+        persistScrollSnapshot(queued.runId, queued.snapshot);
+      }, Math.max(0, 100 - elapsed));
+    }
+  }, [cancelScheduledScrollSave, persistScrollSnapshot, user.id]);
+
+  const flushActiveRunScrollSnapshot = useCallback(() => {
+    const queued = pendingScrollWriteRef.current;
+    cancelScheduledScrollSave();
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
+
+    const runId = activeRunIdRef.current;
+    if (
+      !runId ||
+      hydratedScrollRunIdRef.current !== runId ||
+      !runReadyRef.current ||
+      pendingScrollRestoreRef.current?.runId === runId ||
+      restoringScrollRef.current
+    ) {
+      return;
+    }
+
+    if (scrollingToBottomRef.current && Date.now() <= scrollingToBottomRef.current.expiresAt) {
+      persistBottomScrollForActiveRun(runId);
+      return;
+    }
+
+    const container = scrollRef.current;
+    const liveSnapshot = container ? captureTranscriptScrollSnapshot(container) : null;
+    if (liveSnapshot) {
+      persistScrollSnapshot(runId, liveSnapshot);
+      return;
+    }
+    if (queued && queued.runId === runId) {
+      persistScrollSnapshot(runId, queued.snapshot);
+      return;
+    }
+    if (lastCapturedScrollRef.current?.runId === runId) {
+      persistScrollSnapshot(runId, lastCapturedScrollRef.current.snapshot);
+    }
+  }, [cancelScheduledScrollSave, persistBottomScrollForActiveRun, persistScrollSnapshot, user.id]);
+
+  useEffect(() => {
+    const handlePageUnload = () => {
+      flushActiveRunScrollSnapshot();
+    };
+    window.addEventListener('pagehide', handlePageUnload);
+    window.addEventListener('beforeunload', handlePageUnload);
+    return () => {
+      window.removeEventListener('pagehide', handlePageUnload);
+      window.removeEventListener('beforeunload', handlePageUnload);
+    };
+  }, [flushActiveRunScrollSnapshot]);
+
+  useLayoutEffect(() => {
+    return () => {
+      if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) {
+        cancelScheduledScrollSave();
+        lastCapturedScrollRef.current = null;
+        return;
+      }
+      flushActiveRunScrollSnapshot();
+    };
+  }, [cancelScheduledScrollSave, flushActiveRunScrollSnapshot, user.id]);
+
   const loadOlderEvents = useCallback(async () => {
     const runId = activeRunIdRef.current;
     if (!runId || loadingOlderEvents || olderEventsLoadInFlightRef.current || !historyBoundaryByRun[runId]?.hasMoreBefore) return;
@@ -623,6 +835,7 @@ export function OrchestrationWorkspace({
     const previousScrollHeight = container?.scrollHeight || 0;
     const previousScrollTop = container?.scrollTop || 0;
     setLoadingOlderEvents(true);
+    scrollingToBottomRef.current = null;
     stickToBottomRef.current = false;
     try {
       await loadRunEvents(runId, false, 'before');
@@ -631,7 +844,24 @@ export function OrchestrationWorkspace({
         const nextContainer = scrollRef.current;
         if (!nextContainer || activeRunIdRef.current !== runId || epoch !== selectionEpochRef.current) return;
         const delta = nextContainer.scrollHeight - previousScrollHeight;
-        nextContainer.scrollTop = previousScrollTop + Math.max(0, delta);
+        const prevBehavior = nextContainer.style.scrollBehavior;
+        nextContainer.style.scrollBehavior = 'auto';
+        try {
+          nextContainer.scrollTop = previousScrollTop + Math.max(0, delta);
+        } finally {
+          nextContainer.style.scrollBehavior = prevBehavior;
+        }
+        if (
+          hydratedScrollRunIdRef.current === runId &&
+          runReadyRef.current &&
+          !pendingScrollRestoreRef.current
+        ) {
+          const snapshot = captureTranscriptScrollSnapshot(nextContainer);
+          if (snapshot) {
+            cancelScheduledScrollSave();
+            persistScrollSnapshot(runId, snapshot);
+          }
+        }
       });
     } catch (err) {
       if (epoch === selectionEpochRef.current) setError(err instanceof Error ? err.message : t.failedLoadOrchestration);
@@ -641,26 +871,75 @@ export function OrchestrationWorkspace({
         setLoadingOlderEvents(false);
       }
     }
-  }, [historyBoundaryByRun, loadRunEvents, loadingOlderEvents, t.failedLoadOrchestration]);
+  }, [cancelScheduledScrollSave, historyBoundaryByRun, loadRunEvents, loadingOlderEvents, persistScrollSnapshot, t.failedLoadOrchestration]);
 
   const scrollTimelineToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = scrollRef.current;
     if (!container) return;
-    container.scrollTo({ top: container.scrollHeight, behavior });
+    if (behavior === 'auto') {
+      scrollingToBottomRef.current = null;
+      const prevBehavior = container.style.scrollBehavior;
+      container.style.scrollBehavior = 'auto';
+      try {
+        container.scrollTop = container.scrollHeight;
+      } finally {
+        container.style.scrollBehavior = prevBehavior;
+      }
+    } else {
+      scrollingToBottomRef.current = isNearBottom(container)
+        ? null
+        : { lastScrollTop: container.scrollTop, expiresAt: Date.now() + 1200 };
+      container.scrollTo({ top: container.scrollHeight, behavior });
+    }
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
-  }, []);
+    const runId = activeRunIdRef.current;
+    if (
+      runId &&
+      hydratedScrollRunIdRef.current === runId &&
+      runReadyRef.current &&
+      !pendingScrollRestoreRef.current
+    ) {
+      persistBottomScrollForActiveRun(runId);
+    }
+  }, [persistBottomScrollForActiveRun]);
 
   const updateTimelineScrollState = useCallback(() => {
+    if (restoringScrollRef.current) return;
     const container = scrollRef.current;
     if (!container) {
       setShowScrollBottom(false);
       return;
     }
+    if (scrollingToBottomRef.current) {
+      if (Date.now() > scrollingToBottomRef.current.expiresAt || isNearBottom(container)) {
+        scrollingToBottomRef.current = null;
+      } else if (container.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
+        scrollingToBottomRef.current = null;
+      } else {
+        scrollingToBottomRef.current.lastScrollTop = container.scrollTop;
+        stickToBottomRef.current = true;
+        setShowScrollBottom(false);
+        return;
+      }
+    }
     const nearBottom = isNearBottom(container);
     stickToBottomRef.current = nearBottom;
     setShowScrollBottom(timelineItems.length > 0 && !nearBottom);
-  }, [timelineItems.length]);
+    const runId = activeRunIdRef.current;
+    if (
+      !runId ||
+      hydratedScrollRunIdRef.current !== runId ||
+      !runReadyRef.current ||
+      pendingScrollRestoreRef.current
+    ) {
+      return;
+    }
+    const snapshot = captureTranscriptScrollSnapshot(container);
+    if (snapshot) {
+      scheduleScrollSnapshotSave(runId, snapshot);
+    }
+  }, [scheduleScrollSnapshotSave, timelineItems.length]);
 
   const clearReconnect = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -687,6 +966,9 @@ export function OrchestrationWorkspace({
     const next = update(previous);
     let stored = true;
     if (next.pendingSubmissions !== previous.pendingSubmissions) {
+      if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) {
+        return false;
+      }
       try {
         const others = loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== activeRunIdRef.current);
         saveUserInputStorage(sessionStorage, user.id, [...others, ...next.pendingSubmissions]);
@@ -731,10 +1013,29 @@ export function OrchestrationWorkspace({
     if (!incoming.length) return;
     // Open for a genuinely new request, including one recovered by the first
     // snapshot. Keep the selected card and its draft when another arrives.
+    // On short mobile / IME-compressed viewports, stay collapsed as a compact
+    // single-slot capsule so the transcript reading area is never squeezed.
     setSelectedInputRequestId((previous) => visibleUserInputs.some((item) => item.request.requestId === previous && item.status !== 'delivered')
       ? previous : incoming[0].request.requestId);
-    setInputPanelOpen(true);
+    if (!shortMobileRef.current) setInputPanelOpen(true);
   }, [activeRunId, userInputs.items]);
+
+  useEffect(() => {
+    if (shortMobile) setInputPanelOpen(false);
+  }, [shortMobile]);
+
+  useEffect(() => {
+    if (!shortMobile || !inputPanelOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setInputPanelOpen(false);
+      window.requestAnimationFrame(() => document.getElementById('native-user-input-entry')?.focus({ preventScroll: true }));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shortMobile, inputPanelOpen]);
 
   useEffect(() => {
     if (!inputPanelOpen || !selectedInputRequestId) return;
@@ -767,7 +1068,17 @@ export function OrchestrationWorkspace({
     }
   }, [clearReconnect]);
 
-  const clearActiveOrchestration = useCallback(() => {
+  const clearActiveOrchestration = useCallback((options: { persistNewDraft?: boolean; agentId?: string; skipScrollFlush?: boolean } = {}) => {
+    if (!options.skipScrollFlush) {
+      flushActiveRunScrollSnapshot();
+    } else {
+      cancelScheduledScrollSave();
+    }
+    scrollingToBottomRef.current = null;
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
+    restoringScrollRef.current = false;
+    lastCapturedScrollRef.current = null;
     selectionEpochRef.current += 1;
     runReads.cancel();
     runReadyRef.current = false;
@@ -777,7 +1088,10 @@ export function OrchestrationWorkspace({
     activeRunAgentIdRef.current = '';
     desiredRunIdRef.current = '';
     setActiveRunId('');
-    saveWorkspaceSelection(activeOrchestrationRunStorageKey, '');
+    setSelectedTemplate('');
+    if (options.persistNewDraft !== false) {
+      rememberOrchestrationNewDraft(user.id, options.agentId ?? selectedAgentIdRef.current);
+    }
     setEvents([]);
     setApprovals([]);
     restoreUserInputs('');
@@ -788,7 +1102,7 @@ export function OrchestrationWorkspace({
     if (window.location.pathname.startsWith('/orchestrate/runs/')) {
       navigate('/orchestrate', { replace: true });
     }
-  }, [closeWS, navigate, restoreUserInputs, runReads, t.idle]);
+  }, [cancelScheduledScrollSave, closeWS, flushActiveRunScrollSnapshot, navigate, restoreUserInputs, runReads, t.idle, user.id]);
 
   const applyEvent = useCallback((event: OrchestrationEvent) => {
     const nextEvent = { ...event, timelineOrder: typeof event.timelineOrder === 'number' ? event.timelineOrder : ++timelineOrderRef.current };
@@ -1017,7 +1331,10 @@ export function OrchestrationWorkspace({
     };
   }, [applyEvent, clearReconnect, closeWS, loadRun, loadRunEvents, startWSHeartbeat, nativeInputEnabled, language, updateUserInputs, t.connected, t.connecting, t.connectionError, t.disconnected, t.idle]);
 
-  const activateRun = useCallback(async (run: OrchestrationRun, options: { syncURL?: boolean; replaceURL?: boolean } = {}) => {
+  const activateRun = useCallback(async (
+    run: OrchestrationRun,
+    options: { syncURL?: boolean; replaceURL?: boolean; followLatest?: boolean } = {},
+  ) => {
     if (desiredRunIdRef.current && desiredRunIdRef.current !== run.id) return;
     const urlRunID = orchestrationRunIdFromPath(window.location.pathname);
     if (urlRunID && urlRunID !== run.id) return;
@@ -1031,27 +1348,50 @@ export function OrchestrationWorkspace({
     setActiveRunId(run.id);
     setLoadingOlderEvents(false);
     setRuns((current) => upsertOrchestrationRun(current, run));
-    saveWorkspaceSelection(activeOrchestrationRunStorageKey, run.id);
+    rememberOrchestrationRun(user.id, runAgentId, run.id);
     if (runAgentId) {
       selectedAgentIdRef.current = runAgentId;
       setSelectedAgentId(runAgentId);
-      saveWorkspaceSelection('codexBridge.selectedAgentId', runAgentId);
-      try { rememberActiveOrchestrationRunForAgent(runAgentId, run.id); } catch { /* Selection still works. */ }
     }
     setEvents((current) => current.filter((event) => event.runId === run.id));
     setApprovals((current) => current.filter((item) => item.approval.runId === run.id));
     restoreUserInputs(run.id);
-    setMode(run.mode === 'debate' ? 'debate' : 'collaboration');
-    const nextWorkerPair = normalizeOrchestrationWorkerPair(run.workerPair);
-    setWorkerPair(nextWorkerPair);
-    setFirstCli(nextWorkerPair === 'codex-codex' || run.firstCli === 'codex' ? 'codex' : 'claude');
-    setProfile(run.profile === 'formal-proof' ? 'formal-proof' : 'default');
-    setVerificationMode('agent');
-    setVerificationModeConfirmed(!run.verificationMode || run.verificationMode === 'agent');
-    setNativeContextCompaction(run.nativeContextCompaction === 'after-turn' ? 'after-turn' : 'off');
-    setCwd(run.cwd || '');
-    setMaxTurns(run.maxTurns || 4);
-    stickToBottomRef.current = true;
+    const nextTemplate = isThreeRuntimeTemplate(run.template) ? COLLABORATION_TEMPLATE_THREE_RUNTIMES : '';
+    setSelectedTemplate(nextTemplate);
+    if (nextTemplate) {
+      setMode('collaboration');
+      setWorkerPair('claude-codex');
+      setFirstCli('claude');
+      setProfile('default');
+      setVerificationMode('agent');
+      setVerificationModeConfirmed(true);
+      setNativeContextCompaction(run.nativeContextCompaction === 'after-turn' ? 'after-turn' : 'off');
+      setCwd(run.cwd || '');
+      setMaxTurns(run.maxTurns || defaultOrchestrationMaxTurns);
+    } else {
+      setMode(run.mode === 'debate' ? 'debate' : 'collaboration');
+      const nextWorkerPair = normalizeOrchestrationWorkerPair(run.workerPair);
+      setWorkerPair(nextWorkerPair);
+      setFirstCli(nextWorkerPair === 'codex-codex' || run.firstCli === 'codex' ? 'codex' : 'claude');
+      setProfile(run.profile === 'formal-proof' ? 'formal-proof' : 'default');
+      setVerificationMode('agent');
+      setVerificationModeConfirmed(!run.verificationMode || run.verificationMode === 'agent');
+      setNativeContextCompaction(run.nativeContextCompaction === 'after-turn' ? 'after-turn' : 'off');
+      setCwd(run.cwd || '');
+      setMaxTurns(run.maxTurns || 4);
+    }
+    scrollingToBottomRef.current = null;
+    if (options.followLatest) {
+      persistBottomScrollForActiveRun(run.id);
+      pendingScrollRestoreRef.current = { runId: run.id, snapshot: null };
+      hydratedScrollRunIdRef.current = run.id;
+      stickToBottomRef.current = true;
+    } else {
+      const savedScroll = readTranscriptScroll(user.id, orchestrationScrollTargetKey(run.id));
+      pendingScrollRestoreRef.current = { runId: run.id, snapshot: savedScroll };
+      hydratedScrollRunIdRef.current = run.id;
+      stickToBottomRef.current = !savedScroll || savedScroll.mode === 'bottom';
+    }
     setShowScrollBottom(false);
     if (options.syncURL !== false) {
       navigate(orchestrationRunPath(run.id), { replace: options.replaceURL });
@@ -1059,10 +1399,24 @@ export function OrchestrationWorkspace({
     if (epoch !== selectionEpochRef.current || activeRunIdRef.current !== run.id || desiredRunIdRef.current !== run.id) return;
     runReadyRef.current = true;
     setRunLoad({ runId: run.id, loading: false, ready: true, error: '' });
+    setScrollHydrationTick((n) => n + 1);
     connectRun(run.id, !activeOrchestrationStatus(run.status));
-  }, [connectRun, navigate, restoreUserInputs]);
+  }, [connectRun, navigate, persistBottomScrollForActiveRun, restoreUserInputs, user.id]);
 
-  const selectRun = useCallback(async (runId: string, options: { syncURL?: boolean; replaceURL?: boolean } = {}) => {
+  const selectRun = useCallback(async (
+    runId: string,
+    options: { syncURL?: boolean; replaceURL?: boolean; followLatest?: boolean } = {},
+  ) => {
+    if (!options.followLatest || activeRunIdRef.current !== runId) {
+      flushActiveRunScrollSnapshot();
+    } else {
+      cancelScheduledScrollSave();
+    }
+    scrollingToBottomRef.current = null;
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
+    restoringScrollRef.current = false;
+    lastCapturedScrollRef.current = null;
     const epoch = ++selectionEpochRef.current;
     olderEventsLoadInFlightRef.current = false;
     setLoadingOlderEvents(false);
@@ -1079,6 +1433,7 @@ export function OrchestrationWorkspace({
     }
     timelineOrderRef.current = 0;
     activeRunIdRef.current = runId;
+    activeRunAgentIdRef.current = '';
     setActiveRunId(runId);
     setEvents((current) => current.filter((event) => event.runId === runId));
     setApprovals((current) => current.filter((item) => item.approval.runId === runId));
@@ -1090,11 +1445,13 @@ export function OrchestrationWorkspace({
     } catch (err) {
       if (epoch !== selectionEpochRef.current) return;
       runReads.cancel();
+      setEvents([]);
+      setApprovals([]);
       setRunLoad({ runId, loading: false, ready: false, error: err instanceof StatsTimeoutError
         ? (language === 'zh' ? '对话加载超时，请重试。' : 'Conversation request timed out. Please retry.')
         : err instanceof Error ? err.message : t.failedLoadOrchestration });
     }
-  }, [activateRun, closeWS, language, loadRun, loadRunEvents, navigate, restoreUserInputs, runReads, t.failedLoadOrchestration]);
+  }, [activateRun, cancelScheduledScrollSave, closeWS, flushActiveRunScrollSnapshot, language, loadRun, loadRunEvents, navigate, restoreUserInputs, runReads, t.failedLoadOrchestration]);
 
   const respondOrchestrationApproval = useCallback((requestId: string, decision: 'accept' | 'decline' | 'cancel') => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || receiptOnlySocketRef.current || !activeRunIdRef.current) return;
@@ -1106,6 +1463,7 @@ export function OrchestrationWorkspace({
   }, []);
 
   const respondUserInput = useCallback((requestId: string, answers: Record<string, UserInputAnswer>) => {
+    if (loggingOutRef.current || !canPersistNavigationContinuity(user.id)) return;
     const ws = wsRef.current;
     const item = userInputsRef.current.items.find((entry) => entry.request.requestId === requestId);
     if (!ws || ws.readyState !== WebSocket.OPEN || receiptOnlySocketRef.current || !item || item.status !== 'pending' || item.request.runId !== activeRunIdRef.current) return;
@@ -1168,30 +1526,84 @@ export function OrchestrationWorkspace({
     const task = (async () => {
       const refreshEpoch = agentSelectionEpochRef.current;
       const selectionEpoch = selectionEpochRef.current;
-      const isCurrentRefresh = () => refreshEpoch === agentSelectionEpochRef.current && selectionEpoch === selectionEpochRef.current;
+      const isCurrentRefresh = () => !loggingOutRef.current &&
+        refreshEpoch === agentSelectionEpochRef.current && selectionEpoch === selectionEpochRef.current;
       setRefreshingOrchestration(true);
       try {
-        const requestedRunId = orchestrationRunIdFromPath(window.location.pathname);
         const loadedAgents = await loadAgents();
         if (!isCurrentRefresh()) return;
+        const requestedRunId = orchestrationRunIdFromPath(window.location.pathname);
         if (requestedRunId) {
           if (orchestrationRunIdFromPath(window.location.pathname) !== requestedRunId) return;
           // selectRun owns detail + first history; the path effect may already have started it.
           if (activeRunIdRef.current !== requestedRunId) await selectRun(requestedRunId, { syncURL: false });
           return;
         }
-        const savedAgentId = readWorkspaceSelection('codexBridge.selectedAgentId') || selectedAgentIdRef.current;
+        if (draftingRunRef.current) {
+          const savedAgentId = selectedAgentIdRef.current || readInitialOrchestrationAgentId(user.id);
+          const agentId = preferredAgentID(loadedAgents, savedAgentId);
+          selectedAgentIdRef.current = agentId;
+          setSelectedAgentId(agentId);
+          await loadRuns();
+          return;
+        }
+        if (activeRunIdRef.current && activeRunAgentIdRef.current) {
+          return;
+        }
+        const candidates = listOrchestrationRecoveryCandidates(user.id);
+        if (candidates.length > 0) {
+          restoringRememberedRunRef.current = true;
+          setRestoringRememberedRun(true);
+          try {
+            for (const candidateId of candidates) {
+              if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+              try {
+                const verifiedRun = await loadRun(candidateId);
+                if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+                desiredRunIdRef.current = verifiedRun.id;
+                activeRunIdRef.current = verifiedRun.id;
+                await loadRunEvents(verifiedRun.id, true, 'latest');
+                if (
+                  !isCurrentRefresh() ||
+                  draftingRunRef.current ||
+                  activeRunIdRef.current !== verifiedRun.id ||
+                  desiredRunIdRef.current !== verifiedRun.id ||
+                  orchestrationRunIdFromPath(window.location.pathname)
+                ) {
+                  return;
+                }
+                terminalInputRecoveryRef.current = { runId: verifiedRun.id, attempts: 0, complete: false };
+                restoringRememberedRunRef.current = false;
+                setRestoringRememberedRun(false);
+                await activateRun(verifiedRun, { syncURL: true, replaceURL: true });
+                return;
+              } catch (err) {
+                if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+                activeRunIdRef.current = '';
+                desiredRunIdRef.current = '';
+                runReads.cancel();
+                if (isDefinitiveInvalidationError(err)) {
+                  forgetOrchestrationRun(user.id, candidateId);
+                  continue;
+                }
+                setRunLoad({ runId: candidateId, loading: false, ready: false, error: err instanceof Error ? err.message : t.failedLoadOrchestration });
+                return;
+              }
+            }
+          } finally {
+            restoringRememberedRunRef.current = false;
+            setRestoringRememberedRun(false);
+          }
+        }
+        if (!isCurrentRefresh() || draftingRunRef.current || orchestrationRunIdFromPath(window.location.pathname)) return;
+        const savedAgentId = readInitialOrchestrationAgentId(user.id) || selectedAgentIdRef.current;
         const agentId = preferredAgentID(loadedAgents, savedAgentId);
         selectedAgentIdRef.current = agentId;
         setSelectedAgentId(agentId);
-        saveWorkspaceSelection('codexBridge.selectedAgentId', agentId);
         await loadRuns();
-        if (!isCurrentRefresh() || selectedAgentIdRef.current !== agentId) return;
-        if (draftingRunRef.current) return;
-        if (activeRunIdRef.current && activeRunAgentIdRef.current === agentId) {
-          return;
-        }
-        clearActiveOrchestration();
+        if (!isCurrentRefresh() || selectedAgentIdRef.current !== agentId || draftingRunRef.current) return;
+        if (activeRunIdRef.current && activeRunAgentIdRef.current === agentId) return;
+        clearActiveOrchestration({ persistNewDraft: false });
       } catch (err) {
         if (isCurrentRefresh()) throw err;
       } finally {
@@ -1202,7 +1614,18 @@ export function OrchestrationWorkspace({
     })();
     refreshOrchestrationInFlightRef.current = task;
     return task;
-  }, [clearActiveOrchestration, loadAgents, loadRuns, selectRun]);
+  }, [activateRun, clearActiveOrchestration, loadAgents, loadRun, loadRunEvents, loadRuns, runReads, selectRun, t.failedLoadOrchestration, user.id]);
+
+  const dismissUnresolvedDeepLink = useCallback(() => {
+    const returningFromLink = Boolean(orchestrationRunIdFromPath(window.location.pathname));
+    draftingRunRef.current = !returningFromLink;
+    navigate('/orchestrate', { replace: true });
+    clearActiveOrchestration({ persistNewDraft: false, skipScrollFlush: true });
+    if (!returningFromLink) return;
+    void refreshOrchestration().catch((err) => {
+      setError(err instanceof Error ? err.message : t.failedLoadOrchestration);
+    });
+  }, [clearActiveOrchestration, navigate, refreshOrchestration, t.failedLoadOrchestration]);
 
   const refreshVisibleOrchestrationData = useCallback(async (refreshHistory = true) => {
     const runId = orchestrationRunIdFromPath(window.location.pathname) || activeRunIdRef.current;
@@ -1215,14 +1638,14 @@ export function OrchestrationWorkspace({
         runId ? runReads.read<{ run: OrchestrationRun }>(`/api/orchestrations/${encodeURIComponent(runId)}`) : Promise.resolve(null),
         runId ? loadRunEvents(runId, false, 'after') : Promise.resolve([]),
       ]);
-      setAgents(nextAgents.agents || []);
+      setAgents((nextAgents.agents || []).filter((agent) => isOwnedByAccount(agent, user.id)));
       setAgentsLoaded(true);
-      const currentRun = refreshedRun && isOrchestrationRun(refreshedRun.run) ? refreshedRun.run : null;
+      const currentRun = refreshedRun && isOrchestrationRun(refreshedRun.run) && isOwnedByAccount(refreshedRun.run, user.id) ? refreshedRun.run : null;
       if (currentRun) setRuns((current) => upsertOrchestrationRun(current, { ...currentRun, archivedAt: currentRun.archivedAt || 0 }));
     } finally {
       setRefreshingOrchestration(false);
     }
-  }, [loadRunEvents, loadRuns, runReads]);
+  }, [loadRunEvents, loadRuns, runReads, user.id]);
 
   useEffect(() => {
     let stopped = false;
@@ -1267,9 +1690,21 @@ export function OrchestrationWorkspace({
   }, []);
 
   useEffect(() => {
-    if (!orchestrationBootedRef.current || !pathRunId || pathRunId === activeRunIdRef.current) return;
-    selectRun(pathRunId, { syncURL: false }).catch((err) => setError(err instanceof Error ? err.message : t.failedLoadOrchestration));
-  }, [pathRunId, selectRun, t.failedLoadOrchestration]);
+    const prevPathRunId = prevPathRunIdRef.current;
+    prevPathRunIdRef.current = pathRunId;
+    if (!pathRunId && prevPathRunId && activeRunIdRef.current === prevPathRunId) {
+      draftingRunRef.current = true;
+      clearActiveOrchestration({ persistNewDraft: false });
+      return;
+    }
+    if (!orchestrationBootedRef.current) return;
+    if (pathRunId) {
+      if (pathRunId !== activeRunIdRef.current) {
+        selectRun(pathRunId, { syncURL: false }).catch((err) => setError(err instanceof Error ? err.message : t.failedLoadOrchestration));
+      }
+      return;
+    }
+  }, [clearActiveOrchestration, pathRunId, selectRun, t.failedLoadOrchestration]);
 
   useEffect(() => {
     let stopped = false;
@@ -1381,8 +1816,9 @@ export function OrchestrationWorkspace({
   useEffect(() => {
     // Before the first /api/agents response lands, selectedAgent is always
     // empty; clearing then would wipe the remembered run and strip a deep-link
-    // URL on every page load.
-    if (!agentsLoaded) return;
+    // URL on every page load. Also never abort an in-flight bootstrap or
+    // remembered-run restoration.
+    if (!agentsLoaded || refreshOrchestrationInFlightRef.current || restoringRememberedRunRef.current) return;
     // A deep-linked run is an explicit selection. Agent synchronization can
     // update endpoint metadata, but must never replace the URL-selected run
     // with the browser's remembered run for another endpoint.
@@ -1395,12 +1831,12 @@ export function OrchestrationWorkspace({
     if (draftingRunRef.current) return;
     if (!selectedAgent?.id) {
       if (activeRunIdRef.current && activeRunAgentIdRef.current === selectedAgentIdRef.current) return;
-      clearActiveOrchestration();
+      if (activeRunIdRef.current) clearActiveOrchestration({ persistNewDraft: false });
       return;
     }
     const currentRun = runs.find((run) => run.id === activeRunIdRef.current);
     if (currentRun?.agentId === selectedAgent.id) return;
-    clearActiveOrchestration();
+    if (activeRunIdRef.current) clearActiveOrchestration({ persistNewDraft: false });
   }, [agentsLoaded, clearActiveOrchestration, pathRunId, runs, selectRun, selectedAgent?.id, t.failedLoadOrchestration]);
 
   useEffect(() => {
@@ -1467,19 +1903,58 @@ export function OrchestrationWorkspace({
   }, [isRunning]);
 
   useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
+    let innerFrameId: number | null = null;
+    const outerFrameId = window.requestAnimationFrame(() => {
       const container = scrollRef.current;
       if (!container) return;
+      if (
+        !activeRunId ||
+        !runLoad.ready ||
+        runLoad.runId !== activeRunId ||
+        restoringRememberedRun ||
+        Boolean(pathRunId && pathRunId !== activeRunId) ||
+        hydratedScrollRunIdRef.current !== activeRunId
+      ) {
+        return;
+      }
+      const pending = pendingScrollRestoreRef.current;
+      if (pending && pending.runId === activeRunId) {
+        pendingScrollRestoreRef.current = null;
+        scrollingToBottomRef.current = null;
+        restoringScrollRef.current = true;
+        const result = applyTranscriptScrollSnapshot(container, pending.snapshot, timelineItems.length > 0);
+        stickToBottomRef.current = result.stickToBottom;
+        setShowScrollBottom(result.showScrollBottom);
+        innerFrameId = window.requestAnimationFrame(() => {
+          innerFrameId = null;
+          restoringScrollRef.current = false;
+        });
+        return;
+      }
       if (stickToBottomRef.current) {
         scrollTimelineToBottom('auto');
         return;
       }
       setShowScrollBottom(timelineItems.length > 0 && !isNearBottom(container));
     });
-    return () => window.cancelAnimationFrame(id);
-  }, [activeRunId, scrollTimelineToBottom, timelineItems]);
+    return () => {
+      window.cancelAnimationFrame(outerFrameId);
+      if (innerFrameId !== null) {
+        window.cancelAnimationFrame(innerFrameId);
+        restoringScrollRef.current = false;
+      }
+    };
+  }, [activeRunId, pathRunId, restoringRememberedRun, runLoad.ready, runLoad.runId, scrollHydrationTick, scrollTimelineToBottom, timelineItems]);
 
   useEffect(() => {
+    if (!agentsLoaded || activeRun || !selectedTemplate) return;
+    if (!draftTemplateCapability.available) {
+      setSelectedTemplate('');
+    }
+  }, [activeRun, agentsLoaded, draftTemplateCapability.available, selectedTemplate]);
+
+  useEffect(() => {
+    if (activeRun && activeRunIsThreeRuntime) return;
     if (!workingDirs.length) {
       if (cwd) setCwd('');
       return;
@@ -1487,7 +1962,7 @@ export function OrchestrationWorkspace({
     if (!cwd || !workingDirs.includes(cwd)) {
       setCwd(workingDirs[0]);
     }
-  }, [cwd, workingDirs]);
+  }, [activeRun, activeRunIsThreeRuntime, cwd, workingDirs]);
 
   const addFiles = async (inputFiles: FileList | null) => {
     if (!inputFiles?.length) return;
@@ -1503,6 +1978,14 @@ export function OrchestrationWorkspace({
   const startRun = async () => {
     const task = prompt.trim();
     if (!task || creating || isRunning || selectionBlocked) return;
+    if (activeRunTemplateDegradation.degraded) {
+      setError(activeRunTemplateDegradation.reason === 'offline' ? t.collaborationTemplateOfflineBody : t.collaborationTemplateDegradedBody);
+      return;
+    }
+    if (!activeRun && threeRuntimeActive && !draftTemplateCapability.available) {
+      setError(t.collaborationTemplateUnavailableHint);
+      return;
+    }
     if (!activeRun && !workerProfilesComplete) {
       setError(t.workerPresetRequired);
       return;
@@ -1511,7 +1994,7 @@ export function OrchestrationWorkspace({
       setError(capabilityProblems.join(' '));
       return;
     }
-    if ((!activeRun || workerProfilesTouched) && officialModelsEnabled && !officialModelsSupported && workerProfileSlots.some(({ slot, cli }) => cli === 'codex' && selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && selectedOfficialModels[slot])) {
+    if ((!activeRun || (workerProfilesTouched && !templateFollowUpLocked)) && officialModelsEnabled && !officialModelsSupported && workerProfileSlots.some(({ slot, cli }) => cli === 'codex' && selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && selectedOfficialModels[slot])) {
       setError(t.officialModelsUpdateBridge);
       return;
     }
@@ -1524,36 +2007,41 @@ export function OrchestrationWorkspace({
     const submittedTarget = draftTarget;
     const submittedFileIds = new Set(files.map((file) => file.id));
     try {
-      const endpoint = activeRun ? `/api/orchestrations/${encodeURIComponent(activeRun.id)}/prompts` : '/api/orchestrations';
       const selectedProfiles = selectedWorkerSlotValues(workerProfileSlots, selectedWorkerProfiles);
-      const body: Record<string, unknown> = {
+      const selectedEfforts = selectedWorkerSlotValues(workerProfileSlots, selectedWorkerEfforts);
+      const selectedModels = officialModelsEnabled
+        ? selectedWorkerSlotValues(
+          workerProfileSlots.filter(({ slot, cli }) => cli === 'codex' && selectedProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID),
+          selectedOfficialModels,
+        )
+        : undefined;
+      const { endpoint, body } = buildOrchestrationSubmitBody({
+        activeRun,
+        template: effectiveTemplate,
+        agentId: selectedAgent?.id || '',
         mode,
         workerPair,
-        firstCli: workerPair === 'codex-codex' ? 'codex' : workerPair === 'claude-claude' ? 'claude' : firstCli,
+        firstCli,
         profile,
         verificationMode: profile === 'formal-proof' ? verificationMode : 'agent',
         nativeContextCompaction,
-        nativeUserInputClientVersion: 3,
         prompt: task,
         title: titleFromPrompt(task, t),
-        cwd: cwd.trim(),
-        ...(dynamicExecution ? { executionMode: 'dynamic' } : { maxTurns }),
-        agentId: selectedAgent?.id || '',
+        cwd,
+        dynamicExecution,
+        maxTurns,
         files: files.map(({ name, mimeType, size, data }) => ({ name, mimeType, size, data })),
-      };
-      if (!activeRun || workerProfilesTouched) {
-        body.workerProfilePresetIds = selectedProfiles;
-        body.workerProfileEfforts = selectedWorkerSlotValues(workerProfileSlots, selectedWorkerEfforts);
-        if (officialModelsEnabled) {
-          const models = selectedWorkerSlotValues(workerProfileSlots.filter(({ slot, cli }) => cli === 'codex' && selectedProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID), selectedOfficialModels);
-          if (Object.keys(models).length) body.workerProfileModels = models;
-        }
-      }
+        workerProfilesTouched,
+        workerProfilePresetIds: selectedProfiles,
+        workerProfileEfforts: selectedEfforts,
+        workerProfileModels: selectedModels,
+      });
       const data = await api<{ run: OrchestrationRun }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
       });
       if (!isOrchestrationRun(data.run)) throw new Error(t.failedLoadOrchestration);
+      if (!isOwnedByAccount(data.run, user.id)) throw new ApiError(t.failedLoadOrchestration, 404, 'NOT_FOUND');
       setRuns((current) => upsertOrchestrationRun(current, { ...data.run, archivedAt: data.run.archivedAt || 0 }));
       const cleared = clearSubmittedPrompt();
       void loadRuns();
@@ -1561,7 +2049,7 @@ export function OrchestrationWorkspace({
         setFiles((current) => current.filter((file) => !submittedFileIds.has(file.id)));
         // Keep newer text in the new-run composer. A delayed response must not
         // change a selection made after this request was submitted.
-        if (activeRun || cleared) await selectRun(data.run.id);
+        if (activeRun || cleared) await selectRun(data.run.id, { followLatest: true });
       }
     } catch (err) {
       if (draftTargetRef.current === submittedTarget) setError(err instanceof Error ? err.message : t.failedStartOrchestration);
@@ -1603,13 +2091,15 @@ export function OrchestrationWorkspace({
     setError('');
     try {
       await api(`/api/orchestrations/${encodeURIComponent(run.id)}`, { method: 'DELETE' });
-      try {
-        saveUserInputStorage(sessionStorage, user.id, loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== run.id));
-      } catch { /* A deleted run cannot accept further answers even if storage is unavailable. */ }
+      if (!loggingOutRef.current && canPersistNavigationContinuity(user.id)) {
+        try {
+          saveUserInputStorage(sessionStorage, user.id, loadUserInputStorage(sessionStorage, user.id).filter((entry) => entry.runId !== run.id));
+        } catch { /* A deleted run cannot accept further answers even if storage is unavailable. */ }
+      }
       setRuns((current) => current.filter((item) => item.id !== run.id));
-      try { forgetActiveOrchestrationRunForAgent(run.agentId, run.id); } catch { /* Deletion succeeded. */ }
+      forgetOrchestrationRun(user.id, run.id, run.agentId);
       void loadRuns();
-      if (activeRunIdRef.current === run.id) clearActiveOrchestration();
+      if (activeRunIdRef.current === run.id) clearActiveOrchestration({ persistNewDraft: false, skipScrollFlush: true });
     } catch (err) {
       setError(err instanceof Error ? `${t.failedDeleteRun}: ${err.message}` : t.failedDeleteRun);
     } finally {
@@ -1626,6 +2116,7 @@ export function OrchestrationWorkspace({
         method: 'PATCH', body: JSON.stringify(changes),
       });
       if (!isOrchestrationRun(data.run)) throw new Error(t.failedLoadOrchestration);
+      if (!isOwnedByAccount(data.run, user.id)) throw new ApiError(t.failedLoadOrchestration, 404, 'NOT_FOUND');
       setRuns((current) => upsertOrchestrationRun(current, { ...data.run, archivedAt: data.run.archivedAt || 0 }));
       if (changes.title !== undefined) setEditingRun(null);
       await loadRuns();
@@ -1652,9 +2143,27 @@ export function OrchestrationWorkspace({
   };
 
   const logout = async () => {
+    const previousHydratedRunId = hydratedScrollRunIdRef.current;
+    loggingOutRef.current = true;
+    cancelScheduledScrollSave();
+    lastCapturedScrollRef.current = null;
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
     closeWS();
-    try { clearUserInputStorage(sessionStorage, user.id); } catch { /* Logout still revokes the session. */ }
-    await api('/api/logout', { method: 'POST', body: '{}' });
+    try {
+      await api('/api/logout', { method: 'POST', body: '{}' });
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        loggingOutRef.current = false;
+        if (previousHydratedRunId && activeRunIdRef.current === previousHydratedRunId) {
+          hydratedScrollRunIdRef.current = previousHydratedRunId;
+        }
+        throw err;
+      }
+    }
+    cancelScheduledScrollSave();
+    hydratedScrollRunIdRef.current = '';
+    pendingScrollRestoreRef.current = null;
     onLogout();
   };
 
@@ -1662,7 +2171,7 @@ export function OrchestrationWorkspace({
     agentSelectionEpochRef.current += 1;
     selectedAgentIdRef.current = agentId;
     setSelectedAgentId(agentId);
-    saveWorkspaceSelection('codexBridge.selectedAgentId', agentId);
+    rememberOrchestrationNewDraft(user.id, agentId);
     if (draftingRunRef.current) return;
     clearActiveOrchestration();
   };
@@ -1673,6 +2182,7 @@ export function OrchestrationWorkspace({
   };
 
   const selectWorkerPair = (nextWorkerPair: WorkerPair) => {
+    if (threeRuntimeActive) return;
     setWorkerPair(nextWorkerPair);
     setSelectedWorkerProfiles({});
     setSelectedWorkerEfforts({});
@@ -1685,11 +2195,133 @@ export function OrchestrationWorkspace({
     }
   };
 
+  const selectCollaborationTemplate = (nextTemplate: '' | CollaborationTemplateId) => {
+    if (activeRun || creating || isRunning) return;
+    if (nextTemplate === COLLABORATION_TEMPLATE_THREE_RUNTIMES) {
+      if (!draftTemplateCapability.available) return;
+      setSelectedTemplate(COLLABORATION_TEMPLATE_THREE_RUNTIMES);
+      setMode('collaboration');
+      setProfile('default');
+      setVerificationMode('agent');
+      setVerificationModeConfirmed(true);
+      if (workerPair !== 'claude-codex') {
+        setWorkerPair('claude-codex');
+        setSelectedWorkerProfiles({});
+        setSelectedWorkerEfforts({});
+        setSelectedOfficialModels({});
+        setWorkerProfilesTouched(false);
+      }
+      setFirstCli('claude');
+      setMaxTurns((current) => (current > 0 ? current : defaultOrchestrationMaxTurns));
+      return;
+    }
+    setSelectedTemplate('');
+  };
+
+  const renderCollaborationTemplateSelector = () => {
+    const immutableRun = Boolean(activeRun);
+    const baseDisabled = creating || isRunning || immutableRun;
+    const threeRuntimeDisabled = baseDisabled || !draftTemplateCapability.available;
+    const participantRoleText = (role: 'candidate-a-integrator' | 'candidate-b' | 'independent-reviewer') => {
+      if (role === 'candidate-a-integrator') return t.collaborationTemplateClaudeRole;
+      if (role === 'candidate-b') return t.collaborationTemplateCodexRole;
+      return t.collaborationTemplateAntigravityRole;
+    };
+    return (
+      <div className="space-y-2" data-testid="collaboration-template-selector">
+        <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.collaborationTemplate}</label>
+        <div className="grid grid-cols-1 gap-1 rounded-lg border border-border bg-muted p-1">
+          <button
+            type="button"
+            data-template-option=""
+            className={cn(
+              'min-h-8 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+              !threeRuntimeActive ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+            onClick={() => selectCollaborationTemplate('')}
+            disabled={baseDisabled}
+            aria-pressed={!threeRuntimeActive}
+          >
+            {t.collaborationTemplateStandard}
+          </button>
+          <button
+            type="button"
+            data-template-option={COLLABORATION_TEMPLATE_THREE_RUNTIMES}
+            className={cn(
+              'min-h-8 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+              threeRuntimeActive ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+            onClick={() => selectCollaborationTemplate(COLLABORATION_TEMPLATE_THREE_RUNTIMES)}
+            disabled={threeRuntimeDisabled}
+            aria-pressed={threeRuntimeActive}
+            title={!draftTemplateCapability.available && !immutableRun ? t.collaborationTemplateUnavailableHint : t.collaborationTemplateThreeRuntimesDesc}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">{t.collaborationTemplateThreeRuntimes}</span>
+              <span className={cn(
+                'shrink-0 rounded border px-1.5 py-0.5 text-[10px]',
+                threeRuntimeActive
+                  ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                  : 'border-border bg-muted/40 text-muted-foreground',
+              )}>
+                {t.collaborationTemplateThreeRuntimesShort}
+              </span>
+            </div>
+          </button>
+        </div>
+        {immutableRun ? (
+          <p className="text-[11px] leading-4 text-muted-foreground">{t.collaborationTemplateImmutableNotice}</p>
+        ) : !draftTemplateCapability.available ? (
+          <p className="text-[11px] leading-4 text-muted-foreground">{t.collaborationTemplateUnavailableHint}</p>
+        ) : threeRuntimeActive ? (
+          <div className="space-y-1 text-[11px] leading-4 text-muted-foreground">
+            <p>{t.collaborationTemplateThreeRuntimesDesc}</p>
+            <p>{t.collaborationTemplateFixedPolicyNote}</p>
+          </div>
+        ) : null}
+        {threeRuntimeActive && templateParticipants.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-2.5" data-testid="template-fixed-participants">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {t.collaborationTemplateFixedParticipants}
+            </div>
+            <div className="space-y-1.5">
+              {templateParticipants.map((participant) => (
+                <div
+                  key={participant.slot}
+                  data-worker-slot={participant.slot}
+                  data-runtime={participant.runtime}
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-1.5 rounded-md border px-2 py-1.5 text-xs',
+                    participant.slot === ANTIGRAVITY_WORKER_SLOT
+                      ? 'border-indigo-500/25 bg-indigo-500/[0.04]'
+                      : 'border-border/70 bg-background/60',
+                  )}
+                >
+                  <span className="font-medium text-foreground">{participantRoleText(participant.role)}</span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {participant.fixedNative
+                      ? t.collaborationTemplateNativeAntigravity
+                      : templateFollowUpLocked
+                        ? (language === 'zh' ? '已锁定' : 'Locked')
+                        : (language === 'zh' ? '创建时可配置' : 'Configurable on create')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderWorkerProfileSelectors = () => {
-    const disabled = creating || isRunning;
+    const disabled = creating || isRunning || templateFollowUpLocked;
     return (
       <div className="space-y-2">
         <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.workerModelProfiles}</label>
+        {templateFollowUpLocked && (
+          <p className="text-[11px] leading-4 text-muted-foreground">{t.collaborationTemplateFollowUpLocked}</p>
+        )}
         <div className="orchestration-worker-profile-grid grid gap-2 sm:grid-cols-2">
           {workerProfileSlots.map(({ slot, cli, label }) => {
             const options = presets.filter((preset) => preset.cli === cli);
@@ -1721,7 +2353,7 @@ export function OrchestrationWorkspace({
                   {options.map((preset) => <option key={preset.id} value={preset.id}>{preset.name} · {preset.model}</option>)}
                   <option value={OFFICIAL_LOGIN_PRESET_ID}>{t.officialLogin}</option>
                 </select>
-                {selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && (
+                {selectedWorkerProfiles[slot] === OFFICIAL_LOGIN_PRESET_ID && !templateFollowUpLocked && (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1.5 text-[11px] text-muted-foreground">
                     <span>{officialLoginConfirmed[slot] ? t.officialLoginConfirmed : t.officialLoginHint}</span>
                     {!officialLoginConfirmed[slot] && <Button size="sm" variant="secondary" className="h-7 shrink-0 gap-1" onClick={() => confirmOfficialLogin(slot, cli)} disabled={creating || disabled}><Check className="h-3.5 w-3.5" />{t.confirm}</Button>}
@@ -1770,7 +2402,7 @@ export function OrchestrationWorkspace({
 
   const renderWorkerPairSelector = (placement: 'toolbar' | 'panel') => {
     const isToolbar = placement === 'toolbar';
-    const disabled = creating || isRunning;
+    const disabled = creating || isRunning || threeRuntimeActive;
     return (
       <div className={isToolbar ? "flex shrink-0 items-center gap-2" : "space-y-2"}>
         {isToolbar ? (
@@ -1824,6 +2456,7 @@ export function OrchestrationWorkspace({
 
   const jumpToTimelineItem = (groupKey: string, targetID: string) => {
     setCollapsedTimelineGroups((current) => ({ ...current, [groupKey]: false }));
+    scrollingToBottomRef.current = null;
     stickToBottomRef.current = false;
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -1848,7 +2481,14 @@ export function OrchestrationWorkspace({
     '--orchestration-configuration-width': `${panels.configuration.width}px`,
   } as React.CSSProperties;
   return (
-    <div ref={containerRef} data-desktop-layout={desktop} style={sidebarWidths} className="orchestration-workspace phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans">
+    <div
+      ref={containerRef}
+      data-desktop-layout={desktop}
+      data-compact-desktop={desktop && compactDesktop ? 'true' : undefined}
+      data-both-sidebars-open={desktop && !panels.history.collapsed && !panels.configuration.collapsed ? 'true' : undefined}
+      style={sidebarWidths}
+      className="orchestration-workspace phone-workspace h-screen w-full flex bg-background text-foreground overflow-hidden font-sans"
+    >
       <MobileViewport />
       <MobileSurface id="orchestration-history" open={mobileHistoryOpen} onClose={() => setMobileHistoryOpen(false)} title={t.runHistory} closeLabel={t.cancel} className={cn('orchestration-history-sidebar hidden min-w-0 flex-col border-r border-sidebar-border bg-sidebar', panels.history.collapsed && 'orchestration-sidebar-collapsed')} bodyClassName="flex min-h-0 flex-1 flex-col">
         <div className="h-14 flex items-center px-4 border-b border-sidebar-border shrink-0">
@@ -1866,6 +2506,33 @@ export function OrchestrationWorkspace({
               {t.codexBridge}
             </Button>
           )}
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={() => { setMobileHistoryOpen(false); navigate('/work'); }}
+            data-testid="orchestration-work-btn"
+          >
+            <FolderKanban className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.work}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={() => { setMobileHistoryOpen(false); navigate('/inbox'); }}
+            data-testid="orchestration-inbox-btn"
+          >
+            <Inbox className="h-4 w-4 shrink-0" />
+            <span className="truncate">{actionInboxNavLabel(language)}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={() => { setMobileHistoryOpen(false); navigate('/workspace'); }}
+            data-testid="orchestration-assistant-btn"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.assistant}</span>
+          </Button>
           <Button variant="secondary" className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border shadow-sm" onClick={() => { startDraftRun(); openMobilePanel('configuration'); }}>
             <Plus className="h-4 w-4" />
             {t.newRun}
@@ -1890,6 +2557,7 @@ export function OrchestrationWorkspace({
             <div
               key={run.id}
               data-run-id={run.id}
+              data-run-template={run.template || undefined}
               className={cn(
                 "relative w-full cursor-pointer rounded-md px-2 py-2 text-sm transition-colors",
                 activeRunId === run.id ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground hover:bg-sidebar-accent/50",
@@ -1905,6 +2573,15 @@ export function OrchestrationWorkspace({
                   {activeOrchestrationStatus(run.status) ? <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" /> : run.mode === 'debate' ? <Swords className="h-3.5 w-3.5 shrink-0 opacity-70" /> : <UsersRound className="h-3.5 w-3.5 shrink-0 opacity-70" />}
                   <span className="truncate font-medium">{run.title}</span>
                 </button>
+                {isThreeRuntimeTemplate(run.template) && (
+                  <span
+                    data-run-template={run.template}
+                    className="pointer-events-none relative z-10 shrink-0 rounded border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
+                    title={t.collaborationTemplateThreeRuntimes}
+                  >
+                    {t.collaborationTemplateThreeRuntimesShort}
+                  </span>
+                )}
               </div>
               {/* Empty management-row space belongs to the stretched title hit area; only its buttons intercept clicks. */}
               <div className="phone-history-actions pointer-events-none relative z-10 mt-2 flex items-center gap-1.5 [&>button]:pointer-events-auto">
@@ -1980,7 +2657,7 @@ export function OrchestrationWorkspace({
             <Button variant="ghost" size="icon" className="phone-only text-muted-foreground" aria-label={t.runHistory} aria-controls="orchestration-history" onClick={() => openMobilePanel('history')}><Menu className="h-5 w-5" /></Button>
             {desktop && (
               <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label={historyToggleLabel} title={historyToggleLabel}
-                aria-controls="orchestration-history" aria-expanded={!panels.history.collapsed} onClick={() => setCollapsed('history', !panels.history.collapsed)}>
+                aria-controls="orchestration-history" aria-expanded={!panels.history.collapsed} onClick={() => toggleDesktopSidebar('history', !panels.history.collapsed)}>
                 {panels.history.collapsed ? <PanelLeftOpen className="size-4" aria-hidden="true" /> : <PanelLeftClose className="size-4" aria-hidden="true" />}
               </Button>
             )}
@@ -1991,11 +2668,22 @@ export function OrchestrationWorkspace({
             )}
             <GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
             <span className="text-sm font-medium truncate">{activeRun?.title || t.cliOrchestration}</span>
+            {activeRun && activeRunIsThreeRuntime && (
+              <span
+                data-testid="active-run-template-badge"
+                data-run-template={activeRun.template}
+                className="hidden sm:inline-flex shrink-0 items-center rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                title={t.collaborationTemplateThreeRuntimes}
+              >
+                {t.collaborationTemplateThreeRuntimesShort}
+              </span>
+            )}
             {finalConclusion && !isRunning && (
               <Button type="button" variant="ghost" size="sm" className="h-9 shrink-0 gap-1.5 px-2 text-muted-foreground" onClick={() => {
                 const target = document.getElementById(orchestrationConclusionAnchor);
                 const container = scrollRef.current;
                 if (!target || !container) return;
+                scrollingToBottomRef.current = null;
                 stickToBottomRef.current = false;
                 target.focus({ preventScroll: true });
                 container.scrollTo({ top: container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12 });
@@ -2054,7 +2742,7 @@ export function OrchestrationWorkspace({
             </Button>
             {desktop && (
               <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label={configurationToggleLabel} title={configurationToggleLabel}
-                aria-controls="orchestration-configuration" aria-expanded={!panels.configuration.collapsed} onClick={() => setCollapsed('configuration', !panels.configuration.collapsed)}>
+                aria-controls="orchestration-configuration" aria-expanded={!panels.configuration.collapsed} onClick={() => toggleDesktopSidebar('configuration', !panels.configuration.collapsed)}>
                 {panels.configuration.collapsed ? <PanelRightOpen className="size-4" aria-hidden="true" /> : <PanelRightClose className="size-4" aria-hidden="true" />}
               </Button>
             )}
@@ -2073,7 +2761,7 @@ export function OrchestrationWorkspace({
           />
           <div className="flex items-center gap-1.5">
             <Server className="h-3.5 w-3.5" />
-            <span>{t.workers}: {orchestrationWorkerLabel(selectedAgent, t)} · {selectedAgent?.online ? t.online : t.offline}</span>
+            <span>{t.workers}: {threeRuntimeActive ? t.collaborationTemplateThreeRuntimes : orchestrationWorkerLabel(selectedAgent, t)} · {selectedAgent?.online ? t.online : t.offline}</span>
           </div>
           <div className="flex items-center gap-1.5">
             <ShieldQuestion className="h-3.5 w-3.5" />
@@ -2194,7 +2882,10 @@ export function OrchestrationWorkspace({
                           </div>
                         )}
                         <OrchestrationProgressMap
-                          tasks={(selectedAgentGraph?.tasks || []).map((task) => ({ ...task, name: orchestrationTaskDisplayName(task.name, language), dependencies: task.dependencies || [] }))}
+                          tasks={(selectedAgentGraph?.tasks || []).map((task) => ({
+                            ...projectOrchestrationProgressTask(task, activeRun?.template),
+                            name: orchestrationTaskDisplayName(task.name, language),
+                          }))}
                           height={Math.max(320, Math.min(520, Math.ceil(Math.max(selectedAgentGraph?.tasks?.length || 0, 3) / 3) * 128))}
                           ariaLabel={language === 'zh' ? 'Agent 执行链' : 'Agent execution chain'}
                           emptyLabel={language === 'zh' ? '暂无执行节点。' : 'No execution nodes yet.'}
@@ -2213,14 +2904,46 @@ export function OrchestrationWorkspace({
 
         <div className="phone-orchestration-layout grid min-h-0 min-w-0 flex-1">
           <div className="phone-transcript-column relative flex min-h-0 min-w-0 flex-col">
+            {activeRun && activeRunTemplateDegradation.degraded && (
+              <div
+                data-testid="template-degraded-banner"
+                role="status"
+                className="phone-compact-banner shrink-0 border-b border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs md:px-6"
+              >
+                <div className="mx-auto flex max-w-4xl items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.collaborationTemplateDegradedTitle}</span>
+                    </div>
+                    <p className="phone-short-hide leading-relaxed text-amber-900/85 dark:text-amber-200/85">
+                      {activeRunTemplateDegradation.reason === 'offline'
+                        ? t.collaborationTemplateOfflineBody
+                        : t.collaborationTemplateDegradedBody}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="h-8 shrink-0 gap-1.5"
+                    onClick={() => refreshVisibleOrchestrationData().catch((err) => setError(err instanceof Error ? err.message : t.failedLoadOrchestration))}
+                    disabled={refreshingOrchestration}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', refreshingOrchestration && 'animate-spin')} aria-hidden="true" />
+                    {t.refresh}
+                  </Button>
+                </div>
+              </div>
+            )}
             {nativeInputReadEnabled && (inputStorageNotice || inputRecoveryNotice || userInputs.pendingSubmissions.length > 0 || terminalUserInputs.some((status) => !userInputs.receipts[status.requestId])) &&
-              <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 text-xs md:px-6" role="status">
+              <div className="phone-compact-banner shrink-0 border-b border-border bg-muted/30 px-4 py-2 text-xs md:px-6" role="status">
                 <span>{inputStorageNotice || inputRecoveryNotice || (language === 'zh' ? '有答案等待确认送达；重新查询不会重发答案。' : 'Answer delivery is unconfirmed. Querying never resends answers.')}</span>
                 <Button type="button" variant="ghost" size="sm" className="ml-2 h-7" onClick={retryUserInputQuery}>
                   {language === 'zh' ? '重新查询' : 'Query again'}
                 </Button>
               </div>}
-            {nativeInputEnabled && visibleUserInputs.length > 0 && <div className="shrink-0 border-b border-border/70 bg-background px-3 py-2 md:px-6" aria-live="polite">
+            {nativeInputEnabled && visibleUserInputs.length > 0 && <div className="phone-short-capsule shrink-0 border-b border-border/70 bg-background px-3 py-2 md:px-6" aria-live="polite">
               <button id="native-user-input-entry" type="button" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-expanded={inputPanelOpen} aria-controls="native-user-input-panel" onClick={() => inputPanelOpen ? setInputPanelOpen(false) : openInputPanel()}>
                 <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-full', pendingQuestionCount ? 'bg-primary/5 text-foreground' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400')}>
@@ -2232,7 +2955,7 @@ export function OrchestrationWorkspace({
                     {pendingQuestionCount > 0 && <span className="rounded-md bg-secondary px-1.5 py-0.5 tabular-nums">{pendingQuestionCount}</span>}
                     {!pendingQuestionCount && <span className="font-normal text-muted-foreground">{language === 'zh' ? `${deliveredQuestionCount} 题已送达` : `${deliveredQuestionCount} delivered`}</span>}
                   </span>
-                  {pendingQuestionCount > 0 && <span className="mt-0.5 block text-[11px] text-muted-foreground">{[
+                  {pendingQuestionCount > 0 && <span className="phone-short-hide mt-0.5 block text-[11px] text-muted-foreground">{[
                     blockingUserInputCount ? `${t.nativeQuestionsWaiting} ${blockingUserInputCount}` : '',
                     confirmingUserInputCount ? `${t.nativeQuestionsConfirming} ${confirmingUserInputCount}` : '',
                     deliveredQuestionCount ? (language === 'zh' ? `${deliveredQuestionCount} 题已送达` : `${deliveredQuestionCount} delivered`) : '',
@@ -2243,13 +2966,21 @@ export function OrchestrationWorkspace({
               </button>
             </div>}
             {nativeInputEnabled && visibleUserInputs.length > 0 &&
-              <section id="native-user-input-panel" hidden={!inputPanelOpen} className="max-h-[46vh] shrink-0 overflow-y-auto border-b border-border/70 bg-muted/30 px-3 py-3 elegant-scrollbar md:px-6 lg:max-h-[44vh]" aria-label={language === 'zh' ? '待回答的原生问题' : 'Native questions to answer'}>
+              <section
+                id="native-user-input-panel"
+                hidden={!inputPanelOpen}
+                role={shortMobile && inputPanelOpen ? 'dialog' : undefined}
+                aria-modal={shortMobile && inputPanelOpen ? true : undefined}
+                className="phone-short-input-panel max-h-[46vh] shrink-0 overflow-y-auto border-b border-border/70 bg-muted/30 px-3 py-3 elegant-scrollbar md:px-6 lg:max-h-[44vh]"
+                aria-label={language === 'zh' ? '待回答的原生问题' : 'Native questions to answer'}
+              >
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-muted-foreground">{language === 'zh' ? (pendingQuestionCount ? '选择一个问题继续回答' : '所有答案已送达，可继续查看运行输出') : (pendingQuestionCount ? 'Choose a question to answer' : 'All answers delivered. Follow the run for results.')}</span>
                   <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 gap-1 text-xs text-muted-foreground" onClick={() => {
                     setInputPanelOpen(false);
                     window.requestAnimationFrame(() => document.getElementById('native-user-input-entry')?.focus({ preventScroll: true }));
                   }}>
+                    {shortMobile && <X className="h-4 w-4" aria-hidden="true" />}
                     {language === 'zh' ? '收起' : 'Collapse'}
                   </Button>
                 </div>
@@ -2283,10 +3014,33 @@ export function OrchestrationWorkspace({
                   {outcome === 'delivered' ? t.nativeAnswerDeliveredClosed : t.nativeClosedUnconfirmed}
                 </div>;
               })}
-              {runLoad.loading || (pathRunId && !activeRunId) ? (
+              {runLoad.loading || restoringRememberedRun || (pathRunId && !activeRunId) ? (
                 <div role="status" aria-label={language === 'zh' ? '正在加载对话…' : 'Loading conversation…'} className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"><RefreshCw className="h-4 w-4 animate-spin" />{language === 'zh' ? '正在加载对话…' : 'Loading conversation…'}</div>
               ) : runLoad.error ? (
-                <div role="alert" className="flex items-center justify-center gap-3 p-6 text-sm text-destructive"><span>{runLoad.error}</span><Button variant="secondary" size="sm" onClick={() => void selectRun(runLoad.runId)}>{t.retry}</Button></div>
+                <div
+                  role="alert"
+                  data-testid="orchestration-deeplink-unresolved"
+                  data-requested-run-id={runLoad.runId}
+                  className="flex flex-wrap items-center justify-center gap-3 p-6 text-sm text-destructive"
+                >
+                  <span>{runLoad.error}</span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="orchestration-deeplink-retry-btn"
+                    onClick={() => void selectRun(runLoad.runId)}
+                  >
+                    {t.retry}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid="orchestration-deeplink-clear-btn"
+                    onClick={dismissUnresolvedDeepLink}
+                  >
+                    {language === 'zh' ? '返回协作工作台' : 'Back to Orchestration'}
+                  </Button>
+                </div>
               ) : !timelineItems.length && !visibleUserInputs.length && !terminalUserInputs.length && !hasOlderEvents && !finalConclusion ? (
                 <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-4">
                   <div className="h-12 w-12 rounded-2xl bg-primary/5 border border-border flex items-center justify-center">
@@ -2340,9 +3094,9 @@ export function OrchestrationWorkspace({
             {leadingEdition && activeRun && !selectionBlocked && <MobileSurface id="orchestration-conversation" open={mobileConversationOpen} onClose={() => setMobileConversationOpen(false)} title={language === 'zh' ? '运行对话' : 'Run conversation'} closeLabel={t.cancel} className="contents" bodyClassName="flex flex-col">
               <OrchestrationLiveInput key={activeRun.id} runId={activeRun.id} running={isRunning}
               refreshRevision={liveInputRevision}
-              supported={(runInputAgent?.capabilities?.orchestrationLiveInput || 0) >= 1} online={Boolean(runInputAgent?.online)}
+              supported={(runInputAgent?.capabilities?.orchestrationLiveInput || 0) >= 1} online={Boolean(runInputAgent?.online) && !activeRunTemplateDegradation.degraded}
               language={language} prompt={prompt} setPrompt={setPrompt} onPromptAccepted={clearSubmittedPrompt} continuing={creating} onContinue={startRun}
-              hasFiles={files.length > 0} continueDisabled={!selectedAgent || capabilityProblems.length > 0 || unsupportedHistoricalVerification} />
+              hasFiles={files.length > 0} continueDisabled={!selectedAgent || capabilityProblems.length > 0 || unsupportedHistoricalVerification || activeRunTemplateDegradation.degraded} />
             </MobileSurface>}
             {showScrollBottom && !(nativeInputEnabled && inputPanelOpen && visibleUserInputs.length > 0) && (
               <Button
@@ -2373,13 +3127,14 @@ export function OrchestrationWorkspace({
               </div>
               <div className="space-y-3">
                 {activeRun && <ExecutionConfigurationCard run={activeRun} configuration={executionConfigurations[activeRun.id]} language={language} />}
+                {renderCollaborationTemplateSelector()}
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.mode}</label>
                   <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1">
-                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'collaboration' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('collaboration')} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'collaboration' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('collaboration')} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.collaborate}
                     </button>
-                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'debate' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('debate')} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", mode === 'debate' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setMode('debate')} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.debate}
                     </button>
                   </div>
@@ -2391,10 +3146,10 @@ export function OrchestrationWorkspace({
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.firstCli}</label>
                   <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1">
-                    <button className={cn("h-8 rounded-md text-xs font-medium", workerPair !== 'codex-codex' && firstCli === 'claude' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('claude')} disabled={creating || isRunning || workerPair === 'codex-codex'}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", workerPair !== 'codex-codex' && firstCli === 'claude' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('claude')} disabled={creating || isRunning || threeRuntimeActive || workerPair === 'codex-codex'}>
                       Claude
                     </button>
-                    <button className={cn("h-8 rounded-md text-xs font-medium", (workerPair === 'codex-codex' || firstCli === 'codex') ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('codex')} disabled={creating || isRunning || workerPair === 'claude-claude'}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", (workerPair === 'codex-codex' || firstCli === 'codex') ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setFirstCli('codex')} disabled={creating || isRunning || threeRuntimeActive || workerPair === 'claude-claude'}>
                       Codex
                     </button>
                   </div>
@@ -2403,10 +3158,10 @@ export function OrchestrationWorkspace({
                 <div className="space-y-2">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.profile}</label>
                   <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1">
-                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'default' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => { setProfile('default'); setVerificationMode('agent'); }} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'default' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => { setProfile('default'); setVerificationMode('agent'); }} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.defaultProfile}
                     </button>
-                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'formal-proof' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setProfile('formal-proof')} disabled={creating || isRunning}>
+                    <button className={cn("h-8 rounded-md text-xs font-medium", profile === 'formal-proof' ? "bg-background shadow-sm" : "text-muted-foreground")} onClick={() => setProfile('formal-proof')} disabled={creating || isRunning || threeRuntimeActive}>
                       {t.formalProofProfile}
                     </button>
                   </div>
@@ -2457,7 +3212,7 @@ export function OrchestrationWorkspace({
                   />
                 </label>
 
-                <CapabilityMatrix agent={selectedAgent} t={t} />
+                <CapabilityMatrix agent={selectedAgent} t={t} showAntigravity={threeRuntimeActive} />
                 {capabilityProblems.length > 0 && (
                   <div className="flex items-start gap-2 rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -2476,9 +3231,12 @@ export function OrchestrationWorkspace({
                         "flex h-9 w-full rounded-md border border-input bg-transparent py-1 pl-9 pr-8 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
                         !cwd && "text-muted-foreground"
                       )}
-                      disabled={creating || isRunning || !workingDirs.length}
+                      disabled={creating || isRunning || templateFollowUpLocked || !workingDirs.length}
                       aria-label={t.workingDirectory}
                     >
+                      {templateFollowUpLocked && cwd && !workingDirs.includes(cwd) && (
+                        <option value={cwd}>{cwd}</option>
+                      )}
                       {workingDirs.length ? workingDirs.map((dir) => (
                         <option key={dir} value={dir}>{dir}</option>
                       )) : (
@@ -2571,7 +3329,7 @@ export function OrchestrationWorkspace({
                     {canCancelRun ? t.stopRun : t.stopping}
                   </Button>
                 ) : (
-				  <Button className="w-full gap-2" onClick={() => startRun()} disabled={selectionBlocked || !prompt.trim() || creating || !selectedAgent || capabilityProblems.length > 0 || unsupportedHistoricalVerification || (!activeRun && !workerProfilesComplete)}>
+				  <Button className="w-full gap-2" onClick={() => startRun()} disabled={selectionBlocked || !prompt.trim() || creating || !selectedAgent || capabilityProblems.length > 0 || activeRunTemplateDegradation.degraded || unsupportedHistoricalVerification || (!activeRun && !workerProfilesComplete)}>
                     {creating ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                     {continuingRun ? t.continueRun : t.start}
                   </Button>
@@ -2611,7 +3369,7 @@ export function OrchestrationWorkspace({
           </DialogHeader>
           {(selectedProgressTask?.graphs?.length || 0) > 1 && <div className="flex shrink-0 gap-1 overflow-x-auto rounded-md border border-border bg-muted/20 p-1 elegant-scrollbar">{selectedProgressTask?.graphs.map((graph) => <button key={graph.id} type="button" onClick={() => setSelectedProgressGraphId(graph.id)} className={cn('h-7 shrink-0 rounded px-2.5 text-xs transition-colors', selectedAgentGraph?.id === graph.id ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>{orchestrationGraphLabel(graph, selectedProgressTask?.graphs || [], language)}</button>)}</div>}
           <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
-            <OrchestrationProgressMap tasks={(selectedAgentGraph?.tasks || []).map((task) => ({ ...task, name: orchestrationTaskDisplayName(task.name, language), dependencies: task.dependencies || [] }))} height="100%" interactive ariaLabel={language === 'zh' ? '可缩放的 Agent 执行链' : 'Interactive Agent execution chain'} emptyLabel={language === 'zh' ? '暂无执行节点。' : 'No execution nodes yet.'} statusLabels={orchestrationStatusLabels(language, t)} />
+            <OrchestrationProgressMap tasks={(selectedAgentGraph?.tasks || []).map((task) => ({ ...projectOrchestrationProgressTask(task, activeRun?.template), name: orchestrationTaskDisplayName(task.name, language) }))} height="100%" interactive ariaLabel={language === 'zh' ? '可缩放的 Agent 执行链' : 'Interactive Agent execution chain'} emptyLabel={language === 'zh' ? '暂无执行节点。' : 'No execution nodes yet.'} statusLabels={orchestrationStatusLabels(language, t)} />
           </div>
         </DialogContent>
       </Dialog>

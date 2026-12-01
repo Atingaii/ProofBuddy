@@ -57,7 +57,7 @@ Two sibling channels carry CLI processing back to the browser:
 - Chat: `internal/protocol.SessionUpdatePayload` (`internal/protocol/envelope.go:130`).
   Carries `Delta`, `Content`, `Event` (`"delta" | "content" | "tool"`), and an
   optional `Tool` (`id/status/command/output/exitCode`). Routing lives in
-  `internal/bridge/session.go:136` and `internal/hub/ws_bridge.go:appendAssistantDelta`.
+  `internal/bridge/session.go:Prompt` and `internal/hub/assistant_buffer.go:acceptAssistantUpdate`.
 - Orchestration: `internal/protocol.OrchestrationEventPayload`
   (`internal/protocol/envelope.go:190`). Carries `Kind`, `TurnID`, `Role`,
   `CLI`, `Content`, `Status`, `Error`, and a free-form

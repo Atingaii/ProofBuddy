@@ -29,7 +29,7 @@
 
 Bridge 任务生命周期由 `internal/bridge/orchestration.go:Start` 中的 manager lifetime 控制，不依赖提交任务的浏览器 WebSocket。普通客户端断开时，`internal/hub/orchestration.go:handleOrchestrationWS` 只移除客户端连接，不自动取消执行任务。
 
-但 Bridge 到 Hub 的连接有另一套恢复边界：`internal/hub/ws_bridge.go:scheduleAgentRunFailure` 在恢复窗口后可能把任务标记失败；`internal/hub/server.go:recoverInterruptedRuns` 会处理重启后仍未重连的端点。用户可退出发起任务的 CLI，不代表可以关闭执行机器、停止 Bridge 或无限期断开其 VPN。
+Bridge 到 Hub 的连接有自己的恢复边界。`internal/hub/ws_bridge.go:unregisterBridge` 为当前断线安排恢复，`internal/hub/server.go:recoverInterruptedRuns` 处理重启后仍未重连的端点。用户可退出发起任务的 CLI，执行机器与 Bridge 需要继续运行。
 
 ## 3. Token 的三种用途
 
@@ -109,7 +109,7 @@ durable reviewer 会触发检查，worker/integrator 的 resolved handoff 也可
 - 旧 relay 的终态在 `internal/hub/orchestration.go:handleOrchestrationEventFromAgent` 处理。
 - durable 节点的 run.end/run.error 被携带 TaskAttemptRef 处理；`internal/bridge/orchestration_events.go:emitConclusionIfNeeded` 明确不为节点单独发送公开结论。
 - Hub 在 `internal/hub/task_graph.go:handleTaskGraphEvent` 完成图推进、最终 barrier 和结论投影后，才写公开 run.end/run.error/run.cancelled。
-- Hub 重启恢复、Bridge 离线超过窗口、取消超时也有独立终态写入路径。依据：`internal/hub/server.go:recoverInterruptedRuns`、`internal/hub/ws_bridge.go:scheduleAgentRunFailure`、`internal/store/store.go:CancelOrchestrationRunIfStillCanceling`。
+- Hub 重启恢复、Bridge 离线超过窗口和取消超时各有终态写入路径，见 `internal/hub/server.go:recoverInterruptedRuns`、`internal/hub/ws_bridge.go:settleBridgeAfterDisconnect` 和 `internal/store/store.go:CancelOrchestrationRunIfStillCanceling`。
 
 因此，仅在 WebSocket 收到 run.end 或仅在一个 handler 中同步 sendMail 都不完整。
 

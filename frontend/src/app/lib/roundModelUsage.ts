@@ -37,7 +37,8 @@ export function roundModelUsage(rounds: OrchestrationRoundStats[] = []): RoundMo
     for (const item of round.byWorker || []) {
       const i = amount(item.inputTokens), o = amount(item.outputTokens);
       const c = amount(item.cacheReadTokens) + amount(item.cacheWriteTokens), price = amount(item.estimatedCostUsd);
-      if (!i && !o && !c && !price) continue;
+      const measuredZero = item.native === true && item.estimated === false && amount(item.callCount) > 0;
+      if (!i && !o && !c && !price && !measuredZero) continue;
       const row = get(item.model?.trim() || '');
       row.inputTokens += i; row.outputTokens += o; row.cacheTokens += c; row.totalTokens += i + o + c;
       row.estimatedCostUsd += price; row.costKnown &&= item.costKnown === true;

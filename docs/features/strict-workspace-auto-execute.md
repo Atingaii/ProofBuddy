@@ -47,8 +47,10 @@ The Landlock allowlist grants:
 
 - read/write access to the Bridge-bound workspace and a Bridge-owned private
   runtime directory used through `TMPDIR`;
-- read/write access to the native CLI state directories required for model
-  configuration, skills, MCP configuration, and native session continuity;
+- read/write access to Bridge-owned native CLI state for model configuration,
+  skills, MCP configuration, and session continuity. Explicit encrypted worker
+  profiles can use their materialized private CLI state. CLI-home variables
+  inherited from the Bridge environment grant no writable paths;
 - read/execute access to standard operating-system and runtime trees, including
   `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/usr`, `/opt`, and `/var`;
 - read/execute access to filesystem branches outside the endpoint owner's home
@@ -69,6 +71,25 @@ wrapper leaves networking unrestricted so model APIs and dependency downloads
 continue to work. A requested run directory must resolve inside the configured
 workspace root. Symlinks do not expand the allowlist because Landlock checks
 the resolved filesystem object.
+
+The Bridge anchors runtime refreshes to the private runtime root. Chat image
+staging uses a fresh directory beneath the configured workspace. Bridge-owned
+orchestration staging opens the target through the configured workspace root
+in all permission profiles. It uses bounded archive extraction and rejects a
+directory outside the root before writing uploads or proof records. In strict
+mode, the Bridge also validates the directory before starting a native command.
+The native session keeps its stored working-directory identity for resumption.
+On resume, an upgrading endpoint can import the matching Codex or Claude
+transcript from a configured CLI home or the default `~/.codex` or `~/.claude`
+directory into its private workspace state. The same rule applies before a Codex
+or Claude ACP adapter loads a stored ID in the native CLI's format. The adapter
+receives its original session ID, including opaque IDs that have no native
+transcript import. Existing private transcripts take precedence over the source.
+Formal-proof archives share a per-prompt limit of 4,096 entries and 256 MiB
+expanded data, with a 64 MiB per-entry limit. TAR reads also bound the expanded
+stream, including metadata. Archives cannot install repository, Bridge or
+native CLI control directories. If a later file cannot be extracted, already
+written project files remain available for inspection.
 
 The Bridge deliberately uses one filesystem boundary in this profile. Codex is
 started with its `dangerFullAccess`/bypass sandbox setting only *inside* the
@@ -105,15 +126,19 @@ profile's confidentiality goal; install or activate it as a shared tool, or
 place the project-local environment inside the bound workspace.
 
 The first strict-mode run for a workspace seeds private Codex and Claude state
-with the existing configuration, credentials, skills, and session state. Later
-turns reuse that workspace-scoped state. The child keeps the real `HOME` and
+with existing configuration, credentials, and skills. A resume also imports
+the requested transcript when needed. Later turns reuse that workspace-scoped
+state. The child keeps the real `HOME` and
 XDG environment for normal shell and tool-manager path resolution, while
 `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and temporary paths point to Bridge-owned
 state. Landlock still makes top-level hidden home entries read-only and denies
 unrecognized ordinary home directories. Large skill/plugin trees can add
 one-time initialization work, but are never linked back to the real CLI state.
-`CODEX_BRIDGE_RUNTIME_DIR` can place private state on a machine-appropriate
-local filesystem.
+`CODEX_BRIDGE_RUNTIME_DIR` can place private state on a persistent local
+filesystem when `XDG_RUNTIME_DIR` is cleared at reboot. For a shared Codex
+standalone installation outside the permitted paths, list its required
+companion executables in `BRIDGE_STRICT_WORKSPACE_READ_ONLY`. Codex 0.172.0
+ships `codex-code-mode-host` and `codex-exec-server` alongside `codex`.
 
 The hidden-entry compatibility rule is deliberately read-only and only covers
 entries that already exist directly below the real home when a CLI child is

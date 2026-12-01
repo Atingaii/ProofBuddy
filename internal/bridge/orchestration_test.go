@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1680,6 +1682,64 @@ func TestOrchestrationCodexActiveWriterRetryExhaustionPreservesReason(t *testing
 	}
 }
 
+func TestDurableTaskDuplicateDoesNotCancelActiveAttempt(t *testing.T) {
+	cfg := config.Default()
+	manager := NewOrchestrationManager(&cfg)
+	t.Cleanup(manager.CloseAll)
+	payload := protocol.OrchestrationStartPayload{
+		RunID: "run", TaskGraph: &protocol.TaskGraphPayload{ID: "graph", Tasks: []protocol.TaskPayload{{
+			ID: "task", AttemptID: "attempt", PayloadDigest: "digest",
+		}}},
+	}
+	key := orchestrationExecutionKey(payload)
+	active, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handle := &orchestrationRunHandle{cancel: cancel, done: make(chan struct{})}
+	defer close(handle.done)
+	manager.runs[key] = handle
+	manager.executions[key] = orchestrationExecution{runID: payload.RunID, task: orchestrationTaskRef(payload)}
+
+	checked := make(chan struct{})
+	go func() {
+		manager.Start(payload)
+		close(checked)
+	}()
+	select {
+	case <-checked:
+	case <-time.After(time.Second):
+		t.Fatal("duplicate waited for the active attempt to stop")
+	}
+	manager.mu.Lock()
+	preserved := manager.runs[key] == handle
+	manager.mu.Unlock()
+	if active.Err() != nil || !preserved {
+		t.Fatal("duplicate dispatch canceled or replaced the original attempt")
+	}
+}
+
+func TestDurableTaskRuntimeMismatchFailsBeforeExecution(t *testing.T) {
+	cfg := config.Default()
+	manager := NewOrchestrationManager(&cfg)
+	t.Cleanup(manager.CloseAll)
+	out := make(chan protocol.Envelope, 4)
+	manager.AttachOut(out)
+	manager.Start(protocol.OrchestrationStartPayload{
+		RunID: "run", TaskGraph: &protocol.TaskGraphPayload{ID: "graph", Tasks: []protocol.TaskPayload{{
+			ID: "task", AttemptID: "attempt", PayloadDigest: "digest", WorkerSlot: "codex-a", Runtime: "claude",
+		}}},
+	})
+	select {
+	case envelope := <-out:
+		event, err := protocol.Decode[protocol.OrchestrationEventPayload](envelope)
+		if err != nil || event.Kind != "run.error" || event.Task == nil || event.Task.AttemptID != "attempt" ||
+			!strings.Contains(event.Error, "runtime does not match") {
+			t.Fatalf("expected a runtime binding error, got %+v, %v", event, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("runtime mismatch did not settle the attempt")
+	}
+}
+
 func TestDurableTaskTerminalReleasesCodexWriterBeforeDelivery(t *testing.T) {
 	tmp := t.TempDir()
 	codexPath := filepath.Join(tmp, "codex")
@@ -3047,8 +3107,11 @@ func TestPrepareOrchestrationPromptFilesProvidesLocalPathsOnly(t *testing.T) {
 
 func TestPrepareOrchestrationPromptFilesUsesRunCWD(t *testing.T) {
 	cfg := config.Default()
-	cfg.Bridge.CWD = filepath.Join(t.TempDir(), "configured")
-	runCWD := filepath.Join(t.TempDir(), "actual-run")
+	cfg.Bridge.CWD = t.TempDir()
+	runCWD := filepath.Join(cfg.Bridge.CWD, "actual-run")
+	if err := os.Mkdir(runCWD, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	prompt, _, err := PrepareOrchestrationPromptFiles(&cfg, runCWD, "orc_cwd", "read this", []protocol.AttachmentPayload{{
 		Name:     "Model.thy",
 		MimeType: "application/octet-stream",
@@ -3062,8 +3125,8 @@ func TestPrepareOrchestrationPromptFilesUsesRunCWD(t *testing.T) {
 	if !strings.Contains(prompt, wantDir) {
 		t.Fatalf("prompt should contain upload path under run cwd %q:\n%s", wantDir, prompt)
 	}
-	if strings.Contains(prompt, cfg.Bridge.CWD) {
-		t.Fatalf("prompt should not use configured cwd %q when run cwd is set:\n%s", cfg.Bridge.CWD, prompt)
+	if strings.Contains(prompt, filepath.Join(cfg.Bridge.CWD, ".codex-bridge")) {
+		t.Fatalf("prompt should not put uploads at the binding root when a child cwd is set:\n%s", prompt)
 	}
 	if _, err := os.Stat(filepath.Join(wantDir, "01-Model.thy")); err != nil {
 		t.Fatalf("uploaded file not written under run cwd: %v", err)
@@ -3073,6 +3136,7 @@ func TestPrepareOrchestrationPromptFilesUsesRunCWD(t *testing.T) {
 func TestPrepareOrchestrationPromptFilesWritesArchiveUploads(t *testing.T) {
 	cfg := config.Default()
 	runCWD := t.TempDir()
+	cfg.Bridge.CWD = runCWD
 	raw := []byte("PK\x03\x04archive fixture")
 
 	prompt, metas, err := PrepareOrchestrationPromptFiles(&cfg, runCWD, "orc_archive", "inspect archive", []protocol.AttachmentPayload{{
@@ -3100,9 +3164,164 @@ func TestPrepareOrchestrationPromptFilesWritesArchiveUploads(t *testing.T) {
 	}
 }
 
+func TestOrchestrationStagingRequiresStrictWorkspace(t *testing.T) {
+	cfg := config.Default()
+	cfg.Bridge.CWD = t.TempDir()
+	outside := t.TempDir()
+	payload := protocol.OrchestrationStartPayload{
+		RunID: "orc_workspace", Prompt: "Read Model.thy", PromptSeq: 1,
+		Files: []protocol.AttachmentPayload{{Name: "Model.thy", Size: 3, Data: "dGh5"}},
+	}
+	for _, strict := range []bool{false, true} {
+		cfg.Bridge.StrictWorkspace = strict
+		if _, _, err := PrepareOrchestrationPromptFiles(&cfg, outside, payload.RunID, payload.Prompt, payload.Files); err == nil {
+			t.Fatalf("staged an upload outside the bound workspace (strict=%v)", strict)
+		}
+		if _, err := prepareFormalProofHarness(&cfg, payload, outside); err == nil {
+			t.Fatalf("prepared a formal-proof project outside the bound workspace (strict=%v)", strict)
+		}
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("staging changed the directory outside the workspace: %v (%v)", entries, err)
+	}
+	workspace, err := canonicalDirectory(cfg.Bridge.CWD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootResult, err := prepareFormalProofHarness(&cfg, payload, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootResult.ProjectDir != workspace || rootResult.RunDir != workspace || !strings.Contains(rootResult.Prompt, workspace+"\n") {
+		t.Fatalf("strict binding root is not a canonical project path: %+v", rootResult)
+	}
+
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := PrepareOrchestrationPromptFiles(&cfg, project, payload.RunID, payload.Prompt, payload.Files); err != nil {
+		t.Fatal(err)
+	}
+	result, err := prepareFormalProofHarness(&cfg, payload, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ProjectDir != project || result.NotesPath != filepath.Join(project, ".codex-bridge", "proof-notes", payload.RunID+".md") {
+		t.Fatalf("staging changed the project or notes location: %+v", result)
+	}
+	for _, path := range []string{"Model.thy", filepath.Join(".codex-bridge", "orchestrations", payload.RunID, "01-Model.thy")} {
+		content, err := os.ReadFile(filepath.Join(project, path))
+		if err != nil || string(content) != "thy" {
+			t.Fatalf("staged file %s = %q (%v)", path, content, err)
+		}
+	}
+}
+
+func TestFormalProofArchiveExtractionBudgetIsShared(t *testing.T) {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	file, err := writer.Create("notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, "notes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	budget := formalProofArchiveBudget{remainingEntries: 2, remainingBytes: 6}
+	if _, err := extractFormalProofZip(root, archive.Bytes(), &budget); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := root.ReadFile("notes.txt"); err != nil || string(content) != "notes" {
+		t.Fatalf("valid archive contents: %q (%v)", content, err)
+	}
+	if err := root.Remove("notes.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractFormalProofZip(root, archive.Bytes(), &budget); err == nil {
+		t.Fatal("the second archive exceeded the prompt's remaining bytes")
+	}
+	if _, err := root.Stat("notes.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an archive over budget wrote project files: %v", err)
+	}
+}
+
+func TestFormalProofWorkspaceExtractsTarAndPreservesExistingMode(t *testing.T) {
+	for _, compressed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(compressed), func(t *testing.T) {
+			project := t.TempDir()
+			dir := filepath.Join(project, "main")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			entry := filepath.Join(dir, "check.sh")
+			if err := os.WriteFile(entry, []byte("old"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(entry, 0o775); err != nil {
+				t.Fatal(err)
+			}
+			var raw bytes.Buffer
+			var writer io.Writer = &raw
+			name := "project.tar"
+			var compressor *gzip.Writer
+			if compressed {
+				compressor = gzip.NewWriter(&raw)
+				writer = compressor
+				name += ".gz"
+			}
+			archive := tar.NewWriter(writer)
+			for _, directory := range []string{"./", "./main/"} {
+				if err := archive.WriteHeader(&tar.Header{Name: directory, Typeflag: tar.TypeDir, Mode: 0o700}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const source = "echo ready\n"
+			if err := archive.WriteHeader(&tar.Header{Name: "./main/check.sh", Mode: 0o600, Size: int64(len(source))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(archive, source); err != nil {
+				t.Fatal(err)
+			}
+			if err := archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if compressor != nil {
+				if err := compressor.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := config.Default()
+			cfg.Bridge.CWD, cfg.Bridge.StrictWorkspace = project, true
+			payload := protocol.OrchestrationStartPayload{RunID: "orc_tar", Prompt: "Review the project", Files: []protocol.AttachmentPayload{{Name: name, Size: int64(raw.Len()), Data: base64.StdEncoding.EncodeToString(raw.Bytes())}}}
+			if _, err := prepareFormalProofHarness(&cfg, payload, ""); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(entry)
+			if err != nil || string(body) != source {
+				t.Fatalf("imported file = %q (%v)", body, err)
+			}
+			info, err := os.Stat(entry)
+			if err != nil || info.Mode().Perm() != 0o775 {
+				t.Fatalf("original file mode was lost: %v (%v)", info, err)
+			}
+		})
+	}
+}
+
 func TestFormalProofWorkspaceCreatesOnlyProjectAndNotes(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	payload := protocol.OrchestrationStartPayload{
 		RunID:     "orc_text",
 		Mode:      "collaboration",
@@ -3148,6 +3367,7 @@ func TestFormalProofWorkspaceCreatesOnlyProjectAndNotes(t *testing.T) {
 func TestFormalProofWorkspaceMaterializesUploadedProjectFiles(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	payload := protocol.OrchestrationStartPayload{
 		RunID:   "orc_upload",
 		Prompt:  "补全 termination modify_lin。",
@@ -3185,6 +3405,7 @@ func TestFormalProofWorkspaceMaterializesUploadedProjectFiles(t *testing.T) {
 func TestFormalProofWorkspaceCoqConversionTargetOverridesIsabelleInputs(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	result, err := prepareFormalProofHarness(&cfg, protocol.OrchestrationStartPayload{
 		RunID:   "orc_isabelle_to_coq",
 		Prompt:  "把上传的 Isabelle 工程转换成新的 Coq 证明项目，并用 coqc 验证。",
@@ -3212,6 +3433,7 @@ func TestFormalProofWorkspaceCoqConversionTargetOverridesIsabelleInputs(t *testi
 func TestFormalProofWorkspaceExtractsZipAndRejectsTraversal(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	raw := zipFixture(t, map[string]string{
 		"Proof.lean":     "theorem t : True := by trivial\n",
 		"lakefile.lean":  "import Lake\n",
@@ -3257,6 +3479,7 @@ func TestFormalProofWorkspaceExtractsZipAndRejectsTraversal(t *testing.T) {
 func TestFormalProofWorkspaceResumeReusesRunCWDAndAppendsNotes(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	initial, err := prepareFormalProofHarness(&cfg, protocol.OrchestrationStartPayload{
 		RunID: "orc_resume", Prompt: "初始 Coq 任务。", Profile: "formal-proof", PromptSeq: 1,
 		Files: []protocol.AttachmentPayload{{
@@ -3295,6 +3518,7 @@ func TestFormalProofWorkspaceResumeReusesRunCWDAndAppendsNotes(t *testing.T) {
 func TestFormalProofDurableFollowupAppliesWithoutResumeExactlyOnce(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	if _, err := prepareFormalProofHarness(&cfg, protocol.OrchestrationStartPayload{
 		RunID: "orc_durable_followup", Prompt: "initial node", TaskPrompt: "初始 Coq 任务", Profile: "formal-proof", PromptSeq: 10,
 	}, tmp); err != nil {
@@ -3333,6 +3557,7 @@ func TestFormalProofDurableFollowupAppliesWithoutResumeExactlyOnce(t *testing.T)
 func TestFormalProofFollowupsStayBoundedAndPreserveWorkerEvidence(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.Default()
+	cfg.Bridge.CWD = tmp
 	initial, err := prepareFormalProofHarness(&cfg, protocol.OrchestrationStartPayload{
 		RunID: "orc_bounded_notes", Prompt: "初始 Lean 任务。", Profile: "formal-proof", PromptSeq: 1,
 	}, tmp)
@@ -3386,7 +3611,12 @@ func TestFormalProofFollowupAdoptsLegacyUnmarkedEntries(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendFormalProofFollowup(protocol.OrchestrationStartPayload{Prompt: "新请求", PromptSeq: 3}, formalProofHarnessResult{NotesPath: path}); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := appendFormalProofFollowup(root, filepath.Base(path), protocol.OrchestrationStartPayload{Prompt: "新请求", PromptSeq: 3}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -3477,8 +3707,11 @@ func TestFormalProofRunUsesLightweightWorkspaceWithoutConsumingTurns(t *testing.
 
 func TestDefaultProfileStillUsesLegacyUploadMaterialization(t *testing.T) {
 	cfg := config.Default()
-	cfg.Bridge.CWD = filepath.Join(t.TempDir(), "configured")
-	runCWD := filepath.Join(t.TempDir(), "plain-run")
+	cfg.Bridge.CWD = t.TempDir()
+	runCWD := filepath.Join(cfg.Bridge.CWD, "plain-run")
+	if err := os.Mkdir(runCWD, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	prompt, _, err := PrepareOrchestrationPromptFiles(&cfg, runCWD, "orc_plain", "read this", []protocol.AttachmentPayload{{
 		Name:     "Main.v",
 		MimeType: "application/octet-stream",

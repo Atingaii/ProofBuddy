@@ -14,7 +14,11 @@ const waitUntil = async (predicate, message = 'fixture state did not converge') 
   }
 };
 const gate = () => { let release; const promise = new Promise((resolve) => { release = resolve; }); return { promise, release }; };
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}),
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+});
 let page;
 const errors = [];
 try {
@@ -140,8 +144,6 @@ try {
   await page.getByRole('button', { name: '新运行', exact: true }).click(); await assertInput('new machine A');
   await page.reload({ waitUntil: 'domcontentloaded' }); await input.waitFor(); await assertInput('new machine A');
   await select('run-a'); await assertInput('A draft');
-  account = 'user-b'; await page.reload({ waitUntil: 'domcontentloaded' }); await input.waitFor(); await assertInput('');
-  await input.fill('separate account draft'); account = 'user-a'; await page.reload({ waitUntil: 'domcontentloaded' }); await input.waitFor(); await assertInput('A draft');
 
   await submitHeld('A submitted text'); await select('run-b'); await input.fill('B edited while A sends');
   await finishPost(); await assertInput('B edited while A sends');
@@ -232,8 +234,25 @@ try {
   failHistory = true; await page.getByRole('button', { name: '刷新', exact: true }).click(); await history.getByText('暂时无法加载运行历史。').waitFor();
   failHistory = false; await history.getByRole('button', { name: '重试', exact: true }).click(); await row('run-a').waitFor();
 
+  // Account switch purges previous account's drafts (zero cross-account retention)
+  // while same-account reload retains own drafts.
+  account = 'user-b'; await page.reload({ waitUntil: 'domcontentloaded' }); await input.waitFor(); await assertInput('');
+  const draftsAfterSwitchToB = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('codexBridge.orchestrationDraft.v1:user-a:')),
+  );
+  assert.deepEqual(draftsAfterSwitchToB, [], 'switching to user-b must purge user-a orchestration drafts');
+  await input.fill('separate account draft');
+  await page.reload({ waitUntil: 'domcontentloaded' }); await input.waitFor(); await assertInput('separate account draft');
+  account = 'user-a'; await page.reload({ waitUntil: 'domcontentloaded' }); await input.waitFor(); await assertInput('');
+  const draftsAfterSwitchToA = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith('codexBridge.orchestrationDraft.v1:user-b:')),
+  );
+  assert.deepEqual(draftsAfterSwitchToA, [], 'switching back to user-a must purge user-b orchestration drafts');
+
   await page.evaluate(() => {
+    localStorage.setItem('codexBridge.orchestrationDraft.v1:user-other:run:run-a', 'foreign account draft');
     const original = Storage.prototype.setItem;
+    window.__restoreStorageSetItem = () => { Storage.prototype.setItem = original; };
     Storage.prototype.setItem = function (key, value) {
       if (key.startsWith('codexBridge.orchestrationDraft.v1:')) throw new DOMException('Fixture quota', 'QuotaExceededError');
       return original.call(this, key, value);
@@ -246,10 +265,24 @@ try {
   await input.fill('clear on logout'); await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: '退出登录', exact: true }).click(); await page.getByLabel('用户名', { exact: true }).waitFor();
   const storage = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith('codexBridge.orchestrationDraft.v1:'))));
-  assert.ok(Object.keys(storage).every((key) => !key.startsWith('codexBridge.orchestrationDraft.v1:user-a:')));
-  assert.equal(storage['codexBridge.orchestrationDraft.v1:user-b:run:run-a'], 'separate account draft');
+  assert.deepEqual(storage, {}, `logout must clear ALL accounts' orchestration drafts: ${JSON.stringify(storage)}`);
+  // Initial 401 also purges all private drafts & continuity while preserving language preference.
+  await page.evaluate(() => {
+    window.__restoreStorageSetItem?.();
+    localStorage.setItem('codexBridge.orchestrationDraft.v1:user-a:run:run-a', 'stale before 401');
+    localStorage.setItem('codexBridge.navContinuity.v1:user-a:orchestration', '{"version":1,"mode":"run","runId":"run-a"}');
+  });
+  auth = '401'; await page.reload({ waitUntil: 'domcontentloaded' }); await page.getByLabel('用户名', { exact: true }).waitFor();
+  const storageAfter401 = await page.evaluate(() => ({
+    drafts: Object.keys(localStorage).filter((key) => key.startsWith('codexBridge.orchestrationDraft.v1:')),
+    continuity: Object.keys(localStorage).filter((key) => key.startsWith('codexBridge.navContinuity.v1:')),
+    language: localStorage.getItem('codexBridge.language'),
+  }));
+  assert.deepEqual(storageAfter401.drafts, [], '401 must purge orchestration drafts');
+  assert.deepEqual(storageAfter401.continuity, [], '401 must purge navigation continuity');
+  assert.equal(storageAfter401.language, 'zh', '401 must preserve device language preference');
   assert.deepEqual(errors, []);
-  console.log('desktop workspace browser passed: isolated drafts, refresh, delayed continuation/live input, quota recovery, scoped logout, auth 401/503/network/timeout, server filters, >200-run pagination, rename, archive/restore, stale responses, continuity');
+  console.log('desktop workspace browser passed: isolated drafts, refresh, delayed continuation/live input, quota recovery, non-retaining account switch & logout/401 purge, auth 401/503/network/timeout, server filters, >200-run pagination, rename, archive/restore, stale responses, continuity');
   await page.close();
 } catch (error) {
   if (page && !page.isClosed()) {

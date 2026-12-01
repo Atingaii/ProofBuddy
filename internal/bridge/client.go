@@ -23,11 +23,13 @@ import (
 type Client struct {
 	release        *managedRelease
 	usageScanMu    sync.Mutex
+	handoffProbeMu sync.Mutex
 	cfg            *config.Config
 	version        string
 	machineID      string
 	hostname       string
 	instance       string
+	connectionMode string
 	sessions       *SessionManager
 	orchestrations *OrchestrationManager
 	cliConfig      *cliConfigManager
@@ -38,6 +40,10 @@ type Client struct {
 
 func NewClient(cfg *config.Config, version string) *Client {
 	return &Client{cfg: cfg, version: version, shutdown: make(chan struct{}), shutdownOnce: make(chan struct{}, 1)}
+}
+
+func (c *Client) UseMachineConnection() {
+	c.connectionMode = protocol.BridgeConnectionModeMachine
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -185,6 +191,7 @@ func (c *Client) connectOnce(ctx context.Context, token string) error {
 		Instance:       c.instance,
 		WorkingDirs:    DiscoverWorkingDirs(c.cfg),
 		Capabilities:   capabilities,
+		ConnectionMode: c.connectionMode,
 	}
 	if err := ws.WriteJSON(protocol.MustEnvelope(protocol.TypeRegister, "", reg)); err != nil {
 		return err
@@ -357,8 +364,9 @@ func (c *Client) connectOnce(ctx context.Context, token string) error {
 			return err
 		case <-ticker.C:
 			payload := protocol.HeartbeatPayload{
-				TS:          time.Now().Unix(),
-				WorkingDirs: DiscoverWorkingDirs(c.cfg),
+				TS:               time.Now().Unix(),
+				WorkingDirs:      DiscoverWorkingDirs(c.cfg),
+				RuntimeDiscovery: discoverNativeRuntimes(c.cfg),
 			}
 			select {
 			case writec <- protocol.MustEnvelope(protocol.TypeHeartbeat, "", payload):
@@ -429,17 +437,56 @@ func BridgeCapabilities(cfg *config.Config) *protocol.BridgeCapabilities {
 		Orchestration:          map[string]protocol.BridgeCLICapability{},
 		NativeUserInput:        map[string]protocol.NativeUserInputCapability{},
 		Metadata:               map[string]string{"approvalMode": approvalMode(cfg)},
+		RuntimeDiscovery:       discoverNativeRuntimes(cfg),
 		DurableTaskGraph:       cfg.Bridge.DurableTaskGraph,
 		UsageLedger:            true,
 		UsageModelRecovery:     2,
 		OrchestrationLiveInput: 1,
 		IsolatedWorkerProfiles: true,
+		ProjectHandoffCheck:    protocol.ProjectHandoffCheckVersion,
 	}
 	caps.Chat["codex"] = protocol.BridgeCLICapability{
 		Available:       codexAvailable && (runner == "codex-app-server" || runner == "codex-appserver" || runner == "app-server"),
 		Execution:       runner,
 		BrowserApproval: codexAvailable && (runner == "codex-app-server" || runner == "codex-appserver" || runner == "app-server"),
 		ApprovalMode:    approvalMode(cfg),
+	}
+	if cfg.Bridge.ACP.AntigravityEnabled {
+		available, reason := antigravityChatAvailable(cfg)
+		caps.Chat[protocol.ChatRuntimeAntigravity] = protocol.BridgeCLICapability{
+			Available:       available,
+			Execution:       "agy acp",
+			BrowserApproval: available,
+			ApprovalMode:    approvalMode(cfg),
+			Reason:          reason,
+		}
+		if cfg.Bridge.DurableTaskGraph {
+			orchestration := caps.Chat[protocol.ChatRuntimeAntigravity]
+			if available {
+				if _, err := antigravityOrchestrationCommand(cfg); err != nil {
+					orchestration.Available, orchestration.BrowserApproval, orchestration.Reason = false, false, err.Error()
+				}
+			}
+			caps.Orchestration[protocol.ChatRuntimeAntigravity] = orchestration
+			if orchestration.Available && codexAvailable && claudeAvailable {
+				caps.CollaborationTemplates = []string{protocol.CollaborationTemplateThreeRuntimes}
+			}
+		}
+	}
+	if cfg.Bridge.DurableTaskGraph {
+		caps.ProjectTasks = protocol.ProjectTaskContextVersion
+	}
+	if _, err := exec.LookPath("opencode"); err == nil {
+		_, commandErr := openCodeChatCommand(cfg)
+		candidate := protocol.BridgeCLICapability{Execution: "opencode acp", ApprovalMode: approvalMode(cfg), Available: commandErr == nil, BrowserApproval: commandErr == nil}
+		if commandErr != nil {
+			candidate.Reason = commandErr.Error()
+		}
+		caps.Chat[protocol.ChatRuntimeOpenCode] = candidate
+		if candidate.Available {
+			caps.RuntimeAssetSync = protocol.RuntimeAssetSyncVersion
+			caps.RuntimeMCPCredentialBinding = true
+		}
 	}
 	caps.Orchestration["claude"] = protocol.BridgeCLICapability{
 		Available:       claudeAvailable,
@@ -513,7 +560,7 @@ func BridgeCapabilities(cfg *config.Config) *protocol.BridgeCapabilities {
 func supportedCodexUserInputVersion(path string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	output, err := bridgeCommand(ctx, path, "--version").Output()
 	version, ok := strings.CutPrefix(strings.TrimSpace(string(output)), "codex-cli ")
 	return err == nil && ok && userInputVersionAtLeast(version, codexUserInputMinimumVersion)
 }
@@ -548,7 +595,7 @@ func claudeRuntimeVersion(path string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, resolved, "--version").Output()
+	output, err := bridgeCommand(ctx, resolved, "--version").Output()
 	version, ok := strings.CutSuffix(strings.TrimSpace(string(output)), " (Claude Code)")
 	if err != nil || !ok {
 		version = ""
@@ -633,14 +680,30 @@ func (c *Client) bridgeURL(token string) (string, error) {
 
 func (c *Client) handleEnvelope(ctx context.Context, env protocol.Envelope, out chan<- protocol.Envelope) {
 	switch env.Type {
+	case protocol.TypeRuntimeAssetsSync:
+		payload, err := protocol.Decode[protocol.RuntimeAssetsSyncPayload](env)
+		if err != nil || env.Sid != "" {
+			return
+		}
+		ack := protocol.RuntimeAssetsAckPayload{Revision: payload.Revision, Digest: payload.Digest}
+		if _, err := openCodeChatCommand(c.cfg); err != nil {
+			ack.Error = "OpenCode runtime asset synchronization is unavailable on this Bridge"
+		} else if err := applyRuntimeAssets(c.cfg, payload); err != nil {
+			ack.Error = err.Error()
+		}
+		send(out, protocol.MustEnvelope(protocol.TypeRuntimeAssetsAck, "", ack))
 	case protocol.TypeHeartbeat:
 		return
 	case protocol.TypeAgentShutdown:
 		payload, _ := protocol.Decode[protocol.AgentShutdownPayload](env)
 		c.requestShutdown(payload.Reason)
 	case protocol.TypeOpenSession:
-		payload, _ := protocol.Decode[protocol.OpenSessionPayload](env)
-		if err := c.sessions.Open(env.Sid, payload.RemoteThreadID, payload.CWD, out); err != nil {
+		payload, err := protocol.Decode[protocol.OpenSessionPayload](env)
+		if err != nil {
+			send(out, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{Code: "OPEN_FAILED", Message: "invalid open_session payload"}))
+			return
+		}
+		if err := c.sessions.open(env.Sid, payload.RemoteThreadID, payload.CWD, payload.Runtime, out); err != nil {
 			send(out, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{Code: "OPEN_FAILED", Message: err.Error()}))
 		}
 	case protocol.TypePrompt:
@@ -744,6 +807,8 @@ func (c *Client) handleEnvelope(ctx context.Context, env protocol.Envelope, out 
 			result := c.cliConfig.handle(ctx, env.Type, payload)
 			send(out, protocol.MustEnvelope(protocol.TypeCLIConfigResult, "", result))
 		}()
+	case protocol.TypeProjectHandoffProbe:
+		c.handleProjectHandoffProbe(ctx, env, out)
 	default:
 		send(out, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{Code: "BAD_TYPE", Message: "unsupported bridge frame"}))
 	}
@@ -775,9 +840,9 @@ func (c *Client) stopLocalUserService() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", serviceName).Run()
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "reset-failed", serviceName).Run()
-	_ = exec.CommandContext(ctx, "systemctl", "--user", "daemon-reload").Run()
+	_ = bridgeCommand(ctx, "systemctl", "--user", "disable", "--now", serviceName).Run()
+	_ = bridgeCommand(ctx, "systemctl", "--user", "reset-failed", serviceName).Run()
+	_ = bridgeCommand(ctx, "systemctl", "--user", "daemon-reload").Run()
 }
 
 func bridgeUserServiceName(machineIDFile string) string {

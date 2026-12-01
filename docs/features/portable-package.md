@@ -28,7 +28,7 @@
   overrides already handled by `internal/config/load.go`.
 - Uses existing CLI commands:
   - `codex-bridge user --username ... --password ...`
-  - `codex-bridge enroll --token ... --ttl ...`
+  - `codex-bridge enroll --username ... --token ... --ttl ...`
   - `codex-bridge hub`
   - `codex-bridge bridge`
 - Runtime state is local to the extracted package directory:
@@ -38,6 +38,11 @@
   - `state/bridge_machine_id`
   - `run/*.pid`
   - `logs/*.log`
+
+Fresh packages enroll the Bridge for the configured administrator account.
+When upgrading a package with an unowned endpoint, follow the
+[legacy ownership migration](machine-scoped-registration.md#旧机器归属迁移).
+The startup script retains the existing token file and machine ID.
 
 ## Implementation Steps
 

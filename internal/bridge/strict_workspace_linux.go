@@ -44,7 +44,7 @@ func RunStrictWorkspaceSandbox(args []string) error {
 	if err != nil {
 		return err
 	}
-	return syscall.Exec(path, target, os.Environ())
+	return syscall.Exec(path, target, bridgeChildEnvironment(os.Environ()))
 }
 
 func ValidateStrictWorkspaceSupport() error {

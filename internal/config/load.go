@@ -156,6 +156,9 @@ func applyEnvWithLookup(cfg *Config, lookup envLookup) {
 	if v := getEnv("BRIDGE_DURABLE_TASK_GRAPH"); v != "" {
 		cfg.Bridge.DurableTaskGraph = parseBool(v, cfg.Bridge.DurableTaskGraph)
 	}
+	if v := getEnv("BRIDGE_ACP_ANTIGRAVITY_ENABLED"); v != "" {
+		cfg.Bridge.ACP.AntigravityEnabled = parseBool(v, cfg.Bridge.ACP.AntigravityEnabled)
+	}
 	if v := getEnv("BRIDGE_ACP_CLI"); v != "" {
 		cfg.Bridge.ACP.CLI = v
 	}

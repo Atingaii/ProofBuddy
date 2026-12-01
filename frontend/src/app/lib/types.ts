@@ -6,6 +6,8 @@ export type UserAccount = {
   features?: string[];
 };
 
+export type BridgeConnectionMode = 'machine';
+
 export type Agent = {
   id: string;
   userId?: string;
@@ -14,6 +16,7 @@ export type Agent = {
   hostname: string;
   instance?: string;
   workingDirs?: string[];
+  connectionMode?: string;
   lastSeenAt: number;
   online: boolean;
   version?: string;
@@ -29,12 +32,25 @@ export type BridgeCapabilities = {
   orchestration?: Record<string, BridgeCLICapability | undefined>;
   nativeUserInput?: Record<string, NativeUserInputCapability | undefined>;
   acp?: ACPCapability;
+  runtimeDiscovery?: RuntimeDiscovery;
   metadata?: Record<string, string | undefined>;
   durableTaskGraph?: boolean;
+  collaborationTemplates?: string[];
+  projectTasks?: number;
+  projectHandoffCheck?: number;
   orchestrationLiveInput?: number;
 	usageLedger?: boolean;
   usageModelRecovery?: number;
 	configSwitcher?: CLIConfigSwitcherCapability;
+	runtimeAssetSync?: number;
+};
+
+export type CollaborationTemplateId = 'codex-claude-antigravity-v1';
+
+// Mirrors internal/protocol/envelope.go:RuntimeDiscovery.
+export type RuntimeDiscovery = {
+  version: number;
+  detected: string[];
 };
 
 export type NativeUserInputCapability = {
@@ -122,6 +138,7 @@ export type Session = {
   agentId: string;
   userId: string;
   title: string;
+  runtime?: string;
   remoteThreadId?: string;
   // Native CLI resume id for local takeover (target B). Client-side only.
   nativeResumeId?: string;
@@ -167,7 +184,9 @@ export type OrchestrationPromptMessage = {
 export type OrchestrationRun = {
   archivedAt?: number;
   executionMode?: 'bounded' | 'dynamic';
+  template?: string;
   id: string;
+  userId?: string;
   agentId: string;
   title: string;
   mode: 'collaboration' | 'debate';
@@ -451,6 +470,7 @@ export type TaskAttemptRef = {
   name?: string;
   role?: string;
   workerSlot?: string;
+  runtime?: string;
   round?: number;
   maxRounds?: number;
   payloadDigest: string;
@@ -462,6 +482,7 @@ export type OrchestrationTask = {
   name: string;
   role: string;
   workerSlot?: string;
+  runtime?: string;
   status: string;
   position: number;
   currentAttemptId?: string;
@@ -896,6 +917,7 @@ export type BridgeTokenResponse = {
   commands: string[];
   agentId?: string;
   machineId?: string;
+  connectionMode?: string;
 };
 
 export type PermissionProfileId = 'review-required' | 'strict-workspace' | 'auto-execute';
@@ -931,6 +953,7 @@ export type PublicMessage = {
 
 export type PublicOrchestrationRun = {
   executionMode?: 'bounded' | 'dynamic';
+  template?: string;
   id: string;
   title: string;
   mode: 'collaboration' | 'debate';
@@ -976,3 +999,48 @@ export type UploadAttachment = {
 };
 
 export type Language = 'en' | 'zh';
+
+export type ChatRuntime = 'antigravity' | 'opencode';
+
+export type ChatUsageState = 'complete' | 'partial' | 'unavailable';
+
+export type ChatUsageSource =
+  | 'codex-app-server-turn'
+  | 'antigravity-acp-turn'
+  | 'opencode-acp-turn'
+  | (string & {});
+
+export type ChatUsageTokens = {
+  inputTokens: number | null;
+  inputUncachedTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+  totalTokens: number | null;
+};
+
+export type ChatUsageTurn = {
+  runId: string;
+  promptId: string;
+  status: string;
+  createdAt: number;
+  finishedAt: number;
+  model: string | null;
+  source: ChatUsageSource | null;
+  usageState: ChatUsageState;
+  tokens: ChatUsageTokens;
+};
+
+export type ChatUsageSummary = {
+  turnCount: number;
+  unknownTurnCount: number;
+  partialTurnCount: number;
+  knownTokens: ChatUsageTokens;
+};
+
+export type ChatUsagePage = {
+  turns: ChatUsageTurn[];
+  summary: ChatUsageSummary;
+  nextCursor: string;
+};

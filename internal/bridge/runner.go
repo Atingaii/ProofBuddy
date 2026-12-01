@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -99,6 +98,7 @@ type RunnerRequest struct {
 	// Env and Model are orchestration-only process overrides. They remain local
 	// to the spawned CLI and never enter a browser payload or transcript.
 	Env             []string
+	profileDir      string
 	Model           string
 	ReasoningEffort string
 	OfficialLogin   bool
@@ -198,16 +198,19 @@ func (r *CodexExecRunner) Name() string { return "codex-exec" }
 func (r *CodexExecRunner) Close() {}
 
 func (r *CodexExecRunner) Prompt(ctx context.Context, req RunnerRequest, onUpdate func(update RunnerUpdate)) (RunnerResult, error) {
+	if req.RemoteThreadID != "" && !validNativeCLIIdentity(req.RemoteThreadID) {
+		return RunnerResult{}, errors.New("stored Codex thread identity is invalid")
+	}
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	args := r.args(req)
-	cmd := exec.CommandContext(cmdCtx, r.codexPath(), args...)
+	cmd := bridgeCommand(cmdCtx, r.codexPath(), args...)
 	configureManagedCommand(cmd)
 	cwd := expandHome(r.cfg.Bridge.CWD)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd, strictWorkspaceCommandOptions{resumeCLI: "codex", resumeID: req.RemoteThreadID}); err != nil {
 		return RunnerResult{}, err
 	}
 	stdout, err := cmd.StdoutPipe()

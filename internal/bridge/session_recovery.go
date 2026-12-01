@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
 )
@@ -30,6 +29,7 @@ type chatPromptAttemptRequest struct {
 type chatPromptEvidence struct {
 	content      []byte
 	contentLimit int
+	truncated    bool
 	tools        []RunnerToolEvent
 }
 
@@ -63,21 +63,23 @@ func (e *chatPromptEvidence) observe(update RunnerUpdate) {
 }
 
 func (e *chatPromptEvidence) addContent(value string) {
-	if e == nil || strings.TrimSpace(value) == "" || len(e.content) >= e.contentLimit {
+	if e == nil || e.truncated || strings.TrimSpace(value) == "" {
 		return
 	}
 	content := string(e.content)
 	appendAgentMessageContentString(&content, value)
-	e.content = append(e.content[:0], truncateUTF8(content, e.contentLimit)...)
+	e.truncated = len(content) > e.contentLimit
+	e.content = append(e.content[:0], protocol.ClipUTF8(content, e.contentLimit)...)
 }
 
 func (e *chatPromptEvidence) addDelta(value string) {
-	if e == nil || value == "" || len(e.content) >= e.contentLimit {
+	if e == nil || e.truncated || value == "" {
 		return
 	}
 	remaining := e.contentLimit - len(e.content)
-	value = truncateUTF8(value, remaining)
-	e.content = append(e.content, value...)
+	accepted := protocol.ClipUTF8(value, remaining)
+	e.truncated = len(accepted) < len(value)
+	e.content = append(e.content, accepted...)
 }
 
 func (e *chatPromptEvidence) contentText() string {
@@ -91,8 +93,8 @@ func (e *chatPromptEvidence) addTool(tool RunnerToolEvent) {
 	if e == nil {
 		return
 	}
-	tool.Command = truncateUTF8(strings.TrimSpace(tool.Command), chatEvidenceToolFieldLimit)
-	tool.Output = truncateUTF8(strings.TrimSpace(tool.Output), chatEvidenceToolFieldLimit)
+	tool.Command = protocol.ClipUTF8(strings.TrimSpace(tool.Command), chatEvidenceToolFieldLimit)
+	tool.Output = protocol.ClipUTF8(strings.TrimSpace(tool.Output), chatEvidenceToolFieldLimit)
 	for i := range e.tools {
 		if tool.ID == "" || e.tools[i].ID != tool.ID {
 			continue
@@ -120,17 +122,6 @@ func mergeChatToolEvidence(dst *RunnerToolEvent, src RunnerToolEvent) {
 	if src.ExitCode != nil {
 		dst.ExitCode = src.ExitCode
 	}
-}
-
-func truncateUTF8(value string, maxBytes int) string {
-	if maxBytes <= 0 || len(value) <= maxBytes {
-		return value
-	}
-	value = value[:maxBytes]
-	for !utf8.ValidString(value) {
-		value = value[:len(value)-1]
-	}
-	return value
 }
 
 func (m *SessionManager) runChatPromptAttempt(ctx context.Context, runner Runner, sessionRunner SessionRunner, req chatPromptAttemptRequest, evidence *chatPromptEvidence) (RunnerResult, error) {

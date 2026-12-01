@@ -40,7 +40,7 @@ func TestStrictWorkspaceCommandUsesCanonicalBoundRoot(t *testing.T) {
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(cmd.Args, " ")
@@ -50,7 +50,7 @@ func TestStrictWorkspaceCommandUsesCanonicalBoundRoot(t *testing.T) {
 
 	outsideCmd := exec.Command("/bin/true")
 	outsideCmd.Dir = outside
-	if err := configureStrictWorkspaceCommand(outsideCmd, &cfg, outside); err == nil || !strings.Contains(err.Error(), "outside bound workspace") {
+	if err := configureStrictWorkspaceCommand(outsideCmd, &cfg, outside, strictWorkspaceCommandOptions{}); err == nil || !strings.Contains(err.Error(), "outside bound workspace") {
 		t.Fatalf("outside cwd error = %v", err)
 	}
 }
@@ -65,7 +65,7 @@ func TestStrictWorkspaceCommandDisabledLeavesExistingRunnersUntouched(t *testing
 	wantArgs := append([]string(nil), cmd.Args...)
 	wantEnv := append([]string(nil), cmd.Env...)
 
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, "/outside/does-not-need-to-exist"); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, "/outside/does-not-need-to-exist", strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if cmd.Path != wantPath || !reflect.DeepEqual(cmd.Args, wantArgs) || !reflect.DeepEqual(cmd.Env, wantEnv) || cmd.Dir != "/legacy/workspace" {
@@ -99,13 +99,22 @@ func TestStrictWorkspaceCommandPreservesRealHomeAndXDGConfig(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config-custom"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".data-custom"))
+	operatorCodexHome := filepath.Join(home, "operator-codex")
+	operatorClaudeHome := filepath.Join(home, "operator-claude")
+	for _, path := range []string{operatorCodexHome, operatorClaudeHome} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CODEX_HOME", operatorCodexHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", operatorClaudeHome)
 	t.Setenv("CODEX_BRIDGE_RUNTIME_DIR", runtimeDir)
 	cfg := config.Default()
 	cfg.Bridge.CWD = workspace
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	env := "\n" + strings.Join(cmd.Env, "\n") + "\n"
@@ -118,6 +127,27 @@ func TestStrictWorkspaceCommandPreservesRealHomeAndXDGConfig(t *testing.T) {
 		if !strings.Contains(env, "\n"+private) {
 			t.Fatalf("strict command did not isolate %s: %#v", private, cmd.Env)
 		}
+	}
+	for _, arg := range cmd.Args {
+		if arg == operatorCodexHome || arg == operatorClaudeHome {
+			t.Fatalf("inherited CLI home became a writable launcher path: %q", arg)
+		}
+	}
+	if env := commandEnvValues(cmd, "CODEX_HOME", "CLAUDE_CONFIG_DIR"); env["CODEX_HOME"] == operatorCodexHome || env["CLAUDE_CONFIG_DIR"] == operatorClaudeHome {
+		t.Fatalf("strict command inherited the operator's writable CLI home: %v", env)
+	}
+	profileDir := filepath.Join(home, ".codex-bridge", "orchestration-profiles", "run", "worker")
+	profileHome := filepath.Join(profileDir, "codex")
+	if err := os.MkdirAll(profileHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profileCmd := exec.Command("/bin/true")
+	profileCmd.Dir = workspace
+	if err := configureStrictWorkspaceCommand(profileCmd, &cfg, workspace, strictWorkspaceCommandOptions{profileDir: profileDir}); err != nil {
+		t.Fatal(err)
+	}
+	if env := commandEnvValues(profileCmd, "CODEX_HOME"); env["CODEX_HOME"] != profileHome {
+		t.Fatalf("bound worker profile not passed to the CLI: %v", env)
 	}
 }
 
@@ -248,7 +278,12 @@ func TestStrictCodexExternalFilesSupportRelativeProfileReferences(t *testing.T) 
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := localizeStrictCodexExternalFiles(configPath, privateConfig); err != nil {
+	runtimeRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtimeRoot.Close()
+	if err := localizeStrictCodexExternalFiles(configPath, runtimeRoot, filepath.Join("private", "config.toml")); err != nil {
 		t.Fatal(err)
 	}
 	document := readTOMLDocument(t, privateConfig)
@@ -266,17 +301,22 @@ func TestStrictCodexExternalFilesSupportRelativeProfileReferences(t *testing.T) 
 func TestStrictCodexExternalFilesFailClosed(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "source", "config.toml")
-	privateConfig := filepath.Join(root, "private", "config.toml")
+	privateConfig := filepath.Join("private", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	runtimeRoot, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtimeRoot.Close()
 
 	t.Run("missing", func(t *testing.T) {
 		missing := filepath.Join(root, "missing.md")
 		if err := os.WriteFile(configPath, []byte("model_instructions_file = "+tomlTestQuote(missing)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := localizeStrictCodexExternalFiles(configPath, privateConfig)
+		err := localizeStrictCodexExternalFiles(configPath, runtimeRoot, privateConfig)
 		if err == nil || !strings.Contains(err.Error(), "model_instructions_file") || !strings.Contains(err.Error(), "no such file") {
 			t.Fatalf("missing reference error = %v", err)
 		}
@@ -294,11 +334,33 @@ func TestStrictCodexExternalFilesFailClosed(t *testing.T) {
 		if err := os.WriteFile(configPath, []byte("model_instructions_file = "+tomlTestQuote(link)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := localizeStrictCodexExternalFiles(configPath, privateConfig)
+		err := localizeStrictCodexExternalFiles(configPath, runtimeRoot, privateConfig)
 		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 			t.Fatalf("symlink reference error = %v", err)
 		}
 	})
+}
+
+func TestStrictRuntimeWriterRequiresAnAnchoredDestination(t *testing.T) {
+	privateRuntime := t.TempDir()
+	root, err := os.OpenRoot(privateRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := writeRootFile(root, "home/config", []byte("saved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustReadFile(t, filepath.Join(privateRuntime, "home", "config"))); got != "saved" {
+		t.Fatalf("private config = %q", got)
+	}
+	externalConfig := filepath.Join(t.TempDir(), "config")
+	if err := writeRootFile(root, externalConfig, []byte("saved"), 0o600); err == nil {
+		t.Fatal("runtime write accepted an absolute destination")
+	}
+	if _, err := os.Stat(externalConfig); !os.IsNotExist(err) {
+		t.Fatalf("unexpected external file: %v", err)
+	}
 }
 
 func TestLandlockStrictWorkspaceReadsHiddenHomeEntriesReadOnly(t *testing.T) {
@@ -683,7 +745,7 @@ func TestConfiguredStrictWorkspaceRunsPATHToolWithoutExposingSiblingProject(t *t
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/sh", "-c", "first-run-tool")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	helperArgs := append([]string{"-test.run=TestStrictWorkspaceSandboxHelper", "--"}, cmd.Args[2:]...)

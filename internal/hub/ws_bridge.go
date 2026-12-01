@@ -44,47 +44,26 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 		_ = ws.WriteJSON(protocol.MustEnvelope(protocol.TypeError, "", protocol.ErrorPayload{Message: "invalid register payload"}))
 		return
 	}
-	enroll, err := s.store.ConsumeEnrollTokenInfo(r.Context(), token, reg.MachineID)
-	if err != nil {
+	agent, conn, err := s.enrollBridge(r.Context(), ws, reg, token)
+	if errors.Is(err, store.ErrUnauthorized) || errors.Is(err, store.ErrTokenConsumed) || errors.Is(err, store.ErrTokenExpired) {
 		slog.Warn("[hub] bridge enroll rejected", "machine_id", reg.MachineID, "error", err)
 		_ = ws.WriteJSON(protocol.MustEnvelope(protocol.TypeError, "", protocol.ErrorPayload{Message: "invalid enroll token"}))
 		return
 	}
-	prevAgent, prevErr := s.store.AgentByMachineID(r.Context(), reg.MachineID)
-	name := reg.Name
-	if strings.TrimSpace(name) == "" && strings.TrimSpace(enroll.Label) != "" {
-		name = enroll.Label
-	}
-	agent, err := s.store.UpsertAgentForUser(r.Context(), enroll.UserID, name, reg.MachineID, reg.Hostname, reg.Instance, reg.WorkingDirs)
 	if err != nil {
 		slog.Error("[hub] bridge agent upsert failed", "error", err)
 		_ = ws.WriteJSON(protocol.MustEnvelope(protocol.TypeError, "", protocol.ErrorPayload{Message: "failed to register agent"}))
 		return
 	}
-	if reg.Instance != "" && prevErr == nil && prevAgent.Instance != "" && prevAgent.Instance != reg.Instance {
-		s.scheduleAgentRunFailure(agent.ID, reg.Instance, 0, "bridge process restarted while run was active")
-	}
-
-	conn := NewBridgeConn(agent.ID, ws, s.cfg.Hub.MaxBridgeSendQueue, reg.Capabilities, strings.TrimSpace(reg.Version))
-	if reg.ManagedStartup {
-		conn.releasePhase = "starting"
-	}
-	s.pool.RegisterAgent(conn)
 	disconnectReason := "bridge reverse WebSocket closed"
 	defer func() {
-		s.pool.UnregisterAgent(agent.ID, conn)
-		s.scheduleAgentRunFailure(agent.ID, reg.Instance, s.bridgeReconnectGrace(), disconnectReason)
+		s.unregisterBridge(conn, s.bridgeReconnectGrace(), disconnectReason)
 	}()
 	go conn.WriteLoop(s.websocketPingInterval())
 	defer conn.Close()
 
-	if err := conn.wsSender.Send(protocol.MustEnvelope(protocol.TypeRegistered, "", protocol.RegisteredPayload{AgentID: agent.ID, ManagedHandoff: reg.ManagedStartup})); err != nil {
-		return
-	}
-	// Registration acknowledgement must be the first outbound frame. The
-	// Bridge waits for it before starting its normal reader, so reconnect work
-	// queued earlier would be mistaken for a failed handshake.
-	if !reg.ManagedStartup {
+	if !conn.unowned && !reg.ManagedStartup {
+		s.syncRuntimeAssetsForRegisteredAgent(r.Context(), agent, false)
 		s.dispatchReadyTaskGraphsForAgent(r.Context(), agent.ID)
 		s.scheduleHistoricalUsageBackfill(agent.ID)
 	}
@@ -110,7 +89,17 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 				s.handleReleaseHandoff(r.Context(), conn, env)
 				continue
 			}
-			s.handleBridgeEnvelope(r.Context(), agent.ID, env)
+			if env.Type == protocol.TypeHeartbeat {
+				s.handleBridgeHeartbeat(r.Context(), conn, env)
+				continue
+			}
+			if !conn.unowned {
+				if env.Type == protocol.TypeProjectHandoffProbeResult {
+					s.receiveHandoffProbe(conn, env)
+					continue
+				}
+				s.handleBridgeEnvelope(r.Context(), agent.ID, env)
+			}
 		}
 	}()
 
@@ -124,12 +113,77 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-ticker.C:
 			_ = s.store.TouchAgent(r.Context(), agent.ID)
-			_ = conn.Send(protocol.MustEnvelope(protocol.TypeHeartbeat, "", map[string]any{"ts": time.Now().Unix()}))
+			if conn.acceptingWork() {
+				s.syncRuntimeAssetsForRegisteredAgent(r.Context(), agent, true)
+			}
+			heartbeat := protocol.MustEnvelope(protocol.TypeHeartbeat, "", map[string]any{"ts": time.Now().Unix()})
+			if conn.unowned {
+				_ = conn.wsSender.Send(heartbeat)
+			} else {
+				_ = conn.Send(heartbeat)
+			}
 		}
 	}
 }
 
+func (s *Server) enrollBridge(ctx context.Context, ws *websocket.Conn, reg protocol.RegisterPayload, token string) (store.Agent, *BridgeConn, error) {
+	s.bridgeRecoveryMu.Lock()
+	defer s.bridgeRecoveryMu.Unlock()
+	enroll, err := s.store.ConsumeEnrollTokenInfoWithMode(ctx, token, reg.MachineID, reg.ConnectionMode)
+	if err != nil {
+		return store.Agent{}, nil, err
+	}
+	return s.registerBridge(ctx, ws, reg, enroll)
+}
+
+// The production caller holds bridgeRecoveryMu across enrollment and registration.
+func (s *Server) registerBridge(ctx context.Context, ws *websocket.Conn, reg protocol.RegisterPayload, enroll store.EnrollToken) (store.Agent, *BridgeConn, error) {
+	previous, err := s.store.AgentByMachineID(ctx, reg.MachineID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.Agent{}, nil, err
+	}
+	if err == nil {
+		if previous.ConnectionMode != enroll.ConnectionMode || previous.UserID != enroll.UserID {
+			return store.Agent{}, nil, store.ErrConflict
+		}
+		if previous.UserID != "" && reg.Instance != "" && previous.Instance != "" && previous.Instance != reg.Instance {
+			// Retire the old admission before classifying any attempts. A
+			// replacement process cannot report the old in-memory outcome.
+			s.pool.DisconnectAgent(previous.ID)
+			if err := s.settleBridgeInterruptedWork(ctx, previous.ID, "bridge process restarted while run was active"); err != nil {
+				return store.Agent{}, nil, err
+			}
+		}
+	}
+	name := reg.Name
+	if strings.TrimSpace(name) == "" && strings.TrimSpace(enroll.Label) != "" {
+		name = enroll.Label
+	}
+	agent, err := s.store.UpsertAgentForUserWithMode(ctx, enroll.UserID, name, reg.MachineID, reg.Hostname, reg.Instance, reg.WorkingDirs, enroll.ConnectionMode)
+	if err != nil {
+		return store.Agent{}, nil, err
+	}
+	conn := NewBridgeConn(agent.ID, ws, s.cfg.Hub.MaxBridgeSendQueue, reg.Capabilities, strings.TrimSpace(reg.Version))
+	conn.unowned = agent.UserID == ""
+	if reg.ManagedStartup {
+		conn.releasePhase = "starting"
+	}
+	// The client expects the acknowledgement before any work arrives.
+	if err := conn.wsSender.Send(protocol.MustEnvelope(protocol.TypeRegistered, "", protocol.RegisteredPayload{AgentID: agent.ID, ManagedHandoff: reg.ManagedStartup})); err != nil {
+		return store.Agent{}, nil, err
+	}
+	s.pool.RegisterAgent(conn)
+	if timer := s.bridgeRecoveryTimers[agent.ID]; timer != nil {
+		timer.Stop()
+		delete(s.bridgeRecoveryTimers, agent.ID)
+	}
+	return agent, conn, nil
+}
+
 func (s *Server) scheduleHistoricalUsageBackfill(agentID string) {
+	if !s.pool.AgentSupportsUsageLedger(agentID) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -232,53 +286,83 @@ func resilientWebSocketReadTimeout(configured, heartbeat time.Duration) time.Dur
 	return timeout
 }
 
-func (s *Server) scheduleAgentRunFailure(agentID, instance string, delay time.Duration, disconnectReason string) {
-	go func() {
-		if delay > 0 {
-			time.Sleep(delay)
-		}
-		if delay > 0 && s.pool.agentConnected(agentID) {
-			return
-		}
+func (s *Server) unregisterBridge(conn *BridgeConn, delay time.Duration, disconnectReason string) {
+	s.bridgeRecoveryMu.Lock()
+	defer s.bridgeRecoveryMu.Unlock()
+	agentID := conn.agentID
+	if !s.pool.UnregisterAgent(agentID, conn) || conn.unowned {
+		return
+	}
+	reason := strings.TrimSpace(disconnectReason)
+	if reason == "" {
+		reason = "bridge disconnected while run was active"
+	}
+	reason = fmt.Sprintf("Bridge did not reconnect within %s after transport loss: %s", delay, reason)
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		// Read the timer only after taking the same lock that installs it.
+		s.bridgeRecoveryMu.Lock()
+		defer s.bridgeRecoveryMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		reason := strings.TrimSpace(disconnectReason)
-		if reason == "" {
-			reason = "bridge disconnected while run was active"
+		if err := s.settleBridgeAfterDisconnect(ctx, agentID, timer, reason); err != nil {
+			slog.Error("[hub] settle disconnected Bridge work", "agent_id", agentID, "error", err)
 		}
-		if delay == 0 {
-			reason = "bridge process restarted while run was active"
-		} else {
-			reason = fmt.Sprintf("Bridge did not reconnect within %s after transport loss: %s", delay, reason)
-		}
-		_ = s.store.FailOrchestrationMessagesForAgent(ctx, agentID, reason+"; instruction delivery uncertain, automatic retry disabled")
-		if n, err := s.store.MarkActiveRunsForAgentFailed(ctx, agentID, reason); err != nil {
-			slog.Error("[hub] mark active agent runs failed", "agent_id", agentID, "error", err)
-		} else if n > 0 {
-			slog.Warn("[hub] marked active runs failed", "agent_id", agentID, "instance", instance, "count", n, "reason", reason)
-		}
-		runs, err := s.store.MarkActiveOrchestrationRunsForAgentFailed(ctx, agentID, reason)
-		if err != nil {
-			slog.Error("[hub] mark active orchestration runs failed", "agent_id", agentID, "error", err)
+	})
+	s.bridgeRecoveryTimers[agentID] = timer
+}
+
+// settleBridgeAfterDisconnect requires bridgeRecoveryMu. Timer.Stop alone
+// cannot cancel a callback that is already waiting on this lock.
+func (s *Server) settleBridgeAfterDisconnect(ctx context.Context, agentID string, timer *time.Timer, reason string) error {
+	if timer == nil || s.bridgeRecoveryTimers[agentID] != timer {
+		return nil
+	}
+	delete(s.bridgeRecoveryTimers, agentID)
+	return s.settleBridgeInterruptedWork(ctx, agentID, reason)
+}
+
+func (s *Server) settleOfflineBridge(ctx context.Context, agentID, reason string) error {
+	s.bridgeRecoveryMu.Lock()
+	defer s.bridgeRecoveryMu.Unlock()
+	if s.pool.agentConnected(agentID) || s.bridgeRecoveryTimers[agentID] != nil {
+		return nil
+	}
+	return s.settleBridgeInterruptedWork(ctx, agentID, reason)
+}
+
+// settleBridgeInterruptedWork runs with bridgeRecoveryMu held and before the
+// new connection can receive work. Never replay a claimed or running attempt.
+func (s *Server) settleBridgeInterruptedWork(ctx context.Context, agentID, reason string) error {
+	s.orchestrationInputMu.Lock()
+	defer s.orchestrationInputMu.Unlock()
+	events, err := s.store.SettleInterruptedAgentWork(ctx, agentID, reason)
+	if err != nil {
+		return err
+	}
+	s.publishBridgeSettlement(agentID, events)
+	return nil
+}
+
+func (s *Server) publishBridgeSettlement(agentID string, events []store.OrchestrationEvent) {
+	// Close chat runs in storage before draining their buffers so a late
+	// update cannot find an active run and recreate a drained buffer.
+	s.clearAssistantBuffersForAgent(agentID)
+	for _, event := range events {
+		s.pool.BroadcastToOrchestrationBrowsers(event.RunID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
+	}
+}
+
+func (s *Server) handleBridgeHeartbeat(ctx context.Context, conn *BridgeConn, env protocol.Envelope) {
+	payload, err := protocol.Decode[protocol.HeartbeatPayload](env)
+	if err == nil {
+		s.pool.updateRuntimeDiscovery(conn, payload.RuntimeDiscovery)
+		if payload.WorkingDirs != nil {
+			_ = s.store.TouchAgentWorkingDirs(ctx, conn.agentID, payload.WorkingDirs)
 			return
 		}
-		for _, run := range runs {
-			events, err := s.store.ListOrchestrationEvents(ctx, run.ID, 10000)
-			if err != nil {
-				slog.Error("[hub] list failed orchestration events failed", "run_id", run.ID, "error", err)
-				continue
-			}
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i].Kind == "run.error" {
-					s.pool.BroadcastToOrchestrationBrowsers(run.ID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(events[i])))
-					break
-				}
-			}
-		}
-		if len(runs) > 0 {
-			slog.Warn("[hub] marked active orchestration runs failed", "agent_id", agentID, "instance", instance, "count", len(runs), "reason", reason)
-		}
-	}()
+	}
+	_ = s.store.TouchAgent(ctx, conn.agentID)
 }
 
 func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env protocol.Envelope) {
@@ -289,13 +373,8 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 		return
 	}
 	switch env.Type {
-	case protocol.TypeHeartbeat:
-		payload, err := protocol.Decode[protocol.HeartbeatPayload](env)
-		if err == nil && payload.WorkingDirs != nil {
-			_ = s.store.TouchAgentWorkingDirs(ctx, agentID, payload.WorkingDirs)
-			return
-		}
-		_ = s.store.TouchAgent(ctx, agentID)
+	case protocol.TypeRuntimeAssetsAck:
+		s.handleRuntimeAssetsAck(ctx, agentID, env)
 	case protocol.TypeSessionOpened:
 		payload, err := protocol.Decode[protocol.SessionOpenedPayload](env)
 		if err == nil && payload.RemoteThreadID != "" {
@@ -304,21 +383,25 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypeSessionUpdate:
 		payload, err := protocol.Decode[protocol.SessionUpdatePayload](env)
-		if err == nil {
-			s.appendAssistantDelta(env.Sid, payload.Delta, payload.Content)
+		if err == nil && s.acceptAssistantUpdate(ctx, agentID, env.Sid, payload) {
+			s.pool.BroadcastToBrowsers(env.Sid, env)
 		}
-		s.pool.BroadcastToBrowsers(env.Sid, env)
 	case protocol.TypePromptComplete:
 		s.handlePromptComplete(ctx, env)
 	case protocol.TypeApprovalRequest:
 		payload, err := protocol.Decode[protocol.ApprovalRequestPayload](env)
+		if err != nil {
+			return
+		}
 		// Chat approvals also carry a run id. The envelope sid is the unambiguous
 		// routing boundary: only sid-less requests belong to orchestration.
-		if err == nil && env.Sid == "" && payload.RunID != "" {
-			if run, lookupErr := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID); lookupErr == nil && run.AgentID == agentID && orchestrationActiveStatus(run.Status) {
-				s.queueAutomationAttention(ctx, payload.RunID, "approval:"+payload.InstanceID+":"+payload.ExecutionID+":"+payload.RequestID)
+		if env.Sid == "" {
+			run, err := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID)
+			if err != nil || run.AgentID != agentID || !orchestrationActiveStatus(run.Status) {
+				return
 			}
-			s.pool.BroadcastToOrchestrationBrowsers(payload.RunID, protocol.MustEnvelope(protocol.TypeApprovalRequest, "", payload))
+			s.queueAutomationAttention(ctx, run.ID, "approval:"+payload.InstanceID+":"+payload.ExecutionID+":"+payload.RequestID)
+			s.pool.BroadcastToOrchestrationBrowsers(run.ID, env)
 			return
 		}
 		s.pool.BroadcastToBrowsers(env.Sid, env)
@@ -333,10 +416,13 @@ func (s *Server) handleBridgeEnvelope(ctx context.Context, agentID string, env p
 	case protocol.TypeCLIConfigResult:
 		s.handleCLIConfigResult(agentID, env)
 	case protocol.TypeError:
-		s.handleBridgeError(ctx, env)
-		s.pool.BroadcastToBrowsers(env.Sid, env)
-	default:
-		s.pool.BroadcastToBrowsers(env.Sid, env)
+		if s.handleBridgeError(ctx, env) {
+			s.pool.BroadcastToBrowsers(env.Sid, env)
+		}
+	case protocol.TypeStatus:
+		if env.Sid != "" {
+			s.pool.BroadcastToBrowsers(env.Sid, env)
+		}
 	}
 }
 
@@ -349,6 +435,7 @@ func bridgeChatFrame(env protocol.Envelope) bool {
 		protocol.TypeSessionUpdate,
 		protocol.TypePromptComplete,
 		protocol.TypeApprovalRequest,
+		protocol.TypeStatus,
 		protocol.TypeError:
 		return true
 	default:
@@ -398,21 +485,32 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{Message: "invalid prompt_complete payload"}))
 		return
 	}
-	if payload.RemoteThreadID != "" {
-		_ = s.updateSessionRemoteThreadBySID(ctx, env.Sid, payload.RemoteThreadID)
+	active, err := s.store.ActiveRunBySession(ctx, env.Sid)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Error("[hub] load active chat run failed", "sid", env.Sid, "error", err)
+		}
+		return
 	}
+	if payload.RunID != active.ID || (payload.PromptID != "" && payload.PromptID != active.PromptID) {
+		return
+	}
+	defer s.clearAssistantBuffer(env.Sid, active.ID)
 	content := payload.Content
+	truncated := payload.ContentTruncated
 	if content == "" {
-		content = s.consumeAssistantBuffer(env.Sid)
-	} else {
-		s.clearAssistantBuffer(env.Sid)
+		var bufferTruncated bool
+		content, bufferTruncated = s.consumeAssistantBuffer(env.Sid, active.ID)
+		truncated = truncated || bufferTruncated
 	}
 	if strings.TrimSpace(content) == "" {
 		const message = "runner completed without an assistant response"
-		if payload.RunID != "" {
-			if err := s.store.UpdateRunStatus(ctx, payload.RunID, store.RunFailed, message, ""); err != nil {
-				slog.Error("[hub] update empty run failed", "run_id", payload.RunID, "error", err)
-			}
+		failed, err := s.store.FailActiveChatRun(ctx, env.Sid, active.ID, store.RunFailed, message, string(payload.Usage))
+		if err != nil {
+			slog.Error("[hub] update empty run failed", "run_id", active.ID, "error", err)
+		}
+		if !failed {
+			return
 		}
 		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{
 			Code:     "EMPTY_RESPONSE",
@@ -422,52 +520,55 @@ func (s *Server) handlePromptComplete(ctx context.Context, env protocol.Envelope
 		}))
 		return
 	}
-	if content != "" {
-		usage := ""
-		if len(payload.Usage) > 0 {
-			usage = string(payload.Usage)
-		}
-		if int64(len(content)) > s.cfg.Hub.MaxAssistantMessageBytes {
-			content = content[:s.cfg.Hub.MaxAssistantMessageBytes] + "\n\n[truncated by hub]"
-		}
-		if _, err := s.store.AddMessage(ctx, env.Sid, "assistant", content, usage); err != nil {
-			slog.Error("[hub] persist assistant message failed", "sid", env.Sid, "error", err)
-			if payload.RunID != "" {
-				_ = s.store.UpdateRunStatus(ctx, payload.RunID, store.RunFailed, "failed to persist assistant message", usage)
-			}
-			s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{
-				Code:     "STORE_ERROR",
-				Message:  "failed to persist assistant message",
-				RunID:    payload.RunID,
-				PromptID: payload.PromptID,
-			}))
-			return
-		}
+	if limit := s.assistantMessageLimit(); int64(len(content)) > limit {
+		content, truncated = protocol.ClipUTF8(content, int(limit)), true
 	}
-	if payload.RunID != "" {
-		usage := ""
-		if len(payload.Usage) > 0 {
-			usage = string(payload.Usage)
-		}
-		if err := s.store.UpdateRunStatus(ctx, payload.RunID, store.RunSucceeded, "", usage); err != nil {
-			slog.Error("[hub] update run succeeded failed", "run_id", payload.RunID, "error", err)
-		}
+	if truncated {
+		content += assistantTruncationNotice
 	}
-	s.pool.BroadcastToBrowsers(env.Sid, env)
+	completed, err := s.store.CompleteActiveChatRun(ctx, env.Sid, active.ID, store.ChatRunCompletion{
+		Content:        content,
+		UsageJSON:      string(payload.Usage),
+		RemoteThreadID: payload.RemoteThreadID,
+	})
+	if err != nil {
+		slog.Error("[hub] persist assistant message failed", "sid", env.Sid, "error", err)
+		_, _ = s.store.FailActiveChatRun(ctx, env.Sid, active.ID, store.RunFailed, "failed to persist assistant message", string(payload.Usage))
+		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypeError, env.Sid, protocol.ErrorPayload{
+			Code:     "STORE_ERROR",
+			Message:  "failed to persist assistant message",
+			RunID:    active.ID,
+			PromptID: active.PromptID,
+		}))
+		return
+	}
+	if completed {
+		payload.Content = content
+		payload.ContentTruncated = truncated
+		s.pool.BroadcastToBrowsers(env.Sid, protocol.MustEnvelope(protocol.TypePromptComplete, env.Sid, payload))
+	}
 }
 
-func (s *Server) handleBridgeError(ctx context.Context, env protocol.Envelope) {
+func (s *Server) handleBridgeError(ctx context.Context, env protocol.Envelope) bool {
 	payload, err := protocol.Decode[protocol.ErrorPayload](env)
-	if err != nil || payload.RunID == "" {
-		return
+	if err != nil {
+		return false
+	}
+	if payload.RunID == "" {
+		return true
 	}
 	status := store.RunFailed
 	if payload.Code == "CANCELED" {
 		status = store.RunCanceled
 	}
-	if err := s.store.UpdateRunStatus(ctx, payload.RunID, status, payload.Message, ""); err != nil {
+	failed, err := s.store.FailActiveChatRun(ctx, env.Sid, payload.RunID, status, payload.Message, string(payload.Usage))
+	if err != nil {
 		slog.Error("[hub] update run error failed", "run_id", payload.RunID, "error", err)
 	}
+	if failed {
+		s.clearAssistantBuffer(env.Sid, payload.RunID)
+	}
+	return failed
 }
 
 func (s *Server) updateSessionRemoteThreadBySID(ctx context.Context, sid, remoteThreadID string) error {
@@ -475,38 +576,6 @@ func (s *Server) updateSessionRemoteThreadBySID(ctx context.Context, sid, remote
 		return nil
 	}
 	return s.store.UpdateSessionRemoteThreadByID(ctx, sid, remoteThreadID)
-}
-
-func (s *Server) appendAssistantDelta(sid, delta, content string) {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	if delta != "" {
-		s.buffers[sid] += delta
-		return
-	}
-	if content != "" {
-		s.buffers[sid] = content
-	}
-}
-
-func (s *Server) consumeAssistantBuffer(sid string) string {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	content := s.buffers[sid]
-	delete(s.buffers, sid)
-	return content
-}
-
-func (s *Server) currentAssistantBuffer(sid string) string {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	return s.buffers[sid]
-}
-
-func (s *Server) clearAssistantBuffer(sid string) {
-	s.buffersMu.Lock()
-	defer s.buffersMu.Unlock()
-	delete(s.buffers, sid)
 }
 
 func (s *Server) checkOrigin(r *http.Request) bool {
@@ -542,6 +611,8 @@ func (s *Server) bridgeErrorToBrowser(sid string, err error) protocol.Envelope {
 	if errors.Is(err, ErrAgentOffline) {
 		code = "AGENT_OFFLINE"
 		status = http.StatusConflict
+	} else if errors.Is(err, errChatRuntimeUnavailable) {
+		code = "CHAT_RUNTIME_UNAVAILABLE"
 	}
 	_ = status
 	return protocol.MustEnvelope(protocol.TypeError, sid, protocol.ErrorPayload{Code: code, Message: err.Error()})

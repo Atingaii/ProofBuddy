@@ -10,43 +10,70 @@ Android maintenance was reactivated for the lightweight host and shared phone
 layout. APK builds use a separate toolchain and remain outside routine website
 release scope; see [Android release](#android-release).
 
-## Trellis for Codex
+## Autonomous development and release
 
-Trellis is optional development tooling, initialized at version `0.6.17` for
-Codex only. It does not change the Hub, Bridge, or deployment runtime.
+The owner starts each finite `/goal` in a session with an allowed model and
+explicit effort. Begin with [the current product plan](plan.md)
+and the next unmet exit gate in the [roadmap](features/proofbuddy-multi-agent-roadmap.md#接管后的实施顺序).
+Use `pstack:poteto-mode` to select the smallest applicable playbooks. Before
+changing code, verify the branch, immutable base, worktree owners, current
+delegations, remote and deployed revision. Resume existing work on its owned
+slice. For substantive contracts, update the existing ADR or feature design
+before implementing. Keep Go as the backend language and reuse the current
+package and vendor protocol boundaries.
 
-```bash
-# User-local global installation (ensure ~/.local/bin is on PATH)
-npm install -g --prefix "$HOME/.local" @mindfoldhq/trellis@0.6.17
-trellis --version
-trellis platforms
-```
+### Development model seats
 
-The checked-in `.trellis/`, `.agents/skills/`, and `.codex/` files are the
-project setup. On a new checkout, initialize only your local developer identity:
+Use pstack's native `~/.config/pstack/models.md` override on each development
+host. Validate the lead's actual settings and each delegated seat against the
+T3 provider catalog before use.
 
-```bash
-python3 .trellis/scripts/init_developer.py your-name
-python3 .trellis/scripts/get_context.py
-```
+| Role | Explicit seat |
+| --- | --- |
+| Feature and refactoring, bug fixes, performance, hillclimb, judgment and prose, hardest tasks, how explainer, why synthesizer, reflect judgment/divergent/synthesizer | `codex/gpt-6.2-sol`, `reasoningEffort=xhigh` |
+| How explorer, why investigators, reflect tooling, swarm workers | `antigravity/gemini-4-neon`, `thought_level=xhigh` |
+| Arena runners and cross-judges, architect runners, interrogate reviewers | One explicitly configured seat from each row above |
 
-In Codex, use `$trellis-start` to load project context, `$trellis-continue` to
-resume a task, and `$trellis-finish-work` to finish it. Repository rules in
-`AGENTS.md` override generic generated workflow instructions. The backend and
-frontend spec indexes link to the existing canonical docs. Journal/task
-auto-commit is disabled in `.trellis/config.yaml`; commits still follow R6.
+The user's model policy allows GPT-6.2 Sol High or above and requires Gemini
+4 Neon XHigh. The role configuration pins XHigh for both. Before dispatch,
+check the provider, model ID and effort for each seat, including workers inside
+Antigravity native Swarm and security reviews. Prefer the two different model
+families for major decisions and complex failures. Require provider/task
+evidence before counting a review. If an approved setting is unavailable or
+unverifiable, stop that dispatch and continue eligible independent work. The
+repo rule overrides inherited settings, dynamic model or effort selection and
+fallback described in generic pstack skills. The native override configures
+roles. Model enforcement depends on these explicit dispatch checks. Keep the
+development policy separate from the product's configurable runtime directory.
 
-Codex hook injection requires the user-level `features.hooks = true` setting
-and, on versions requiring hook review, approval of this repository's two
-hooks through `/hooks`. Installed hooks are declared in `.codex/hooks.json`.
-Until approved, use `$trellis-start` to load context explicitly. Do not copy
-another repository's hook trust hashes.
+### Slice, merge and deploy
 
-The accompanying `grill-me` skill from
-[mattpocock/skills](https://github.com/mattpocock/skills) is installed separately
-in the user's Codex skills directory, together with its `grilling` dependency.
-Use `$grill-me` for a requirements interview; these user-level skills are not
-bundled in this repository. New Codex turns can discover the installed skills.
+1. Take the next independent, reviewable slice. Verify observable behavior with
+   [$verify-proofbuddy](../.agents/skills/verify-proofbuddy/SKILL.md), then run
+   the affected package and UI regressions. If frontend source changed, build
+   and test the same embedded assets the release will serve. Update the
+   affected feature and the recorded evidence. Use the R6 commit format.
+2. Commit and push each accepted slice promptly to the development branch.
+   Open or update its PR to `main` when that slice is ready. Run focused checks
+   locally for interim changes and the full suite for release candidates,
+   compatibility changes or mandatory checks. Honor branch protection and
+   required review/CI. Keep existing PR and main triggers. Use the current
+   official Codex Security plugin for the defensive audit of the final source
+   and record the plugin version, immutable scope, disposition and gaps.
+3. Confirm the tested source and committed embedded UI match the exact merged
+   candidate. Validate any differences introduced by merging. Build its
+   host-architecture Hub, back up and verify SQLite, and preserve the previous
+   artifact. Deploy accepted product milestones to the authorized standard
+   site. Verify public build identity, health, active asset hashes and the
+   changed journey using the authorized scope. Record the tested rollback
+   boundary. See [deployment scope](deployment.md#default-deployment-scope).
+4. Keep requirements and boundaries in the roadmap and feature/ADR docs.
+   Record the latest verified commit, evidence links, live revision, outstanding
+   approvals and the next gate in the existing roadmap or review record.
+   Record limits such as fixture Bridges, read-only health checks or
+   unsupported targets. Keep credentials, unredacted traces and environment
+   secrets out of Git. Recover from these records and the live Git/T3 state
+   after a context change.
 
 ## Additional Administrators
 
@@ -55,8 +82,9 @@ to additional existing accounts, set the YAML-only `auth.admin_usernames` list
 in the Hub configuration, for example `admin_usernames: [operator]` under
 `auth`, then restart the Hub. The default is `[]`. Entries are trimmed and
 matched case-insensitively by exact username; empty entries are ignored.
-Only list intended existing accounts: the name also authorizes a future account
-created with that username. Remove an entry and restart to revoke its additional
+Provision intended administrator accounts through the operator CLI. Public
+registration reserves the configured administrator names. Remove an entry and
+restart to revoke its additional
 grant. Existing sessions use the new policy immediately; refresh the browser to
 reload administrator navigation. No password reset or Bridge upgrade is needed.
 
@@ -91,7 +119,7 @@ should list names and point here for detail.
 | `HUB_COOKIE_SECURE` | Force secure auth cookie | config `hub.cookie_secure` |
 | `HUB_BRIDGE_DOWNLOAD_URL` | Optional external CLI binary URL; `{os}` + `{arch}` select linux/darwin and amd64/arm64; legacy `{arch}`-only URLs stay Linux-only and literals Linux amd64-only; empty uses Hub downloads | config `hub.bridge_download_url` |
 | `HUB_BROWSER_LEASE_TTL` | How long Hub keeps a chat `sid` leased after the last browser WebSocket closes | config `hub.browser_lease_ttl` |
-| `JWT_SECRET` | JWT signing secret, 32+ bytes | config `auth.jwt_secret` |
+| `JWT_SECRET` | Private JWT signing secret, 32+ bytes. The shipped development key is accepted only in `dev` on a numeric loopback address | config `auth.jwt_secret` |
 | `HUB_USERNAME` | Bootstrap/default username | config `auth.bootstrap_username` |
 | `HUB_PASSWORD` | Bootstrap/default password | config `auth.bootstrap_password` |
 | `REGISTRATION_ENABLED` | Enable self-service registration; Turnstile remains required by default | config `auth.registration.enabled` |
@@ -119,10 +147,12 @@ should list names and point here for detail.
 | `BRIDGE_CWD` | Default workspace path for runner | config `bridge.cwd` |
 | `BRIDGE_RUNNER` | `echo`, `codex`, `codex-app-server`, or `acp` | config `bridge.runner` |
 | `BRIDGE_ACP_CLI` | ACP runner CLI selection: `claude` or `codex` | config `bridge.acp.cli` |
+| `BRIDGE_ACP_ANTIGRAVITY_ENABLED` | Enable the Antigravity ACP runtime for chat and supported durable collaboration on a review-required Bridge with agy 1.5.0+ | config `bridge.acp.antigravity_enabled` |
 | `BRIDGE_ACP_CLAUDE_COMMAND` | Command that launches the Claude Code ACP adapter | config `bridge.acp.claude_command` |
 | `BRIDGE_ACP_CODEX_COMMAND` | Command that launches the Codex ACP adapter | config `bridge.acp.codex_command` |
 | `BRIDGE_ACP_PREFER_NATIVE_RESUME` | Offer a local native `resume` command for ACP sessions | config `bridge.acp.prefer_native_resume` |
 | `BRIDGE_CODEX_PATH` | Codex CLI path used by Bridge | config `bridge.codex_path` |
+| `PROOFBUDDY_MCP_<NAME>` and `PROOFBUDDY_MCP_<NAME>_URL` | Bridge-service-only bearer value and exact HTTPS or loopback HTTP endpoint for a managed MCP entry | [Runtime asset sync](features/runtime-asset-sync.md) |
 | `BRIDGE_CLAUDE_PATH` | Claude Code CLI path used by orchestration | config `bridge.claude_path` |
 | `BRIDGE_MODEL` | Model argument for Codex runner | config `bridge.model` |
 | `BRIDGE_SANDBOX` | Codex sandbox policy | config `bridge.sandbox` |
@@ -143,7 +173,7 @@ cp configs/dev.yaml.example configs/dev.yaml
 # edit configs/dev.yaml: auth.jwt_secret must be 32+ bytes
 
 /usr/local/go/bin/go run . user --username admin --password 'change-me'
-/usr/local/go/bin/go run . enroll
+/usr/local/go/bin/go run . enroll --username admin
 # copy the printed token to bridge.token in configs/dev.yaml
 
 /usr/local/go/bin/go run . hub
@@ -162,6 +192,12 @@ Siteverify and rejects unavailable, expired, replayed, wrong-action, and
 wrong-hostname results before creating a user. Never commit the secret.
 
 ## MCP and Skill access
+
+Owned project knowledge and routing proposals also use the personal MCP entry.
+See [project knowledge](features/project-knowledge.md) and
+[default Assistant](features/default-assistant.md). For MCP servers and Skills
+that should run inside OpenCode on a private machine, see
+[runtime asset sync](features/runtime-asset-sync.md).
 
 The MCP entrypoint is part of Hub at `/mcp`; it does not require a separate MCP
 service. Hub remains inside the chosen LAN/VPN boundary. A submitting Codex or
@@ -182,7 +218,9 @@ SMTP connectivity test or delivery guarantee.
 After registration or account creation, the user follows this path:
 
 1. Connect the user's machine using **Settings → Add CLI endpoint**. The existing
-   Bridge enrollment token is separate from the personal MCP Token.
+   Bridge enrollment token is separate from the personal MCP Token. Removing a
+   machine revokes its enrollment and repair credentials. For re-enrollment, issue
+   a fresh token. [Machine deletion](features/delete-agent.md)
 2. Expand **Settings → Terminal & email** and choose Codex or Claude Code. The panel
    directly shows the complete generated MCP configuration, including the canonical
    `/mcp` URL and `Authorization: Bearer ...` header, under the label `proofbridge`.
@@ -328,16 +366,18 @@ and identity.
 `POST /api/bridge-tokens` returns `setupCommand` for the settings UI. It is a
 single copyable shell line that runs `/install.sh` and then starts the Bridge;
 `installCommand` and `connectCommand` are the same flow split into two commands
-for manual fallback. Users must run the generated command from the target
-workspace as the same OS user that runs Codex CLI and Claude Code. The connect
+for manual fallback. Run the generated command from the target
+workspace as the OS user whose Agent CLIs the Bridge will use. The connect
 command prefers a restartable `systemd --user` service, falls back to `nohup`
 when user systemd is not available, writes logs under
 `~/.codex-bridge/logs/`, and keeps a per-working-directory machine id under
 `~/.codex-bridge/machines/`. The setup command clears the per-directory log
-before starting, stops any existing same-directory user service, refuses to
-continue unless `codex` and `claude` are resolvable in the shell that runs the
-command, and only prints `ProofBuddy Bridge connected` after the Bridge logs
-`[bridge] connected`; otherwise it prints recent log lines for diagnosis. It
+before starting, stops any existing same-directory user service, and records
+resolved `codex` and `claude` paths when present. Current source permits
+registration with either or neither CLI. Runtime eligibility is determined
+separately from the connection. The command only prints
+`ProofBuddy Bridge connected` after the Bridge logs `[bridge] connected`;
+otherwise it prints recent log lines for diagnosis. It
 downloads the Bridge binary into a temporary file using bounded, backed-off
 resume attempts over HTTP/1.1, so transient TLS/edge interruptions do not
 replace the existing executable or restart the transfer from zero. It
@@ -380,6 +420,10 @@ exchange. Answers return to the live native CLI call in the same run; they are
 not saved as orchestration events. Unsupported CLI versions or permission modes
 are shown as unavailable in the orchestration workspace. See
 [native structured user input](features/native-structured-user-input.md).
+
+`scheduled-knowledge-review` defaults to `off`. Enabling the account
+capability allows the project owner to opt in for each project. See the
+[knowledge review contract](features/scheduled-knowledge-review.md).
 
 `official-codex-worker-models: all` permits native official Codex model catalog
 queries and per-worker model/effort overrides. The enhanced leading frontend

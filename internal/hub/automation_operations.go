@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
 	"github.com/tencent/codex-bridge/internal/rollout"
@@ -61,10 +62,14 @@ func writeOperationError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, req orchestrationCreateRequest, submissionID string) (store.OrchestrationRun, error) {
+	if len(req.RestartNativeTasks) != 0 {
+		return store.OrchestrationRun{}, &operationError{http.StatusBadRequest, "BAD_NATIVE_RECOVERY", "select a native task to restart during a follow-up to an existing run"}
+	}
 	response := &operationValidation{}
 	var w http.ResponseWriter = response
 	startReq := orchestrationStartRequest{
 		ExecutionMode:                req.ExecutionMode,
+		Template:                     req.Template,
 		NativeUserInputClientVersion: req.NativeUserInputClientVersion,
 		AgentID:                      req.AgentID,
 		Title:                        req.Title,
@@ -79,6 +84,7 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		MaxTurns:                     req.MaxTurns,
 		Files:                        req.Files,
 		WorkerProfiles:               nil,
+		ProjectTask:                  req.ProjectTask,
 	}
 	if user, err := s.store.UserByID(ctx, uid); err == nil {
 		startReq.PlanWorkspace = s.featureEnabled(rollout.FeatureOrchestrationPlanWorkspace, user)
@@ -104,6 +110,10 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
+	if caps, _ := s.pool.AgentCapabilities(agentID); normalized.Template != "" && !collaborationTemplateAvailable(caps, normalized.Template) {
+		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", errCollaborationTemplateUnavailable.Error())
+		return store.OrchestrationRun{}, response.failure()
+	}
 	if err := s.validateVerificationCapability(agentID, normalized.Profile, normalized.VerificationMode); err != nil {
 		serverutil.WriteError(w, http.StatusConflict, "VERIFICATION_CAPABILITY_UNAVAILABLE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
@@ -125,8 +135,8 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 	}
 	normalized.WorkerProfiles = profiles
 	files := orchestrationFileMeta(normalized.Files)
-	run, err := s.store.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
-		ExecutionMode: normalized.ExecutionMode, UserID: uid, AutomationSubmissionID: submissionID,
+	params := store.CreateOrchestrationRunParams{
+		ExecutionMode: normalized.ExecutionMode, Template: normalized.Template, UserID: uid, AutomationSubmissionID: submissionID,
 		AgentID:                 agentID,
 		Title:                   normalized.Title,
 		Mode:                    normalized.Mode,
@@ -140,12 +150,41 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		MaxTurns:                normalized.MaxTurns,
 		Files:                   files,
 		WorkerProfiles:          normalized.WorkerProfiles,
-	})
+		ProjectTask:             normalized.ProjectTask,
+	}
+	endpoint := store.OrchestrationRun{Template: normalized.Template, AgentID: agentID, UserID: uid}
+	durable := s.usesDurableOrchestrationGraph(endpoint, normalized)
+	var run store.OrchestrationRun
+	var event store.OrchestrationEvent
+	var graph store.OrchestrationTaskGraph
+	if durable {
+		payload := s.orchestrationStartPayload(ctx, endpoint, normalized, nil, false)
+		run, event, graph, err = s.store.CreateDurableOrchestrationRun(ctx, params, orchestrationUserPromptEvent("", normalized), func(runID string, promptSeq int64) (store.OrchestrationTaskGraphDefinition, error) {
+			payload.RunID, payload.PromptSeq = runID, promptSeq
+			return defineOrchestrationTaskGraph(payload)
+		})
+	} else {
+		// Project tasks always take the durable path and already hold this lock.
+		s.orchestrationInputMu.Lock()
+		defer s.orchestrationInputMu.Unlock()
+		run, err = s.store.CreateOrchestrationRun(ctx, params)
+	}
 	if err != nil {
+		if errors.Is(err, store.ErrOrchestrationAgentUnavailable) {
+			return store.OrchestrationRun{}, &operationError{http.StatusConflict, "AGENT_OFFLINE", "the selected machine is no longer available"}
+		}
+		if req.ProjectTask != nil && (errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrProjectArchived)) {
+			serverutil.WriteError(w, http.StatusConflict, "PROJECT_TASK_CHANGED", "the project task changed before execution was accepted")
+			return store.OrchestrationRun{}, response.failure()
+		}
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to create orchestration run")
 		return store.OrchestrationRun{}, response.failure()
 	}
-	if err := s.startOrchestration(ctx, run, normalized, nil, false); err != nil {
+	if durable {
+		s.publishDurableOrchestrationStart(ctx, run, event, graph)
+		return run, nil
+	}
+	if err := s.startOrchestration(ctx, run, normalized, nil, false, false); err != nil {
 		serverutil.WriteError(w, http.StatusConflict, "AGENT_OFFLINE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
@@ -159,6 +198,7 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	var w http.ResponseWriter = response
 	startReq := orchestrationStartRequest{
 		ExecutionMode:                req.ExecutionMode,
+		Template:                     run.Template,
 		NativeUserInputClientVersion: req.NativeUserInputClientVersion,
 		AgentID:                      req.AgentID,
 		Title:                        req.Title,
@@ -173,6 +213,33 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 		MaxTurns:                     req.MaxTurns,
 		Files:                        req.Files,
 		WorkerProfiles:               nil,
+	}
+	projectScope, err := s.projectTaskForContinuation(ctx, uid, run, req)
+	if err != nil {
+		return store.OrchestrationRun{}, err
+	}
+	if projectScope != nil {
+		startReq.ProjectTask = projectScope
+		startReq.CWD = projectScope.CWD
+		req.WorkerProfilePresetIDs = nil
+	}
+	if len(req.RestartNativeTasks) != 0 {
+		if err := s.validateNativeTaskRestarts(ctx, run, projectScope != nil, req.RestartNativeTasks); err != nil {
+			return store.OrchestrationRun{}, err
+		}
+		startReq.RestartNativeTasks = req.RestartNativeTasks
+	}
+	if req.Template != "" && req.Template != run.Template {
+		serverutil.WriteError(w, http.StatusBadRequest, "BAD_COLLABORATION_TEMPLATE", "follow-up must retain the original collaboration template")
+		return store.OrchestrationRun{}, response.failure()
+	}
+	if err := validateTemplateFollowUp(run, req); err != nil {
+		serverutil.WriteError(w, http.StatusBadRequest, "BAD_COLLABORATION_TEMPLATE", "follow-up must retain the original directory and participant configuration")
+		return store.OrchestrationRun{}, response.failure()
+	}
+	if run.Template != "" {
+		req.WorkerProfilePresetIDs = nil
+		startReq.CWD = run.CWD
 	}
 	// Execution policy belongs to the original run and cannot change on follow-up.
 	if req.ExecutionMode != "" && req.ExecutionMode != run.ExecutionMode {
@@ -248,6 +315,10 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
+	if caps, _ := s.pool.AgentCapabilities(agentID); normalized.Template != "" && !collaborationTemplateAvailable(caps, normalized.Template) {
+		serverutil.WriteError(w, http.StatusConflict, "ORCHESTRATION_CAPABILITY_UNAVAILABLE", errCollaborationTemplateUnavailable.Error())
+		return store.OrchestrationRun{}, response.failure()
+	}
 	if err := s.validateVerificationCapability(agentID, normalized.Profile, normalized.VerificationMode); err != nil {
 		serverutil.WriteError(w, http.StatusConflict, "VERIFICATION_CAPABILITY_UNAVAILABLE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
@@ -286,31 +357,29 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 		return store.OrchestrationRun{}, response.failure()
 	}
 	contextSummary := compactOrchestrationContext(run, events)
-	var claimed bool
-	if submissionID != "" {
-		claimed, err = s.store.ClaimAutomationRunForContinue(ctx, run.ID, uid, submissionID)
-	} else {
-		claimed, err = s.store.ClaimOrchestrationRunForContinue(ctx, run.ID)
-	}
-	if err != nil {
-		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to claim orchestration run")
-		return store.OrchestrationRun{}, response.failure()
-	}
-	if !claimed {
-		serverutil.WriteError(w, http.StatusConflict, "RUN_ACTIVE", "orchestration run is still active")
-		return store.OrchestrationRun{}, response.failure()
-	}
-	if err := s.store.UpdateOrchestrationRunSettings(ctx, run.ID, agentID, normalized.Mode, normalized.WorkerPair, normalized.FirstCLI, normalized.Profile, normalized.VerificationMode, normalized.CWD, normalized.NativeContextCompaction, normalized.MaxTurns, files); err != nil {
-		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration run")
-		return store.OrchestrationRun{}, response.failure()
-	}
-	if req.WorkerProfilePresetIDs != nil {
-		if err := s.store.SetOrchestrationWorkerProfiles(ctx, run.ID, normalized.WorkerProfiles); err != nil {
-			serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration worker profiles")
+	run.AgentID = agentID
+	durable := s.usesDurableOrchestrationGraph(run, normalized)
+	if !durable {
+		claimed, err := s.store.ClaimAutomationRunForContinue(ctx, run.ID, uid, submissionID)
+		if err != nil {
+			serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to claim orchestration run")
 			return store.OrchestrationRun{}, response.failure()
 		}
+		if !claimed {
+			serverutil.WriteError(w, http.StatusConflict, "RUN_ACTIVE", "orchestration run is still active")
+			return store.OrchestrationRun{}, response.failure()
+		}
+		if err := s.store.UpdateOrchestrationRunSettings(ctx, run.ID, agentID, normalized.Mode, normalized.WorkerPair, normalized.FirstCLI, normalized.Profile, normalized.VerificationMode, normalized.CWD, normalized.NativeContextCompaction, normalized.MaxTurns, files); err != nil {
+			serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration run")
+			return store.OrchestrationRun{}, response.failure()
+		}
+		if req.WorkerProfilePresetIDs != nil {
+			if err := s.store.SetOrchestrationWorkerProfiles(ctx, run.ID, normalized.WorkerProfiles); err != nil {
+				serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to update orchestration worker profiles")
+				return store.OrchestrationRun{}, response.failure()
+			}
+		}
 	}
-	run.AgentID = agentID
 	run.Mode = normalized.Mode
 	run.WorkerPair = normalized.WorkerPair
 	run.FirstCLI = normalized.FirstCLI
@@ -320,7 +389,28 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	run.CWD = normalized.CWD
 	run.MaxTurns = normalized.MaxTurns
 	run.Files = files
-	if err := s.startOrchestration(ctx, run, normalized, []string{contextSummary}, true); err != nil {
+	if durable {
+		normalized.DurableContinuation = &store.DurableOrchestrationContinuation{
+			Settings: run, SubmissionID: submissionID, ReplaceWorkerProfiles: req.WorkerProfilePresetIDs != nil,
+			WorkerProfiles: normalized.WorkerProfiles,
+		}
+	}
+	if err := s.startOrchestration(ctx, run, normalized, []string{contextSummary}, true, durable); err != nil {
+		if errors.Is(err, store.ErrOrchestrationRunActive) {
+			serverutil.WriteError(w, http.StatusConflict, "RUN_ACTIVE", err.Error())
+			return store.OrchestrationRun{}, response.failure()
+		}
+		if durable {
+			switch {
+			case projectScope != nil && (errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrProjectArchived)):
+				writeProjectWorkError(w, err)
+			case errors.Is(err, store.ErrConflict):
+				serverutil.WriteError(w, http.StatusConflict, "REQUEST_CONFLICT", "the saved request changed before this follow-up was accepted")
+			default:
+				serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to accept the durable follow-up")
+			}
+			return store.OrchestrationRun{}, response.failure()
+		}
 		serverutil.WriteError(w, http.StatusConflict, "AGENT_OFFLINE", err.Error())
 		return store.OrchestrationRun{}, response.failure()
 	}
@@ -329,4 +419,15 @@ func (s *Server) continueOrchestrationOperation(ctx context.Context, uid string,
 	run.Error = ""
 	run.FinishedAt = 0
 	return run, nil
+}
+
+func validateTemplateFollowUp(run store.OrchestrationRun, req orchestrationCreateRequest) error {
+	if run.Template == "" {
+		return nil
+	}
+	cwd := strings.TrimSpace(req.CWD)
+	if (cwd != "" && cwd != strings.TrimSpace(run.CWD) && cwd != run.RunCWD) || len(req.WorkerProfilePresetIDs) > 0 || len(req.WorkerProfileEfforts) > 0 || len(req.WorkerProfileModels) > 0 {
+		return errors.New("follow-up must retain the original directory and participant configuration")
+	}
+	return nil
 }

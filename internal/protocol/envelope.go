@@ -38,6 +38,8 @@ const (
 	TypeCLIConfigExport               = "cli_config_export"
 	TypeCLIConfigOfficialModels       = "cli_config_official_models"
 	TypeCLIConfigResult               = "cli_config_result"
+	TypeProjectHandoffProbe           = "project_handoff_probe"
+	TypeProjectHandoffProbeResult     = "project_handoff_probe_result"
 	TypeAgentShutdown                 = "agent_shutdown"
 	TypeError                         = "error"
 	TypeStatus                        = "status"
@@ -93,7 +95,10 @@ type RegisterPayload struct {
 	Instance       string              `json:"instance,omitempty"`
 	WorkingDirs    []string            `json:"workingDirs,omitempty"`
 	Capabilities   *BridgeCapabilities `json:"capabilities,omitempty"`
+	ConnectionMode string              `json:"connectionMode,omitempty"`
 }
+
+const BridgeConnectionModeMachine = "machine"
 
 type RegisteredPayload struct {
 	ManagedHandoff bool   `json:"managedHandoff,omitempty"`
@@ -101,8 +106,9 @@ type RegisteredPayload struct {
 }
 
 type HeartbeatPayload struct {
-	TS          int64    `json:"ts,omitempty"`
-	WorkingDirs []string `json:"workingDirs,omitempty"`
+	TS               int64             `json:"ts,omitempty"`
+	WorkingDirs      []string          `json:"workingDirs,omitempty"`
+	RuntimeDiscovery *RuntimeDiscovery `json:"runtimeDiscovery,omitempty"`
 }
 
 type AgentShutdownPayload struct {
@@ -122,14 +128,30 @@ type BridgeCapabilities struct {
 	NativeUserInput            map[string]NativeUserInputCapability `json:"nativeUserInput,omitempty"`
 	Metadata                   map[string]string                    `json:"metadata,omitempty"`
 	ACP                        *ACPCapability                       `json:"acp,omitempty"`
+	RuntimeDiscovery           *RuntimeDiscovery                    `json:"runtimeDiscovery,omitempty"`
 	DurableTaskGraph           bool                                 `json:"durableTaskGraph,omitempty"`
+	CollaborationTemplates     []string                             `json:"collaborationTemplates,omitempty"`
+	ProjectTasks               int                                  `json:"projectTasks,omitempty"`
+	ProjectHandoffCheck        int                                  `json:"projectHandoffCheck,omitempty"`
+	RuntimeAssetSync           int                                  `json:"runtimeAssetSync,omitempty"`
 	UsageLedger                bool                                 `json:"usageLedger,omitempty"`
 	ConfigSwitcher             *CLIConfigSwitcherCapability         `json:"configSwitcher,omitempty"`
+	// RuntimeMCPCredentialBinding requires local approval of the credential destination.
+	RuntimeMCPCredentialBinding bool `json:"runtimeMcpCredentialBinding,omitempty"`
 	// IsolatedWorkerProfiles confirms that this Bridge materializes orchestration
 	// slot presets into private native CLI homes. Older Bridges accepted the
 	// payload but used their legacy global configuration path instead.
 	IsolatedWorkerProfiles bool `json:"isolatedWorkerProfiles,omitempty"`
 }
+
+// RuntimeDiscovery describes known executable candidates visible to the Bridge
+// process. It does not establish authentication, compatibility or permission.
+type RuntimeDiscovery struct {
+	Version  int      `json:"version"`
+	Detected []string `json:"detected"`
+}
+
+const RuntimeDiscoveryVersion = 1
 
 // NativeUserInputCapability reports a tested orchestration adapter, not merely
 // the presence of a CLI binary or a wire protocol frame.
@@ -237,12 +259,19 @@ type BridgeCLICapability struct {
 	Execution       string `json:"execution,omitempty"`
 	BrowserApproval bool   `json:"browserApproval"`
 	ApprovalMode    string `json:"approvalMode,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
+
+const (
+	ChatRuntimeAntigravity = "antigravity"
+	ChatRuntimeOpenCode    = "opencode"
+)
 
 type OpenSessionPayload struct {
 	Sid            string `json:"sid"`
 	CWD            string `json:"cwd,omitempty"`
 	RemoteThreadID string `json:"remoteThreadId,omitempty"`
+	Runtime        string `json:"runtime,omitempty"`
 }
 
 type SessionOpenedPayload struct {
@@ -283,11 +312,12 @@ type SessionUpdatePayload struct {
 }
 
 type PromptCompletePayload struct {
-	Content        string          `json:"content,omitempty"`
-	Usage          json.RawMessage `json:"usage,omitempty"`
-	RemoteThreadID string          `json:"remoteThreadId,omitempty"`
-	RunID          string          `json:"runId,omitempty"`
-	PromptID       string          `json:"promptId,omitempty"`
+	Content          string          `json:"content,omitempty"`
+	ContentTruncated bool            `json:"contentTruncated,omitempty"`
+	Usage            json.RawMessage `json:"usage,omitempty"`
+	RemoteThreadID   string          `json:"remoteThreadId,omitempty"`
+	RunID            string          `json:"runId,omitempty"`
+	PromptID         string          `json:"promptId,omitempty"`
 	// NativeResumeID and NativeResumeCommand mirror SessionOpenedPayload so the
 	// browser can refresh the local-takeover command after a turn (the native id
 	// can become resolvable only once the CLI has written its rollout). Both are
@@ -297,10 +327,11 @@ type PromptCompletePayload struct {
 }
 
 type ErrorPayload struct {
-	Message  string `json:"message"`
-	Code     string `json:"code,omitempty"`
-	RunID    string `json:"runId,omitempty"`
-	PromptID string `json:"promptId,omitempty"`
+	Message  string          `json:"message"`
+	Code     string          `json:"code,omitempty"`
+	RunID    string          `json:"runId,omitempty"`
+	PromptID string          `json:"promptId,omitempty"`
+	Usage    json.RawMessage `json:"usage,omitempty"`
 }
 
 type ApprovalRequestPayload struct {
@@ -432,6 +463,11 @@ type UserInputSnapshotPayload struct {
 type OrchestrationStartPayload struct {
 	InputVersion                   int                             `json:"inputVersion,omitempty"`
 	ExecutionMode                  string                          `json:"executionMode,omitempty"`
+	Template                       string                          `json:"template,omitempty"`
+	NativeBinding                  *TaskNativeBinding              `json:"nativeBinding,omitempty"`
+	ProjectTask                    *ProjectTaskRef                 `json:"projectTask,omitempty"`
+	ProjectInputContext            string                          `json:"projectInputContext,omitempty"`
+	RestartNativeTasks             []string                        `json:"restartNativeTasks,omitempty"`
 	RunID                          string                          `json:"runId"`
 	Mode                           string                          `json:"mode"`
 	WorkerPair                     string                          `json:"workerPair,omitempty"`
@@ -496,6 +532,7 @@ type TaskPayload struct {
 	Name          string   `json:"name"`
 	Role          string   `json:"role"`
 	WorkerSlot    string   `json:"workerSlot,omitempty"`
+	Runtime       string   `json:"runtime,omitempty"`
 	PayloadDigest string   `json:"payloadDigest"`
 	Dependencies  []string `json:"dependencies,omitempty"`
 }
@@ -507,9 +544,57 @@ type TaskAttemptRef struct {
 	Name          string `json:"name,omitempty"`
 	Role          string `json:"role,omitempty"`
 	WorkerSlot    string `json:"workerSlot,omitempty"`
+	Runtime       string `json:"runtime,omitempty"`
 	Round         int    `json:"round,omitempty"`
 	MaxRounds     int    `json:"maxRounds,omitempty"`
 	PayloadDigest string `json:"payloadDigest"`
+}
+
+const (
+	CollaborationTemplateThreeRuntimes = "codex-claude-antigravity-v1"
+	OrchestrationAntigravitySlot       = "antigravity"
+)
+
+// TaskNativeBinding is an attempt-scoped continuation receipt. Hub transfers
+// it only between attempts of the same lane in successive graph generations.
+type TaskNativeBinding struct {
+	Runtime   string `json:"runtime"`
+	Slot      string `json:"slot"`
+	SessionID string `json:"sessionId"`
+	CWD       string `json:"cwd"`
+}
+
+const ProjectTaskContextVersion = 2
+
+type ProjectTaskRef struct {
+	TaskID             string `json:"taskId"`
+	RequirementVersion int    `json:"requirementVersion"`
+}
+
+type ProjectVerificationSnapshot struct {
+	Task               ProjectTaskRef `json:"task"`
+	PromptSeq          int64          `json:"promptSeq"`
+	GitHead            string         `json:"gitHead"`
+	SourceDigest       string         `json:"sourceDigest"`
+	ReviewerCommandIDs []string       `json:"reviewerCommandIds"`
+}
+
+func OrchestrationSlotCLI(template, slot string) string {
+	if template == CollaborationTemplateThreeRuntimes && slot == OrchestrationAntigravitySlot {
+		return ChatRuntimeAntigravity
+	}
+	return LegacyOrchestrationSlotCLI(slot)
+}
+
+func LegacyOrchestrationSlotCLI(slot string) string {
+	switch slot {
+	case "claude", "claude-a", "claude-b":
+		return "claude"
+	case "codex", "codex-a", "codex-b":
+		return "codex"
+	default:
+		return ""
+	}
 }
 
 type OrchestrationCancelPayload struct {
@@ -665,17 +750,19 @@ type TurnEndData struct {
 }
 
 type RunEndData struct {
-	CodexThreadID         string                 `json:"codexThreadId,omitempty"`
-	CodexThreadIDs        map[string]string      `json:"codexThreadIds,omitempty"`
-	ClaudeSessionID       string                 `json:"claudeSessionId,omitempty"`
-	ClaudeSessionIDs      map[string]string      `json:"claudeSessionIds,omitempty"`
-	WorkerPair            string                 `json:"workerPair,omitempty"`
-	NativeResume          []NativeResumeInfo     `json:"nativeResume,omitempty"`
-	CodexNativeResume     *NativeResumeInfo      `json:"codexNativeResume,omitempty"`
-	ClaudeNativeResume    *NativeResumeInfo      `json:"claudeNativeResume,omitempty"`
-	TerminalReason        string                 `json:"terminalReason,omitempty"`
-	VerifierVerdict       *VerifierVerdict       `json:"verifierVerdict,omitempty"`
-	CompletionObservation *CompletionObservation `json:"completionObservation,omitempty"`
+	ProjectVerification   *ProjectVerificationSnapshot `json:"projectVerification,omitempty"`
+	NativeBinding         *TaskNativeBinding           `json:"nativeBinding,omitempty"`
+	CodexThreadID         string                       `json:"codexThreadId,omitempty"`
+	CodexThreadIDs        map[string]string            `json:"codexThreadIds,omitempty"`
+	ClaudeSessionID       string                       `json:"claudeSessionId,omitempty"`
+	ClaudeSessionIDs      map[string]string            `json:"claudeSessionIds,omitempty"`
+	WorkerPair            string                       `json:"workerPair,omitempty"`
+	NativeResume          []NativeResumeInfo           `json:"nativeResume,omitempty"`
+	CodexNativeResume     *NativeResumeInfo            `json:"codexNativeResume,omitempty"`
+	ClaudeNativeResume    *NativeResumeInfo            `json:"claudeNativeResume,omitempty"`
+	TerminalReason        string                       `json:"terminalReason,omitempty"`
+	VerifierVerdict       *VerifierVerdict             `json:"verifierVerdict,omitempty"`
+	CompletionObservation *CompletionObservation       `json:"completionObservation,omitempty"`
 }
 
 // CompletionObservation is bounded private diagnostic state, never proof of

@@ -24,7 +24,12 @@ for (const cli of ['codex', 'claude']) {
 }
 assert.equal(label('codex', 'custom-worker'), 'Codex · custom-worker');
 assert.equal(label('claude', 'codex-b'), 'Codex B');
-const run = { id: 'identity', status: 'running', maxTurns: 2 };
+assert.equal(label('antigravity'), 'Antigravity');
+assert.equal(label('antigravity', 'antigravity'), 'Antigravity');
+assert.equal(label(undefined, 'antigravity'), 'Antigravity');
+assert.equal(label('antigravity', 'verifier:antigravity'), 'Antigravity · Verifier');
+assert.equal(label(undefined, 'verifier:antigravity'), 'Antigravity · Verifier');
+const run = { id: 'identity', status: 'running', maxTurns: 2, template: 'codex-claude-antigravity-v1' };
 const events = [
   { runId: 'other', kind: 'turn.start', turnId: 'first', cli: 'claude', turnStartData: { workerSlot: 'claude-b' }, seq: 1 },
   { runId: run.id, kind: 'turn.start', turnId: 'first', cli: 'codex', role: 'worker', task: { name: 'candidate-b' }, turnStartData: { workerSlot: 'codex-a' }, seq: 2 },
@@ -32,6 +37,8 @@ const events = [
   { runId: run.id, kind: 'turn.start', turnId: 'second', cli: 'codex', role: 'reviewer', task: { name: 'review', workerSlot: 'codex-a' }, seq: 4 },
   { runId: run.id, kind: 'turn.delta', turnId: 'second', cli: 'codex', role: 'reviewer', content: 'Review from the same participant', seq: 5 },
   { runId: run.id, kind: 'turn.delta', turnId: 'legacy', cli: 'claude', role: 'worker', task: { name: 'candidate-b' }, content: 'Legacy event without an instance', seq: 6 },
+  { runId: run.id, kind: 'turn.start', turnId: 'ag-review', cli: 'antigravity', role: 'reviewer', task: { name: 'review', workerSlot: 'antigravity', runtime: 'antigravity' }, seq: 7 },
+  { runId: run.id, kind: 'turn.delta', turnId: 'ag-review', cli: 'antigravity', role: 'reviewer', task: { name: 'review', workerSlot: 'antigravity', runtime: 'antigravity' }, content: 'Independent review from Antigravity ACP', seq: 8 },
 ];
 const before = JSON.stringify(events);
 const visible = visibleOrchestrationEvents(events, run.id, run, uiText.zh);
@@ -42,7 +49,15 @@ const review = visible.find((event) => event.content === 'Review from the same p
 assert.equal(review.workerSlot, 'codex-a');
 assert.equal(review.taskName, 'review');
 assert.equal(visible.find((event) => event.turnId === 'legacy').workerSlot, undefined);
+const antigravityReview = visible.find((event) => event.content === 'Independent review from Antigravity ACP');
+assert.equal(antigravityReview.cli, 'antigravity');
+assert.equal(antigravityReview.workerSlot, 'antigravity');
+assert.equal(antigravityReview.taskName, 'review');
 const groups = orchestrationTimelineGroups(orchestrationTimelineItems(visible, []), run, events);
 assert.equal(groups.find((group) => group.turnId === 'first').workerSlot, 'codex-a');
+const agGroup = groups.find((group) => group.turnId === 'ag-review');
+assert.equal(agGroup.cli, 'antigravity');
+assert.equal(agGroup.workerSlot, 'antigravity');
+assert.equal(agGroup.taskName, 'review');
 assert.equal(JSON.stringify(events), before, 'display enrichment cannot mutate persisted events');
-console.log('Participant identity: A/B, role changes, verifier isolation, missing slots and turn metadata passed.');
+console.log('Participant identity: A/B, Antigravity reviewer/verifier, role changes, verifier isolation, missing slots and turn metadata passed.');

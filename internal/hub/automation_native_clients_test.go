@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -132,15 +131,10 @@ func TestAutomationNativeMCPClients(t *testing.T) {
 			if item.Name != "proofbridge" {
 				continue
 			}
-			names := make([]string, 0, len(item.Tools))
-			for name := range item.Tools {
-				names = append(names, name)
+			if len(item.Tools) != 24 || item.Tools["proofbridge_search_project_knowledge"] == nil || item.Tools["proofbridge_get_context"] == nil {
+				t.Fatalf("native Codex discovered %d tools, expected all 24 public tools including project knowledge search", len(item.Tools))
 			}
-			sort.Strings(names)
-			if len(names) != 20 || !strings.Contains(strings.Join(names, ","), "proofbridge_get_context") {
-				t.Fatalf("native Codex discovered %d tools, expected the 20 public tools", len(names))
-			}
-			t.Logf("native Codex initialized ProofBuddy and discovered all %d tools", len(names))
+			t.Logf("native Codex initialized ProofBuddy and discovered all %d tools", len(item.Tools))
 			return
 		}
 		t.Fatal("native Codex did not report the configured proofbridge server")

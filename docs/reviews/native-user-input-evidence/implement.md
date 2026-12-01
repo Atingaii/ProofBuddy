@@ -91,7 +91,7 @@
 - [ ] `CGO_ENABLED=0 /usr/local/go/bin/go build -ldflags "-s -w" -o <本次临时目录>/codex-bridge .`；避免覆盖已有 bin 中用户产物。
 - [ ] R7 顺序核查 AGENTS、architecture、code-map、dev-workflow、ADR/feature、change-impact，以及设置变化涉及的 README / README.zh-CN。
 - [ ] `make doc-lint`；区分本任务引入与已有警告。
-- [ ] Trellis check 审核实现与契约，修复实际问题后才宣告通过。不运行 Android 门禁。
+- [ ] 独立审核实现与契约并修复确认的问题。验收范围为桌面与后端。
 - [ ] 清理本次创建的探针、临时 runtime home、截图和验证二进制；保留测试证据、文档与交付资源。
 
 ## 交付与停止点

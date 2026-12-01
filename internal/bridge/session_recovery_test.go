@@ -190,7 +190,7 @@ func TestChatPromptEvidenceBoundsContentAndTools(t *testing.T) {
 	const contentLimit = 257
 	evidence := newChatPromptEvidence(contentLimit)
 	evidence.observe(RunnerUpdate{Delta: strings.Repeat("界", contentLimit)})
-	if len(evidence.content) > contentLimit || strings.ToValidUTF8(evidence.contentText(), "") != evidence.contentText() {
+	if len(evidence.content) > contentLimit || strings.ToValidUTF8(evidence.contentText(), "") != evidence.contentText() || !evidence.truncated {
 		t.Fatalf("content evidence is not bounded valid UTF-8: %d bytes", len(evidence.content))
 	}
 	for index := 0; index < chatEvidenceToolLimit+3; index++ {
@@ -214,8 +214,8 @@ func TestSessionPromptPreservesTerminalContentToConfiguredLimit(t *testing.T) {
 		},
 	}}
 	envelopes := runScriptedChatPrompt(t, runner, "long reply")
-	if got := findPromptComplete(t, envelopes).Content; got != terminal {
-		t.Fatalf("terminal content length = %d, want %d", len(got), len(terminal))
+	if got := findPromptComplete(t, envelopes); got.Content != terminal || got.ContentTruncated {
+		t.Fatalf("terminal content length = %d, want %d, clipped = %t", len(got.Content), len(terminal), got.ContentTruncated)
 	}
 }
 

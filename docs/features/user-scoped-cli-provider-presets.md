@@ -75,6 +75,9 @@
 - A preset created on machine A appears for machine B owned by the same user.
 - Machine B can apply or bind a vault-backed preset even while machine A is
   offline; the API key is never returned to browser responses.
+- A saved credential is reusable at the preset's provider origin. An edit or
+  test for a different origin requires re-entering the API key. Bridge probes
+  preserve that boundary when following redirects.
 - Presets never appear for another user.
 - Applying or resetting on one machine does not change another machine's active
   marker.

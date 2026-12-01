@@ -157,6 +157,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.isAdminUsername(username) {
+		serverutil.WriteError(w, http.StatusConflict, "USERNAME_TAKEN", "username is already registered")
+		return
+	}
 	user, err := s.store.CreateUser(r.Context(), username, req.Password)
 	if errors.Is(err, store.ErrConflict) {
 		serverutil.WriteError(w, http.StatusConflict, "USERNAME_TAKEN", "username is already registered")

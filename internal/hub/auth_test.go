@@ -98,10 +98,93 @@ func TestAuthRateLimit(t *testing.T) {
 	t.Parallel()
 
 	s, _ := newAuthTestServer(t)
-	for i := 0; i < loginRateLimitMax; i++ {
+	for i := 0; i < loginRateLimitMax/2; i++ {
 		login(t, s, map[string]string{"username": "admin", "password": "wrong"}, http.StatusUnauthorized)
 	}
 	login(t, s, map[string]string{"username": "admin", "password": "wrong"}, http.StatusTooManyRequests)
+	otherClient := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"admin","password":"secret12345"}`))
+	otherClient.RemoteAddr = "198.51.100.20:41234"
+	response := httptest.NewRecorder()
+	s.ServeHTTP(response, otherClient)
+	if response.Code != http.StatusOK || len(response.Result().Cookies()) == 0 {
+		t.Fatalf("one client exhausted another client's login: %d", response.Code)
+	}
+}
+
+func TestRateLimiterBoundsRetainedBuckets(t *testing.T) {
+	t.Parallel()
+	var s Server
+	for i := range maxRateBuckets {
+		if !s.loginRates.users.take(fmt.Sprintf("account-%d", i), 1, time.Hour) {
+			t.Fatalf("bucket %d denied before capacity", i)
+		}
+	}
+	if !s.loginRates.users.take("new-account", 1, time.Hour) || len(s.loginRates.users.entries) != maxRateBuckets {
+		t.Fatal("the bounded login limiter could not admit a new account")
+	}
+	if s.loginRates.users.take(fmt.Sprintf("account-%d", maxRateBuckets-1), 1, time.Hour) {
+		t.Fatal("an active account lost its existing limit")
+	}
+	if !s.claimAutomationMailTest("new-account") || !s.registerRates.users.take("new-account", 1, time.Hour) {
+		t.Fatal("login traffic exhausted a separate limiter")
+	}
+	for i := range maxRateBuckets + 1 {
+		s.cliConfigRates.take(fmt.Sprintf("machine-%d", i), 1, time.Hour)
+	}
+	if s.claimAutomationMailTest("new-account") {
+		t.Fatal("model configuration reset the test-mail allowance")
+	}
+}
+
+func TestLoginRateLimitBindsTheUsernameAcrossAddresses(t *testing.T) {
+	t.Parallel()
+	var s Server
+	for i := 0; i <= loginRateLimitMax; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+		req.RemoteAddr = fmt.Sprintf("192.0.2.%d:41234", i+1)
+		if got, want := s.allowAuthAttempt(req, "login", "fixture-account", loginRateLimitMax, authRateLimitWindow), i < loginRateLimitMax; got != want {
+			t.Fatalf("username budget on request %d = %t, want %t", i, got, want)
+		}
+	}
+}
+
+func TestAuthAddressUsesLoopbackProxyOnly(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+	req.RemoteAddr = "198.51.100.10:41234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.20")
+	if got := authClientIP(req); got != "198.51.100.10" {
+		t.Fatalf("direct client address = %s", got)
+	}
+	req.RemoteAddr = "127.0.0.1:41234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.30, 198.51.100.20")
+	if got := authClientIP(req); got != "198.51.100.20" {
+		t.Fatalf("proxied client address = %s", got)
+	}
+	req.Header.Add("X-Forwarded-For", "198.51.100.40")
+	if got := authClientIP(req); got != "198.51.100.40" {
+		t.Fatalf("client address from final proxy field = %s", got)
+	}
+}
+
+func TestShareCredentialsAreMaskedInAccessLogPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/share/", "/api/public/shares/", "/api/shares/"} {
+		if got := requestLogPath(path + "fixture-share-id"); got != path+"[REDACTED]" {
+			t.Fatalf("logged path = %q", got)
+		}
+	}
+	if got := requestLogPath("/api/sessions"); got != "/api/sessions" {
+		t.Fatalf("ordinary path = %q", got)
+	}
+	for input, expected := range map[string]string{
+		"/./share/fixture-share-id/":     "/share/[REDACTED]",
+		"/api//public/shares/fixture-id": "/api/public/shares/[REDACTED]",
+	} {
+		if got := requestLogPath(input); got != expected {
+			t.Errorf("logged path = %q, want %q", got, expected)
+		}
+	}
 }
 
 func TestRegistrationRequiresTurnstileAndCreatesSignedInUser(t *testing.T) {
@@ -137,7 +220,8 @@ func TestRegistrationRequiresTurnstileAndCreatesSignedInUser(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/register", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("CF-Connecting-IP", "198.51.100.9")
+	req.RemoteAddr = "127.0.0.1:41234"
+	req.Header.Set("X-Forwarded-For", "198.51.100.9")
 	rr := httptest.NewRecorder()
 	s.httpSrv.Handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -277,6 +361,26 @@ func TestRegistrationWithoutTurnstileCreatesSignedInUser(t *testing.T) {
 	}
 }
 
+func TestPublicRegistrationReservesAdministratorNames(t *testing.T) {
+	t.Parallel()
+	s, st := newAuthTestServer(t)
+	s.cfg.Auth.Registration.Enabled = true
+	s.cfg.Auth.Registration.RequireTurnstile = false
+	s.cfg.Auth.BootstrapUsername = "bootstrap-operator"
+	s.cfg.Auth.AdminUsernames = []string{" Additional-Operator "}
+
+	for _, username := range []string{"bootstrap-operator", "additional-operator"} {
+		body := register(t, s, map[string]string{"username": username, "password": "long-password"}, http.StatusConflict)
+		if body["code"] != "USERNAME_TAKEN" {
+			t.Fatalf("registration error for %q = %#v", username, body)
+		}
+		if _, err := st.UserByUsername(context.Background(), username); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("reserved name %q must remain unprovisioned: %v", username, err)
+		}
+	}
+	register(t, s, map[string]string{"username": "member", "password": "long-password"}, http.StatusCreated)
+}
+
 func TestAuthenticatedChatRoutesAreUserIsolated(t *testing.T) {
 	t.Parallel()
 
@@ -307,6 +411,41 @@ func TestAuthenticatedChatRoutesAreUserIsolated(t *testing.T) {
 	if created["session"] == nil {
 		t.Fatalf("normal user could not create owned chat session: %#v", created)
 	}
+	sid := created["session"].(map[string]any)["id"].(string)
+	const originalThreadID = "persisted-native-thread-a"
+	if err := s.updateSessionRemoteThreadBySID(ctx, sid, originalThreadID); err != nil {
+		t.Fatal(err)
+	}
+	loaded := authJSONRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+sid, cookieA, nil, http.StatusOK)["session"].(map[string]any)
+	if loaded["id"] != sid || loaded["agentId"] != agentA.ID || loaded["remoteThreadId"] != originalThreadID {
+		t.Fatalf("unexpected exact session lookup: %#v", loaded)
+	}
+	ownedIDs := []string{sid}
+	for range 100 {
+		session, err := st.CreateSession(ctx, userA.ID, agentA.ID, "Another owned session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownedIDs = append(ownedIDs, session.ID)
+	}
+	recent := authJSONRequestWithCookie(t, s, http.MethodGet, "/api/sessions", cookieA, nil, http.StatusOK)["sessions"].([]any)
+	if len(recent) != 100 {
+		t.Fatalf("recent list has %d sessions, want 100", len(recent))
+	}
+	recentIDs := make(map[string]bool, len(recent))
+	for _, item := range recent {
+		recentIDs[item.(map[string]any)["id"].(string)] = true
+	}
+	for _, id := range ownedIDs {
+		if !recentIDs[id] {
+			result := authJSONRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+id, cookieA, nil, http.StatusOK)["session"].(map[string]any)
+			if result["id"] != id {
+				t.Fatalf("returned another session for an off-list chat: %#v", result)
+			}
+		}
+	}
+	authRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+sessionB.ID, cookieA, http.StatusNotFound)
+	authRequestWithCookie(t, s, http.MethodGet, "/api/sessions/missing", cookieA, http.StatusNotFound)
 	authRequestWithCookie(t, s, http.MethodGet, "/api/sessions/"+sessionB.ID+"/messages", cookieA, http.StatusNotFound)
 	authJSONRequestWithCookie(t, s, http.MethodPost, "/api/sessions", cookieA, map[string]string{"agentId": agentB.ID, "title": "stolen"}, http.StatusBadRequest)
 	wsReq := httptest.NewRequest(http.MethodGet, "/ws/chat?sid="+sessionB.ID, nil)
@@ -824,6 +963,26 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 		},
 	}
 	s.pool.RegisterAgent(conn)
+	session, err := st.CreateSession(ctx, user.ID, agent.ID, "Active chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := st.CreateRun(ctx, session.ID, "unfinished")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := createOrchestrationRun(t, st, user.ID, agent.ID)
+	graph := createHubTaskGraph(t, st, run)
+	if _, _, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, ""); err != nil || !claimed {
+		t.Fatalf("claim graph task: claimed=%v err=%v", claimed, err)
+	}
+	waitingRun := createOrchestrationRun(t, st, user.ID, agent.ID)
+	createHubTaskGraph(t, st, waitingRun)
+	removingRun := createOrchestrationRun(t, st, user.ID, agent.ID)
+	createHubTaskGraph(t, st, removingRun)
+	if _, _, err := st.RequestDeleteOrchestrationRun(ctx, removingRun.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	cookie := loginCookie(t, s, map[string]string{"username": "worker", "password": "abc1234567"})
 	authRequestWithCookie(t, s, http.MethodDelete, "/api/agents/"+agent.ID, cookie, http.StatusOK)
@@ -845,6 +1004,38 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 	}
 	if s.pool.AgentOnline(agent.ID) {
 		t.Fatal("deleted agent still marked online")
+	}
+	closedChat, err := st.RunByID(ctx, chat.ID)
+	if err != nil || closedChat.Status != store.RunFailed {
+		t.Fatalf("deletion left the chat active: %+v, %v", closedChat, err)
+	}
+	closedRun, err := st.OrchestrationRunByID(ctx, run.ID, user.ID)
+	if err != nil || closedRun.Status != store.OrchestrationFailed {
+		t.Fatalf("deletion left the orchestration active: %+v, %v", closedRun, err)
+	}
+	closedGraph, err := st.TaskGraphByRun(ctx, run.ID)
+	if err != nil || closedGraph.Status != store.TaskGraphUnknown || closedGraph.Tasks[0].Status != store.TaskUnknown {
+		t.Fatalf("deletion lost the uncertain graph outcome: %+v, %v", closedGraph, err)
+	}
+	waitingGraph, err := st.TaskGraphByRun(ctx, waitingRun.ID)
+	if err != nil || waitingGraph.Status != store.TaskGraphBlocked || waitingGraph.Tasks[0].Status != store.TaskBlocked {
+		t.Fatalf("deletion left a graph ready for dispatch: %+v, %v", waitingGraph, err)
+	}
+	waitingRun, err = st.OrchestrationRunByID(ctx, waitingRun.ID, user.ID)
+	if err != nil || waitingRun.Status != store.OrchestrationFailed {
+		t.Fatalf("deletion left the waiting run active: %+v, %v", waitingRun, err)
+	}
+	if _, err := st.OrchestrationRunByIDAnyUser(ctx, removingRun.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("machine settlement postponed an explicit run removal: %v", err)
+	}
+	if _, err := st.TaskGraphByRun(ctx, removingRun.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("machine settlement left the removed run's graph: %v", err)
+	}
+	browser := &BrowserConn{wsSender: wsSender{send: make(chan protocol.Envelope, 2), done: make(chan struct{})}}
+	s.handleBrowserEnvelope(httptest.NewRequest(http.MethodGet, "/ws", nil), user.ID, session, browser,
+		protocol.MustEnvelope(protocol.TypePrompt, session.ID, protocol.PromptPayload{PromptID: "after-deletion", Content: "Continue"}))
+	if _, err := st.RunByPromptID(ctx, session.ID, "after-deletion"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("existing chat socket created a run after machine deletion: %v", err)
 	}
 }
 

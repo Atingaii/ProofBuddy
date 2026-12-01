@@ -3,6 +3,58 @@
 This is the single overview for runtime architecture. Detailed rationale lives
 in ADRs; implementation paths live in [docs/code-map.md](code-map.md).
 
+The planned multi-agent expansion is tracked in
+[ADR 034](adr/034-machine-runtime-and-task-boundaries.md) and the
+[implementation plan](features/proofbuddy-multi-agent-roadmap.md).
+Bridge registration and heartbeat can report a
+[passive runtime inventory](features/native-runtime-discovery.md).
+It is separate from the capabilities that allow a runtime to execute work.
+The [chat turn usage contract](features/chat-turn-usage.md) binds new Codex
+app-server counters to the native turn and reads them from the owning chat's
+terminal runs. Unattributed history remains available with unknown usage.
+An explicitly selected [chat runtime](adr/035-chat-runtime-binding.md) stays
+bound to its session. Optional Antigravity and OpenCode ACP adapters can run
+alongside the existing default runner on the same Bridge.
+The [machine-scoped connection](features/machine-scoped-registration.md) keys
+opt-in installations by Hub origin and account and preserves the previous
+directory-based registrations.
+The versioned [collaboration template](adr/036-collaboration-template-bindings.md)
+uses the durable graph for Codex and Claude implementation and Antigravity
+review. Each graph lane restores its last confirmed native binding. Review
+evidence keeps the structured exit code and actual ACP prompt usage.
+Explicit recovery can recreate a selected task's native context in the same
+public run. On project reviews, stateless verifiers receive the complete frozen
+requirements and approved sources. See [ADR 042](adr/042-native-lane-recovery-and-audit-input.md).
+[Project work](features/project-work.md) binds an owned machine directory,
+immutable requirement revisions, task prompts and delivery evidence to the
+same account. The Hub stores the user's explicit acceptance separately from
+the Bridge's verification result.
+[Cross-machine delivery preflight](features/cross-machine-delivery-preflight.md)
+asks two owned Bridge connections to inspect a pinned accepted commit through
+versioned reverse WebSocket frames. Each Bridge reads local Git metadata and
+objects in its advertised project directory. The Hub compares the repository
+identities and trees without creating a run or changing the SQLite schema.
+[Knowledge revisions and task context](features/project-knowledge.md) keep
+approved sources, the requirement revision and the exact snapshot used by each
+new task instruction. [Scheduled knowledge review](features/scheduled-knowledge-review.md)
+stores bounded review scans and their proposals in SQLite. An explicit approval
+rechecks the source and writes a new immutable version in the same transaction.
+Resumable native lanes receive changes from their own
+previous successful instruction. [Default Assistant](features/default-assistant.md)
+reuses an owned chat session and records user-adopted task proposals.
+The durable graph, accepted prompt, and any project snapshot or Assistant
+receipt commit together before dispatch. See [ADR 041](adr/041-atomic-durable-prompt-dispatch.md).
+Project task requests can carry a retry key. The Hub writes its receipt in the
+same transaction and reads delivery eligibility from the current review evidence.
+See [ADR 043](adr/043-project-task-submission-receipts.md) and [Project work](features/project-work.md).
+[Action Inbox](features/action-inbox.md) projects live native interactions and
+project deliveries into one account-scoped view.
+[Runtime asset sync](features/runtime-asset-sync.md) sends OpenCode-compatible
+MCP and Skill configuration to an owned machine. The Bridge materializes the
+files and resolves credential references from its local environment. Hub sends
+credential-bearing revisions only to a connection that reports local endpoint
+binding. Bridge requires an exact match with the locally approved MCP address.
+
 Implemented on the MCP feature branch and running locally at `http://127.0.0.1:8088`; laboratory/VPN and public production deployment remain unverified: [MCP + Skill access and task email](features/mcp-skill-task-notifications.md), [ADR-029](adr/029-hub-mcp-and-submission-notifications.md). User-owned Bridges retain workspace execution; Hub adds an authenticated automation entry and submission-level notification outbox. [The local validation record](reviews/proofbridge-mcp-local-validation.md) separates code checks, client calls, Skill loading, proof results and mail delivery. [The source audit](reviews/proofbridge-mcp-current-state.md) records historical wording that must not be mistaken for current implementation facts.
 
 Recommended Skill installation downloads the installer and assets from a fixed
@@ -20,9 +72,11 @@ returns enabled keys in `user.features`; browser code never determines rollout
 membership itself. See [ADR-010](adr/010-user-feature-rollouts.md).
 
 Administrator authorization, user metadata, and administrator rollout membership
-share `internal/hub/server.go:isAdminUser`: the bootstrap administrator plus the
+share `internal/hub/server.go:isAdminUsername`: the bootstrap administrator plus the
 optional `auth.admin_usernames` allowlist. See
 [ADR-018](adr/018-additional-administrator-usernames.md).
+Public registration uses the same predicate to reserve these names for
+operator provisioning.
 
 The Hub owns the reviewed, CLI-scoped model reasoning and Claude-context policy
 in `internal/hub/model_catalog.go`; it resolves immutable saved-preset and
@@ -55,6 +109,8 @@ heartbeat windows (and at least 90 seconds). Chat reconnect in
 `frontend/src/app/pages/Workspace.tsx:connectWS` keeps the same `sid`, reloads
 persisted messages/runs, and receives any in-flight assistant buffer from
 `internal/hub/ws_browser.go:handleBrowserWS`.
+The Bridge can signal a bounded transcript in `prompt_complete`. The Hub
+validates the turn identity and sends browsers the same completion it stores.
 
 For orchestration, a transient reverse Bridge WebSocket loss is transport state,
 not task cancellation. `internal/bridge/client.go:connectOnce` detaches the
@@ -69,6 +125,12 @@ failed connection attempts retain bounded exponential backoff with jitter. See
 The event-history endpoint returns an authoritative earlier-page indicator, and
 a terminal offline error records the bounded transport close reason. See
 [orchestration history and terminal reasons](features/orchestration-history-and-terminal-reasons.md).
+
+The private Bridge supplies a scoped environment to native CLI and local
+helper processes. Managed MCP credentials stay in the Bridge service and go
+only to the matching adapter configuration. Bridge-owned uploads and proof
+archive extraction are limited to an existing directory under the bound
+workspace. [Workspace boundary](features/strict-workspace-auto-execute.md)
 
 CLI endpoints created with the review-required profile use
 `internal/bridge/appserver_runner.go` instead of `codex exec --json` for Codex
@@ -633,6 +695,9 @@ restart reason and a `run.error` conclusion event, and `canceling` runs settle
 as `canceled`. Follow-up prompts claim a terminal run back to `running`
 atomically (`store.ClaimOrchestrationRunForContinue`), so two concurrent
 continues cannot double-start the same run on the Bridge.
+Explicit [machine deletion](features/delete-agent.md) commits the soft delete,
+credential revocation and active work settlement in the same transaction. Hub
+serializes this transition with task admission and persistence.
 
 Chat session isolation:
 
@@ -641,6 +706,9 @@ Chat session isolation:
 3. Switching agents closes the active chat WebSocket and restores that agent's
    remembered session from `codexBridge.activeSessionByAgent`.
 4. Sending from an empty agent space creates a new session for that agent.
+5. A direct chat link resolves the exact session through the owner-scoped
+   `GET /api/sessions/{sid}` when it is outside the recent list. An unresolved
+   link keeps chat submission disabled. [Chat sessions](features/agent-scoped-chat-sessions.md)
 
 ## Authentication And User Isolation
 
@@ -681,6 +749,28 @@ to user-scoped mutation APIs. See
 
 ## Storage
 
+The Hub stores `project_schedules` and `project_schedule_occurrences` in
+SQLite. The due-slot transaction advances the schedule and keeps the pending
+occurrence identity for task receipt recovery. The dispatcher reuses the
+existing project task run and checks the authorized requirement version before
+accepting its instruction. [ADR 044](adr/044-project-automation-occurrences.md)
+
+Each account can pause new project schedule dispatch. The Hub orders policy
+changes with acceptance of scheduled instructions. Existing receipts can still
+be reconciled, and other accounts continue dispatching.
+[ADR 046](adr/046-workspace-project-dispatch-policy.md)
+
+A schedule that is paused by a blocked occurrence records that occurrence ID
+in the same transaction. Inbox reuses the recorded cause and shows current
+offline retry state. Manual edits clear the recorded cause, and occurrence
+history remains available in the owning project.
+[Action Inbox](features/action-inbox.md)
+
+The Hub lists knowledge candidates from owned, accepted project deliveries.
+`project_delivery_knowledge_decisions` records the source delivery, decision
+and resulting knowledge entry. Approval and the first approved knowledge
+version are written in one SQLite transaction. [ADR 045](adr/045-delivery-knowledge-candidates.md)
+
 The Hub also exposes personal automation through the official MCP Go SDK's
 stateless Streamable HTTP adapter at `/mcp`. Per-request bearer verification
 is separate from browser cookies and Bridge enrollment. Both browser and MCP
@@ -706,7 +796,7 @@ canonical configuration contract remains in [the development workflow](dev-workf
 
 `POST /api/automation/mail/test` is a browser-account operation in
 `internal/hub/automation_mail_test_send.go:handleAutomationMailTest`, separate
-from the 20 MCP tools. It sends fixed content only to the current user's saved
+from the MCP tools. It sends fixed content only to the current user's saved
 email, rejects custom recipients or text, limits each user to one attempt per
 minute and bounds SMTP work to at most 15 seconds. A successful response means
 SMTP accepted the message; it does not prove inbox delivery. See
@@ -772,6 +862,8 @@ SQLite tables:
   (bounded scheduling, dependency state, planner/plan-reviewer/worker roles,
   identity, retry lineage, and evidence)
 - `conversation_shares`
+- `project_dispatch_policies` (account-wide pause and policy revision)
+- `project_delivery_knowledge_decisions` (accepted delivery, decision, and resulting knowledge entry)
 - `cli_config_presets` (user-scoped provider metadata plus an encrypted-at-rest
   credential vault value)
 - `cli_config_preset_credentials` (per-Bridge API-key envelopes materialized

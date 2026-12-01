@@ -7,8 +7,9 @@ const orchestration = readFileSync(new URL('./src/app/pages/OrchestrationWorkspa
 const overview = readFileSync(new URL('./src/app/pages/AdminUsagePage.tsx', import.meta.url), 'utf8');
 const detail = readFileSync(new URL('./src/app/pages/AdminUserUsagePage.tsx', import.meta.url), 'utf8');
 
-assert.match(app, /path\.startsWith\('\/admin'\) && !user\.isAdmin/);
-assert.match(app, /if \(!user\.isAdmin\) return null;/);
+assert.match(app, /const path = routeUrl\.split\(\/\[\?#\]\/, 1\)\[0\];/);
+assert.match(app, /if \(!booting && user && path\.startsWith\('\/admin'\) && !user\.isAdmin\)\s*\{[\s\S]{0,160}?window\.history\.replaceState\(\{\}, '', '\/'\);/);
+assert.match(app, /else if \(path\.startsWith\('\/admin'\)\)\s*\{\s*if \(!user\.isAdmin\) return null;/);
 assert.match(app, /\/admin\\\/usage\\\/users/);
 assert.match(workspace, /user\.isAdmin && <Button[\s\S]{0,400}?navigate\('\/admin\/usage'\)/);
 assert.match(orchestration, /user\.isAdmin && <Button[\s\S]{0,400}?navigate\('\/admin\/usage'\)/);

@@ -61,25 +61,28 @@ func TestAutomationGetInteractionsUsesReadOnlySnapshots(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	go func() { value, err := s.automationGetInteractions(ctx, uid, run.ID); done <- reply{value, err} }()
-	select {
-	case frame := <-bridge.send:
-		query, err := protocol.Decode[protocol.ApprovalSyncPayload](frame)
-		if err != nil || frame.Type != protocol.TypeApprovalSync || len(query.Pending) != 0 || query.InstanceID != "" {
-			t.Fatalf("R query carries write state: %s", frame.Payload)
+	for range 2 {
+		select {
+		case frame := <-bridge.send:
+			switch frame.Type {
+			case protocol.TypeApprovalSync:
+				query, err := protocol.Decode[protocol.ApprovalSyncPayload](frame)
+				if err != nil || len(query.Pending) != 0 || query.InstanceID != "" {
+					t.Fatalf("approval query carries write state: %s", frame.Payload)
+				}
+				s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeApprovalSnapshot, "", protocol.ApprovalSnapshotPayload{RunID: run.ID, SyncID: query.SyncID, InstanceID: "instance", Requests: []protocol.ApprovalRequestPayload{}}))
+			case protocol.TypeUserInputSync:
+				query, err := protocol.Decode[protocol.UserInputSyncPayload](frame)
+				if err != nil || query.ClientVersion != 3 || len(query.PendingSubmissions) != 0 || query.InstanceID != "" {
+					t.Fatalf("question query carries write state: %s", frame.Payload)
+				}
+				s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeUserInputSnapshot, "", protocol.UserInputSnapshotPayload{RunID: run.ID, SyncID: query.SyncID, InstanceID: "instance", Requests: []protocol.UserInputRequestPayload{}}))
+			default:
+				t.Fatalf("unexpected snapshot request type: %s", frame.Type)
+			}
+		case <-ctx.Done():
+			t.Fatal("both snapshot queries must be dispatched")
 		}
-		s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeApprovalSnapshot, "", protocol.ApprovalSnapshotPayload{RunID: run.ID, SyncID: query.SyncID, InstanceID: "instance", Requests: []protocol.ApprovalRequestPayload{}}))
-	case <-ctx.Done():
-		t.Fatal("approval query not dispatched")
-	}
-	select {
-	case frame := <-bridge.send:
-		query, err := protocol.Decode[protocol.UserInputSyncPayload](frame)
-		if err != nil || frame.Type != protocol.TypeUserInputSync || query.ClientVersion != 3 || len(query.PendingSubmissions) != 0 || query.InstanceID != "" {
-			t.Fatalf("native R query carries write state: %s", frame.Payload)
-		}
-		s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeUserInputSnapshot, "", protocol.UserInputSnapshotPayload{RunID: run.ID, SyncID: query.SyncID, InstanceID: "instance", Requests: []protocol.UserInputRequestPayload{}}))
-	case <-ctx.Done():
-		t.Fatal("question query not dispatched")
 	}
 	select {
 	case got := <-done:

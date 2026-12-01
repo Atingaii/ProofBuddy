@@ -52,6 +52,7 @@ func (m *OrchestrationManager) emitTurnUsage(runID string, record orchestrationT
 			"outputTokens":     usage.OutputTokens,
 			"cacheReadTokens":  usage.CacheReadTokens,
 			"cacheWriteTokens": usage.CacheWriteTokens,
+			"reasoningTokens":  usage.ReasoningTokens,
 			"estimatedCostUsd": usage.EstimatedCostUSD,
 			"estimated":        usage.Estimated,
 			"native":           usage.Native,
@@ -81,10 +82,12 @@ type orchestrationTurnAssignment struct {
 }
 
 type durableTaskPromptScope struct {
-	Name      string
-	Role      string
-	Round     int
-	MaxRounds int
+	Name                string
+	Role                string
+	Round               int
+	MaxRounds           int
+	ReadOnlyReview      bool
+	ProjectInputContext string
 }
 
 func (scope *durableTaskPromptScope) finalReviewer() bool {
@@ -93,6 +96,8 @@ func (scope *durableTaskPromptScope) finalReviewer() bool {
 
 func (m *OrchestrationManager) runRelayCLI(ctx context.Context, payload protocol.OrchestrationStartPayload, turnID, role, cli, workerSlot, prompt string, state *orchestrationSessionState) (string, []RunnerToolEvent, error) {
 	switch cli {
+	case protocol.ChatRuntimeAntigravity:
+		return m.runAntigravityTask(ctx, payload, turnID, role, prompt, state)
 	case "claude":
 		if state == nil {
 			return m.runClaude(ctx, payload, turnID, role, prompt)
@@ -103,7 +108,7 @@ func (m *OrchestrationManager) runRelayCLI(ctx context.Context, payload protocol
 			state.setClaudeStarted(workerSlot, true)
 		}
 		return content, tools, err
-	default:
+	case "codex":
 		if state == nil {
 			return m.runCodex(ctx, payload, turnID, role, prompt)
 		}
@@ -114,6 +119,8 @@ func (m *OrchestrationManager) runRelayCLI(ctx context.Context, payload protocol
 			state.setCodexThreadID(workerSlot, threadID)
 		}
 		return content, tools, err
+	default:
+		return "", nil, fmt.Errorf("unsupported orchestration runtime %q", cli)
 	}
 }
 
@@ -127,7 +134,7 @@ func (m *OrchestrationManager) runRelayCLIWithCapacityRetries(ctx context.Contex
 	}
 	for retry := 0; ; retry++ {
 		content, tools, err := m.runRelayCLI(ctx, payload, turnID, role, cli, workerSlot, prompt, state)
-		if err == nil || !isModelCapacityError(err) {
+		if err == nil || cli == protocol.ChatRuntimeAntigravity || !isModelCapacityError(err) {
 			return content, tools, err
 		}
 		if ctx.Err() != nil {
@@ -554,6 +561,8 @@ func cliDisplay(cli string) string {
 		return "Codex"
 	case "claude":
 		return "Claude"
+	case protocol.ChatRuntimeAntigravity:
+		return "Antigravity"
 	default:
 		if strings.TrimSpace(cli) == "" {
 			return "CLI"
@@ -564,6 +573,11 @@ func cliDisplay(cli string) string {
 
 func plannedRelayResumeMode(cli, workerSlot string, state orchestrationSessionState) string {
 	switch cli {
+	case protocol.ChatRuntimeAntigravity:
+		if state.ACPSessionID != "" {
+			return "acp-resume"
+		}
+		return "acp-session"
 	case "codex":
 		workerSlot = normalizeCodexWorkerSlot(workerSlot)
 		if resumeMode := state.codexResumeMode(workerSlot); resumeMode != "" {
@@ -882,12 +896,14 @@ func composeRelayPromptWithTaskScope(mode, firstCLI, profile, userPrompt, contex
 			b.WriteString("\nCollaboration contract: build on the current implementation, close remaining gaps, and independently verify changes. Carry unresolved defects forward; do not restart completed work or repeat passing checks without new evidence.")
 		}
 		b.WriteString("\n")
-		b.WriteString("Maximize useful progress during this assignment: inspect the real workspace, make all safe in-scope changes you can justify, and run proportionate checks. Continue through viable approaches when a command fails or one approach stalls; one failure, one long checker run, or one incomplete slice is not a reason to stop. Hand off an unresolved blocker only after the materially same obstacle recurs without new evidence and alternative paths no longer produce useful progress.\n\n")
+		if !taskScope.ReadOnlyReview {
+			b.WriteString("Maximize useful progress during this assignment: inspect the real workspace, make all safe in-scope changes you can justify, and run proportionate checks. Continue through viable approaches when a command fails or one approach stalls; one failure, one long checker run, or one incomplete slice is not a reason to stop. Hand off an unresolved blocker only after the materially same obstacle recurs without new evidence and alternative paths no longer produce useful progress.\n\n")
+		}
 	} else {
 		b.WriteString(relayModeRoleContract(profile, mode, role, turn, maxTurns))
 		b.WriteString("\n")
 	}
-	returningWorker := priorSameWorkerTurns(history, cli, workerSlot) > 0
+	returningWorker := (taskScope != nil && resume) || priorSameWorkerTurns(history, cli, workerSlot) > 0
 	if returningWorker {
 		b.WriteString("You are receiving this message in the same native " + cli + " conversation used for your earlier turn(s) in this orchestration run. Keep using your existing local context and remembered work from that native session. Do not assume shell process state persists unless your CLI explicitly preserves it between turns.\n\n")
 	}
@@ -941,6 +957,10 @@ func composeRelayPromptWithTaskScope(mode, firstCLI, profile, userPrompt, contex
 		b.WriteString(trimForPrompt(contextSummary, 12000))
 		b.WriteString("\n\n")
 	}
+	if taskScope != nil && taskScope.ProjectInputContext != "" {
+		b.WriteString(taskScope.ProjectInputContext)
+		b.WriteString("\n\n")
+	}
 	if boundary := registry.TimeoutBoundary(profile, userPrompt); boundary != "" {
 		b.WriteString(boundary)
 		b.WriteString("\n")
@@ -989,6 +1009,9 @@ func durableTaskRoleContract(scope durableTaskPromptScope) string {
 	case "integrate":
 		return "Integrator duty: reconcile the candidates in the actual workspace, resolve conflicts and gaps, continue implementing what is still missing, and run integration checks. You are an active engineer, not a summary-only coordinator."
 	case "review":
+		if scope.ReadOnlyReview {
+			return "Independent Reviewer duty: preserve the integrated source, rerun relevant checks, and report concrete findings. Route required changes to the implementation lanes."
+		}
 		return "Independent Reviewer duty: try to falsify the current result against the original goal, run independent checks, inspect risks and shortcuts, and directly fix safe in-scope defects before reporting the remaining state. Review is active engineering, not passive approval."
 	default:
 		return fmt.Sprintf("Durable %s duty: continue the user's task from the actual workspace and compact evidence, make useful in-scope progress, validate it, and leave an exact peer handoff.", scope.Role)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/providerprobe"
 	"github.com/tencent/codex-bridge/internal/serverutil"
 	"github.com/tencent/codex-bridge/internal/store"
 )
@@ -27,6 +28,8 @@ type cliConfigPendingRequest struct {
 	agentID string
 	result  chan protocol.CLIConfigResult
 }
+
+var errSavedProviderOrigin = errors.New("enter the API Key again when changing the provider origin")
 
 type cliConfigInput struct {
 	CLI              string                   `json:"cli"`
@@ -134,6 +137,10 @@ func (s *Server) handleUpdateUserCLIConfigPreset(w http.ResponseWriter, r *http.
 	}
 	key, credentialChanged := []byte(strings.TrimSpace(input.APIKey)), strings.TrimSpace(input.APIKey) != ""
 	if !credentialChanged {
+		if !providerprobe.SameOrigin(existing.BaseURL, input.BaseURL) {
+			s.writeCLIConfigVaultError(w, errSavedProviderOrigin)
+			return
+		}
 		if existing.VaultSecret == "" {
 			serverutil.WriteError(w, http.StatusConflict, "CREDENTIAL_UNAVAILABLE", "saved API key is not yet available in the user model library; enter the API key once")
 			return
@@ -196,6 +203,9 @@ func (s *Server) userCLIConfigTestKey(ctx context.Context, uid string, input cli
 	}
 	if preset.CLI != input.CLI {
 		return nil, errors.New("preset does not belong to the selected CLI")
+	}
+	if !providerprobe.SameOrigin(preset.BaseURL, input.BaseURL) {
+		return nil, errSavedProviderOrigin
 	}
 	if preset.VaultSecret == "" {
 		return nil, errors.New("saved API key is not yet available in the user model library; enter the API key once")
@@ -295,17 +305,13 @@ func (s *Server) handleListUserCLIConfigPresets(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleTestCLIConfig(w http.ResponseWriter, r *http.Request, uid string) {
 	agentID := r.PathValue("agentID")
-	if !s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
-		return
-	}
 	var input cliConfigInput
 	if err := serverutil.DecodeJSON(r, &input, 32<<10); err != nil {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid model configuration")
 		return
 	}
 	capability, ok := s.requireCLIConfigAgent(w, r, uid, agentID, input.CLI)
-	if !ok || !s.validateCLIConfigInput(w, input, capability, false, input.PresetID == "") {
+	if !ok || !s.allowCLIConfigAttempt(w, r, uid, agentID) || !s.validateCLIConfigInput(w, input, capability, false, input.PresetID == "") {
 		return
 	}
 	secret := input.Secret
@@ -324,6 +330,10 @@ func (s *Server) handleTestCLIConfig(w http.ResponseWriter, r *http.Request, uid
 			return
 		}
 		if !encryptedSecretPresent(secret) {
+			if !providerprobe.SameOrigin(preset.BaseURL, input.BaseURL) {
+				s.writeCLIConfigVaultError(w, errSavedProviderOrigin)
+				return
+			}
 			if err := s.materializeCLIConfigPresetCredential(r.Context(), uid, agentID, &preset); err != nil {
 				serverutil.WriteError(w, http.StatusConflict, "CREDENTIAL_UNAVAILABLE", err.Error())
 				return
@@ -438,6 +448,10 @@ func (s *Server) handleUpdateCLIConfigPreset(w http.ResponseWriter, r *http.Requ
 		}
 		secret, keyHint = input.Secret, input.KeyID
 	} else {
+		if !providerprobe.SameOrigin(existing.BaseURL, input.BaseURL) {
+			s.writeCLIConfigVaultError(w, errSavedProviderOrigin)
+			return
+		}
 		if err := s.materializeCLIConfigPresetCredential(r.Context(), uid, agentID, &existing); err != nil {
 			serverutil.WriteError(w, http.StatusConflict, "CREDENTIAL_UNAVAILABLE", err.Error())
 			return
@@ -477,12 +491,8 @@ func (s *Server) handleUpdateCLIConfigPreset(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleApplyCLIConfigPreset(w http.ResponseWriter, r *http.Request, uid string) {
 	agentID := r.PathValue("agentID")
-	if !s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
-		return
-	}
 	_, ok := s.requireCLIConfigAgent(w, r, uid, agentID, "")
-	if !ok {
+	if !ok || !s.allowCLIConfigAttempt(w, r, uid, agentID) {
 		return
 	}
 	preset, err := s.store.CLIConfigPresetByID(r.Context(), r.PathValue("presetID"), uid, agentID)
@@ -539,16 +549,12 @@ func (s *Server) handleDeleteCLIConfigPreset(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleResetCLIConfig(w http.ResponseWriter, r *http.Request, uid string) {
 	agentID := r.PathValue("agentID")
-	if !s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
-		return
-	}
 	var input cliConfigResetInput
 	if err := serverutil.DecodeJSON(r, &input, 4096); err != nil {
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid official-login reset request")
 		return
 	}
-	if _, ok := s.requireCLIConfigAgent(w, r, uid, agentID, input.CLI); !ok {
+	if _, ok := s.requireCLIConfigAgent(w, r, uid, agentID, input.CLI); !ok || !s.allowCLIConfigAttempt(w, r, uid, agentID) {
 		return
 	}
 	result, err := s.sendCLIConfigRequest(r.Context(), agentID, protocol.TypeCLIConfigReset, protocol.CLIConfigRequest{CLI: input.CLI})
@@ -565,6 +571,14 @@ func (s *Server) handleResetCLIConfig(w http.ResponseWriter, r *http.Request, ui
 		return
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"result": result})
+}
+
+func (s *Server) allowCLIConfigAttempt(w http.ResponseWriter, r *http.Request, uid, agentID string) bool {
+	if s.allowAuthAttempt(r, "cli-config:"+agentID, uid, cliConfigRateLimit, cliConfigRateWindow) {
+		return true
+	}
+	serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many model configuration requests; try again shortly")
+	return false
 }
 
 func (s *Server) requireCLIConfigAgent(w http.ResponseWriter, r *http.Request, uid, agentID, cli string) (*protocol.CLIConfigSwitcherCapability, bool) {

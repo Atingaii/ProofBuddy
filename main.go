@@ -82,6 +82,8 @@ func run(args []string) error {
 		return runUser(cfg, args)
 	case "enroll":
 		return runEnroll(cfg, args)
+	case "claim-legacy-agent":
+		return runClaimLegacyAgent(cfg, args)
 	case "help", "-h", "--help":
 		printUsage()
 		return nil
@@ -116,6 +118,7 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 	runner := fs.String("runner", "codex", "runner: codex, codex-app-server, acp, echo")
 	machineIDFile := fs.String("machine-id-file", cfg.Bridge.MachineIDFile, "machine id file")
 	machineID := fs.String("machine-id", "", "existing machine id to write before connecting")
+	machineInstanceLock := fs.String("machine-instance-lock", "", "lock for a machine-scoped linked service")
 	sandbox := fs.String("sandbox", cfg.Bridge.Sandbox, "runner sandbox")
 	approvalPolicy := fs.String("approval-policy", cfg.Bridge.ApprovalPolicy, "runner approval policy")
 	strictWorkspace := fs.Bool("strict-workspace", cfg.Bridge.StrictWorkspace, "restrict managed CLI processes to the configured workspace")
@@ -134,6 +137,13 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 	}
 	if token == "" {
 		return errors.New("connect requires exactly one enroll token")
+	}
+	if *machineInstanceLock != "" && instance == "" {
+		lock, err := lockMachineLink(*machineInstanceLock, true)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
 	}
 	if *hubURL == "" {
 		*hubURL = "https://sparkapi.tech"
@@ -180,6 +190,9 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 		return err
 	}
 	client := bridge.NewClient(cfg, Version)
+	if *machineInstanceLock != "" {
+		client.UseMachineConnection()
+	}
 	if instance != "" {
 		control := bridgeupdate.OpenChild()
 		client.ConfigureManagedRelease(instance, control.Registered, control.Confirmed, control.Requests())
@@ -302,8 +315,8 @@ func isBoolConnectFlag(arg string) bool {
 }
 
 func runHub(cfg *config.Config) error {
-	if len(cfg.Auth.JWTSecret) < 32 {
-		return errors.New("auth.jwt_secret must be at least 32 bytes")
+	if err := cfg.ValidateHubJWTSecret(); err != nil {
+		return err
 	}
 	st, err := store.Open(cfg.Hub.DBPath)
 	if err != nil {
@@ -359,8 +372,13 @@ func runEnroll(cfg *config.Config, args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	ttl := fs.Duration("ttl", 24*time.Hour, "token time-to-live")
 	token := fs.String("token", "", "token value, generated when empty")
+	username := fs.String("username", "", "account to own the enrolled machine")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	name := strings.TrimSpace(*username)
+	if name == "" || fs.NArg() != 0 {
+		return errors.New("enroll requires --username for an existing account")
 	}
 
 	st, err := store.Open(cfg.Hub.DBPath)
@@ -368,7 +386,8 @@ func runEnroll(cfg *config.Config, args []string) error {
 		return err
 	}
 	defer st.Close()
-	if err := st.Migrate(context.Background()); err != nil {
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
 	value := *token
@@ -376,10 +395,48 @@ func runEnroll(cfg *config.Config, args []string) error {
 		value = store.NewToken("enr")
 	}
 	expiresAt := time.Now().Add(*ttl)
-	if err := st.CreateEnrollToken(context.Background(), value, &expiresAt); err != nil {
+	user, err := st.UserByUsername(ctx, name)
+	if err != nil {
+		return fmt.Errorf("enrollment account %q: %w", name, err)
+	}
+	if err := st.CreateEnrollTokenForUser(ctx, value, user.ID, "", &expiresAt); err != nil {
 		return err
 	}
 	fmt.Println(value)
+	return nil
+}
+
+func runClaimLegacyAgent(cfg *config.Config, args []string) error {
+	fs := flag.NewFlagSet("claim-legacy-agent", flag.ContinueOnError)
+	machineID := fs.String("machine-id", "", "existing unowned machine ID")
+	username := fs.String("username", "", "existing account username")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	machine, name := strings.TrimSpace(*machineID), strings.TrimSpace(*username)
+	if machine == "" || name == "" || fs.NArg() != 0 {
+		return errors.New("claim-legacy-agent requires --machine-id and --username")
+	}
+	st, err := store.Open(cfg.Hub.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	user, err := st.UserByUsername(ctx, name)
+	if err != nil {
+		return fmt.Errorf("lookup account: %w", err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, machine, user.ID); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return errors.New("machine is not an active unowned legacy machine or has work owned by another account")
+		}
+		return err
+	}
+	fmt.Println("Legacy machine ownership assigned. Reconnect with an enroll token from the selected account.")
 	return nil
 }
 
@@ -390,7 +447,10 @@ Remote browser chat + multi-CLI orchestration for Codex/Claude CLIs on a private
 Hub (public server):
   codex-bridge hub                 Run the public Hub server
   codex-bridge user --username u --password p   Create or update a login user
-  codex-bridge enroll [--ttl 24h]  Mint an enroll token for a new endpoint
+  codex-bridge enroll --username <user> [--ttl 24h]
+                                  Mint an account-owned enrollment token
+  codex-bridge claim-legacy-agent --machine-id id --username u
+                                   Assign an existing legacy machine to its owner
 
 Endpoint (private machine):
   codex-bridge link <token>        Recommended. Start in the background (systemd with

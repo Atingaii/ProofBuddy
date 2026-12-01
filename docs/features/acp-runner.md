@@ -54,6 +54,26 @@ Browser --WSS--> Hub --reverse WS (Envelope)--> Bridge --stdio (ACP JSON-RPC)-->
 The ACP runner is a new `Runner` implementation living beside the existing ones.
 Selecting it is opt-in via `bridge.runner: acp`.
 
+### Existing sessions and permission choices
+
+When Hub supplies an existing ACP session ID, the adapter must advertise
+`session/resume` or `session/load`. Prefer resume without replay. Discard
+setup updates before sending a new prompt, including replay from load-only ACP
+adapters. An adapter without either capability produces a visible run error
+with the original binding preserved. An explicit new session can still use
+that adapter. See the [ACP session setup contract](https://agentclientprotocol.com/protocol/v1/session-setup).
+
+The resident process belongs to its chat session. Turn completion or
+cancellation ends the RPC, while closing the session or the Bridge releases
+the process. A startup failure also closes the process. Setup reverse requests
+have no active turn approval context and receive a bounded rejection.
+
+Browser approvals apply once to the current operation. Bridge selects a
+matching `allow_once` or `reject_once` option by ID. A missing, invalid or
+ambiguous match returns the ACP `cancelled` outcome. In strict-workspace mode,
+Bridge selects `allow_once` when the isolated adapter offers it. See the
+[ACP permission contract](https://agentclientprotocol.com/protocol/v1/tool-calls#permission-options).
+
 ### Dual-ID model (the heart of target B)
 
 | ID | Source | Used for |
@@ -106,13 +126,17 @@ channel modeled on `internal/bridge/appserver_runner.go:appServerClient`. It:
 
 ### Native resume resolution
 
-- Claude: `nativeResumeId = acpSessionId`; command is
-  `claude --resume <id>` run from the absolute cwd.
-- Codex: prefer an ACP-reported native/thread id; if absent, scan
-  `~/.codex/sessions/` for the most recent rollout matching the cwd; command is
-  `codex resume <id>`.
+- Claude: use the ACP session ID when it has the native UUID format. The
+  command is `claude --resume <id>` run from the absolute cwd. Opaque session IDs
+  are passed unchanged to the adapter for ACP continuation.
+- Codex: use a native thread ID reported as the ACP session ID. The command is
+  `codex resume <id>`. An opaque ACP ID remains usable through the adapter.
 - Three honest degradations, never a fabricated command: adapter missing,
   native id not resolvable, cwd mismatch. Each is reported explicitly.
+
+In strict workspaces, a stored ACP ID in the native CLI's format can restore the
+matching transcript from the configured or default CLI home before starting the
+adapter. See [strict workspace mode](strict-workspace-auto-execute.md).
 
 ### cwd alignment
 

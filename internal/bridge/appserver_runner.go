@@ -36,6 +36,9 @@ func (r *CodexAppServerRunner) Name() string { return "codex-app-server" }
 func (r *CodexAppServerRunner) Close() {}
 
 func (r *CodexAppServerRunner) Prompt(ctx context.Context, req RunnerRequest, onUpdate func(update RunnerUpdate)) (RunnerResult, error) {
+	if req.RemoteThreadID != "" && !validNativeCLIIdentity(req.RemoteThreadID) {
+		return RunnerResult{}, errors.New("stored Codex thread identity is invalid")
+	}
 	req.Content = sanitizePromptText(req.Content)
 	var client *appServerClient
 	var threadID string
@@ -68,6 +71,9 @@ func (r *CodexAppServerRunner) Prompt(ctx context.Context, req RunnerRequest, on
 
 	if req.OnNativeIdentity != nil {
 		req.OnNativeIdentity(threadID, client.resolvedModel)
+	}
+	if err := ctx.Err(); err != nil {
+		return RunnerResult{RemoteThreadID: threadID}, err
 	}
 
 	done := make(chan appServerTurnResult, 1)
@@ -155,7 +161,7 @@ func (r *CodexAppServerRunner) startWithArgs(ctx context.Context, req RunnerRequ
 		// not change the user's global Codex configuration or collaboration mode.
 		args = append(args, "--enable", "default_mode_request_user_input")
 	}
-	cmd := exec.CommandContext(ctx, r.codexPath(), args...)
+	cmd := bridgeCommand(ctx, r.codexPath(), args...)
 	configureManagedCommand(cmd)
 	if len(req.Env) > 0 {
 		replaceCommandEnv(cmd, req.Env...)
@@ -169,7 +175,7 @@ func (r *CodexAppServerRunner) startWithArgs(ctx context.Context, req RunnerRequ
 			return nil, err
 		}
 	}
-	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd, strictWorkspaceCommandOptions{profileDir: req.profileDir, resumeCLI: "codex", resumeID: req.RemoteThreadID}); err != nil {
 		return nil, err
 	}
 	stdin, err := cmd.StdinPipe()
@@ -779,6 +785,10 @@ func (r *CodexAppServerRunner) readEvents(ctx context.Context, client *appServer
 					continue
 				}
 				if msg.Method == "thread/tokenUsage/updated" {
+					threadID, turnID := scope.current()
+					if threadID == "" || turnID == "" || appServerMessageThreadID(msg) != threadID || appServerMessageTurnID(msg) != turnID {
+						continue
+					}
 					if raw := tokenUsage.observe(msg.Params["tokenUsage"]); len(raw) > 0 {
 						result.Usage = raw
 					}

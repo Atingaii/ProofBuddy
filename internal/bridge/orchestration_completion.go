@@ -18,6 +18,11 @@ import (
 
 // A bounded content fingerprint is a progress signal, not a proof checker.
 // Missing, symlinked, unreadable or oversized trees cannot establish stagnation.
+const (
+	maxVerificationSourceFiles = 2048
+	maxVerificationSourceBytes = 32 << 20
+)
+
 func completionSourceDigest(ctx context.Context, root string) string {
 	return completionSourceDigestBefore(ctx, root, time.Time{})
 }
@@ -27,7 +32,7 @@ func completionSourceDigestBefore(ctx context.Context, root string, notAfter tim
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	h := sha256.New()
-	files, bytesLeft := 0, int64(32<<20)
+	files, bytesLeft := 0, int64(maxVerificationSourceBytes)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -63,7 +68,7 @@ func completionSourceDigestBefore(ctx context.Context, root string, notAfter tim
 			return fmt.Errorf("non-regular source")
 		}
 		files++
-		if files > 2048 || info.Size() > bytesLeft {
+		if files > maxVerificationSourceFiles || info.Size() > bytesLeft {
 			return fmt.Errorf("source budget exceeded")
 		}
 		f, err := os.Open(path)

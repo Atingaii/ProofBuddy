@@ -1,9 +1,13 @@
 package bridge
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -195,10 +199,18 @@ func prepareStrictWorkspaceHome(runtimeDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve home for strict workspace: %w", err)
 	}
-	sandboxHome := filepath.Join(runtimeDir, "home")
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		return "", fmt.Errorf("create strict workspace runtime: %w", err)
+	}
+	root, err := os.OpenRoot(runtimeDir)
+	if err != nil {
+		return "", fmt.Errorf("open strict workspace runtime: %w", err)
+	}
+	defer root.Close()
+	const sandboxHome = "home"
 	for _, path := range []string{
 		sandboxHome,
-		filepath.Join(runtimeDir, "tmp"),
+		"tmp",
 		filepath.Join(sandboxHome, ".codex"),
 		filepath.Join(sandboxHome, ".claude"),
 		filepath.Join(sandboxHome, ".config"),
@@ -206,39 +218,34 @@ func prepareStrictWorkspaceHome(runtimeDir string) (string, error) {
 		filepath.Join(sandboxHome, ".local", "state"),
 		filepath.Join(sandboxHome, ".cache"),
 	} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
+		if err := root.MkdirAll(path, 0o700); err != nil {
 			return "", fmt.Errorf("create strict workspace state %s: %w", path, err)
 		}
 	}
-	codexSource := firstNonEmptyEnv("CODEX_HOME", "CODEX_CONFIG_HOME")
-	if codexSource == "" {
-		codexSource = filepath.Join(home, ".codex")
-	}
-	claudeSource := firstNonEmptyEnv("CLAUDE_CONFIG_DIR", "CLAUDE_HOME")
-	if claudeSource == "" {
-		claudeSource = filepath.Join(home, ".claude")
-	}
-	if err := seedStrictCLIState(codexSource, filepath.Join(sandboxHome, ".codex"), strictCodexSeedEntries); err != nil {
+	codexSource := legacyCodexStateHome(home)
+	claudeSource := legacyClaudeStateHome(home)
+	if err := seedStrictCLIState(codexSource, root, filepath.Join(sandboxHome, ".codex"), strictCodexSeedEntries); err != nil {
 		return "", err
 	}
 	if err := localizeStrictCodexExternalFiles(
 		filepath.Join(codexSource, "config.toml"),
+		root,
 		filepath.Join(sandboxHome, ".codex", "config.toml"),
 	); err != nil {
 		return "", err
 	}
-	if err := seedStrictCLIState(claudeSource, filepath.Join(sandboxHome, ".claude"), strictClaudeSeedEntries); err != nil {
+	if err := seedStrictCLIState(claudeSource, root, filepath.Join(sandboxHome, ".claude"), strictClaudeSeedEntries); err != nil {
 		return "", err
 	}
 	for _, name := range []string{".gitconfig"} {
-		if err := syncStrictConfigFile(filepath.Join(home, name), filepath.Join(sandboxHome, name)); err != nil {
+		if err := syncStrictConfigFile(filepath.Join(home, name), root, filepath.Join(sandboxHome, name)); err != nil {
 			return "", err
 		}
 	}
-	return sandboxHome, nil
+	return filepath.Join(runtimeDir, sandboxHome), nil
 }
 
-func localizeStrictCodexExternalFiles(sourceConfig, privateConfig string) error {
+func localizeStrictCodexExternalFiles(sourceConfig string, root *os.Root, privateConfig string) error {
 	raw, err := os.ReadFile(sourceConfig)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -252,7 +259,7 @@ func localizeStrictCodexExternalFiles(sourceConfig, privateConfig string) error 
 	}
 
 	privateExternalDir := filepath.Join(filepath.Dir(privateConfig), "external-config")
-	if err := localizeStrictCodexDocument(document, nil, filepath.Dir(sourceConfig), privateExternalDir); err != nil {
+	if err := localizeStrictCodexDocument(document, nil, filepath.Dir(sourceConfig), root, privateExternalDir); err != nil {
 		return err
 	}
 	if profiles, ok := document["profiles"].(map[string]any); ok {
@@ -261,7 +268,7 @@ func localizeStrictCodexExternalFiles(sourceConfig, privateConfig string) error 
 			if !ok {
 				continue
 			}
-			if err := localizeStrictCodexDocument(profile, []string{"profiles", name}, filepath.Dir(sourceConfig), privateExternalDir); err != nil {
+			if err := localizeStrictCodexDocument(profile, []string{"profiles", name}, filepath.Dir(sourceConfig), root, privateExternalDir); err != nil {
 				return err
 			}
 		}
@@ -271,13 +278,13 @@ func localizeStrictCodexExternalFiles(sourceConfig, privateConfig string) error 
 	if err != nil {
 		return fmt.Errorf("encode private Codex configuration for strict workspace: %w", err)
 	}
-	if err := atomicWrite(privateConfig, localized, 0o600); err != nil {
+	if err := writeRootFile(root, privateConfig, localized, 0o600); err != nil {
 		return fmt.Errorf("write private Codex configuration for strict workspace: %w", err)
 	}
 	return nil
 }
 
-func localizeStrictCodexDocument(document map[string]any, keyPath []string, sourceDir, privateDir string) error {
+func localizeStrictCodexDocument(document map[string]any, keyPath []string, sourceDir string, root *os.Root, privateDir string) error {
 	for key, filename := range strictCodexExternalFiles {
 		value, exists := document[key]
 		if !exists {
@@ -313,10 +320,10 @@ func localizeStrictCodexDocument(document map[string]any, keyPath []string, sour
 			filename = hex.EncodeToString(sum[:])[:12] + "-" + filename
 		}
 		privatePath := filepath.Join(privateDir, filename)
-		if err := atomicWrite(privatePath, contents, 0o600); err != nil {
+		if err := writeRootFile(root, privatePath, contents, 0o600); err != nil {
 			return fmt.Errorf("copy Codex %s into strict workspace: %w", fieldPath, err)
 		}
-		document[key] = privatePath
+		document[key] = filepath.Join(root.Name(), privatePath)
 	}
 	return nil
 }
@@ -330,7 +337,21 @@ func firstNonEmptyEnv(names ...string) string {
 	return ""
 }
 
-func seedStrictCLIState(source, destination string, entries []string) error {
+func legacyCodexStateHome(home string) string {
+	if override := firstNonEmptyEnv("CODEX_HOME", "CODEX_CONFIG_HOME"); override != "" {
+		return override
+	}
+	return filepath.Join(home, ".codex")
+}
+
+func legacyClaudeStateHome(home string) string {
+	if override := firstNonEmptyEnv("CLAUDE_CONFIG_DIR", "CLAUDE_HOME"); override != "" {
+		return override
+	}
+	return filepath.Join(home, ".claude")
+}
+
+func seedStrictCLIState(source string, root *os.Root, destination string, entries []string) error {
 	for _, name := range entries {
 		src := filepath.Join(source, name)
 		dst := filepath.Join(destination, name)
@@ -342,21 +363,23 @@ func seedStrictCLIState(source, destination string, entries []string) error {
 			return fmt.Errorf("inspect strict workspace CLI state %s: %w", src, err)
 		}
 		if info.IsDir() {
-			if _, err := os.Stat(dst); os.IsNotExist(err) {
-				if err := copyStrictStateTree(src, dst); err != nil {
+			if _, err := root.Stat(dst); os.IsNotExist(err) {
+				if err := copyStrictStateTree(src, root, dst); err != nil {
 					return err
 				}
+			} else if err != nil {
+				return err
 			}
 			continue
 		}
-		if err := syncStrictConfigFile(src, dst); err != nil {
+		if err := syncStrictConfigFile(src, root, dst); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func syncStrictConfigFile(source, destination string) error {
+func syncStrictConfigFile(source string, root *os.Root, destination string) error {
 	info, err := os.Stat(source)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -371,13 +394,51 @@ func syncStrictConfigFile(source, destination string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(destination, raw, info.Mode().Perm()&0o700)
+	return writeRootFile(root, destination, raw, info.Mode().Perm()&0o700)
 }
 
-func copyStrictStateTree(source, destination string) error {
+func writeRootFile(root *os.Root, path string, data []byte, mode os.FileMode) error {
+	return copyRootFile(root, path, bytes.NewReader(data), mode)
+}
+
+func copyRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode) error {
+	return installRootFile(root, path, source, mode, true)
+}
+
+func installRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode, replace bool) error {
+	dir := filepath.Dir(path)
+	if err := root.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	name := filepath.Join(dir, ".codex-bridge-"+rand.Text())
+	tmp, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(name)
+	if _, err = io.Copy(tmp, source); err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if !replace {
+		err := root.Link(name, path)
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	return root.Rename(name, path)
+}
+
+func copyStrictStateTree(source string, root *os.Root, destination string) error {
 	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -391,13 +452,13 @@ func copyStrictStateTree(source, destination string) error {
 			return nil
 		}
 		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			return root.MkdirAll(target, 0o700)
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			return err
 		}
-		return syncStrictConfigFile(path, target)
+		return syncStrictConfigFile(path, root, target)
 	})
 }
 

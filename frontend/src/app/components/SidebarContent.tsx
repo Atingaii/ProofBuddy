@@ -1,7 +1,8 @@
 import React from 'react';
-import { BookOpen, Check, Edit2, GitBranch, History, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Trash2 } from 'lucide-react';
+import { BookOpen, Check, Edit2, FolderKanban, GitBranch, History, Inbox, MessageSquare, Plus, RefreshCw, Search, Settings, Share2, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import type { Session } from '../lib/types';
 import type { UIText } from '../lib/i18n';
+import { CHAT_RUNTIME_ANTIGRAVITY, CHAT_RUNTIME_OPENCODE, normalizeSessionRuntime } from '../lib/chatRuntime';
 import { Button } from './ui';
 import { cn, displaySessionTitle } from '../lib/utils';
 import { BrandIcon } from './BrandIcon';
@@ -11,6 +12,10 @@ export function SidebarContent({
   activeSession,
   setActiveSession,
   createSession,
+  antigravityAvailable = false,
+  createAntigravitySession,
+  opencodeAvailable = false,
+  createOpenCodeSession,
   shareSession,
   renameSession,
   deleteSession,
@@ -19,6 +24,10 @@ export function SidebarContent({
   openSettings,
   agentOnline,
   openOrchestration,
+  openWork,
+  openInbox,
+  openAssistant,
+  inboxLabel,
   shareCopiedSessionId,
   sharingSessionId,
   deletingSessionId,
@@ -28,6 +37,10 @@ export function SidebarContent({
   activeSession: string;
   setActiveSession: (id: string) => void;
   createSession: () => void;
+  antigravityAvailable?: boolean;
+  createAntigravitySession?: () => void;
+  opencodeAvailable?: boolean;
+  createOpenCodeSession?: () => void;
   shareSession: (session: Session) => void;
   renameSession: (session: Session) => void;
   deleteSession: (session: Session) => void;
@@ -36,6 +49,10 @@ export function SidebarContent({
   openSettings: () => void;
   agentOnline: boolean;
   openOrchestration: () => void;
+  openWork?: () => void;
+  openInbox?: () => void;
+  openAssistant?: () => void;
+  inboxLabel?: string;
   shareCopiedSessionId: string;
   sharingSessionId: string;
   deletingSessionId: string;
@@ -50,15 +67,75 @@ export function SidebarContent({
         </div>
       </div>
 
-      <div className="p-3">
-        <Button variant="secondary" className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border shadow-sm" onClick={createSession}>
-          <Plus className="h-4 w-4" />
-          {t.newSession}
+      <div className="p-3 space-y-2">
+        <Button
+          variant="secondary"
+          className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border shadow-sm"
+          onClick={createSession}
+          data-testid="new-default-session-btn"
+        >
+          <Plus className="h-4 w-4 shrink-0" />
+          <span className="truncate">{t.newSession}</span>
         </Button>
-        <Button variant="ghost" className="mt-2 w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground" onClick={openOrchestration}>
-          <GitBranch className="h-4 w-4" />
-          {t.orchestration}
+        {antigravityAvailable && createAntigravitySession && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border/80 bg-sidebar-accent/40 text-sidebar-foreground hover:bg-sidebar-accent"
+            onClick={createAntigravitySession}
+            data-testid="new-antigravity-session-btn"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t.chatRuntimeNewAntigravity}</span>
+          </Button>
+        )}
+        {opencodeAvailable && createOpenCodeSession && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg border border-sidebar-border/80 bg-sidebar-accent/40 text-sidebar-foreground hover:bg-sidebar-accent"
+            onClick={createOpenCodeSession}
+            data-testid="new-opencode-session-btn"
+          >
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t.chatRuntimeNewOpenCode}</span>
+          </Button>
+        )}
+        <Button variant="ghost" className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground" onClick={openOrchestration}>
+          <GitBranch className="h-4 w-4 shrink-0" />
+          <span className="truncate">{t.orchestration}</span>
         </Button>
+        {openWork && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={openWork}
+            data-testid="sidebar-work-btn"
+          >
+            <FolderKanban className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.work}</span>
+          </Button>
+        )}
+        {openInbox && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={openInbox}
+            data-testid="sidebar-inbox-btn"
+          >
+            <Inbox className="h-4 w-4 shrink-0" />
+            <span className="truncate">{inboxLabel || 'Action Inbox'}</span>
+          </Button>
+        )}
+        {openAssistant && (
+          <Button
+            variant="ghost"
+            className="w-full justify-start gap-2 h-9 rounded-lg text-muted-foreground"
+            onClick={openAssistant}
+            data-testid="sidebar-assistant-btn"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span className="truncate">{t.assistant}</span>
+          </Button>
+        )}
       </div>
 
       <div className="px-3 pb-2">
@@ -83,9 +160,18 @@ export function SidebarContent({
               {date}
             </h4>
             <div className="space-y-0.5">
-              {sessions.map((session) => (
+              {sessions.map((session) => {
+                const sessionRuntime = normalizeSessionRuntime(session.runtime);
+                const runtimeLabel =
+                  sessionRuntime === CHAT_RUNTIME_ANTIGRAVITY
+                    ? t.chatRuntimeAntigravity
+                    : sessionRuntime === CHAT_RUNTIME_OPENCODE
+                      ? t.chatRuntimeOpenCode
+                      : sessionRuntime;
+                return (
                 <div
                   key={session.id}
+                  data-session-id={session.id}
                   className={cn(
                     "w-full rounded-md text-sm flex items-center transition-colors group",
                     activeSession === session.id
@@ -101,6 +187,15 @@ export function SidebarContent({
                   >
                     <MessageSquare className="h-3.5 w-3.5 opacity-70 shrink-0" />
                     <span className="truncate">{displaySessionTitle(session, t)}</span>
+                    {runtimeLabel && (
+                      <span
+                        className="shrink-0 rounded-full border border-sidebar-border bg-background/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+                        data-testid="session-runtime-pill"
+                        title={t.chatRuntimeImmutableHint}
+                      >
+                        {runtimeLabel}
+                      </span>
+                    )}
                   </button>
 
                   <div className={cn(
@@ -151,7 +246,8 @@ export function SidebarContent({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         ))}

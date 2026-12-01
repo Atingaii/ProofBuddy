@@ -162,7 +162,10 @@ func TestAutomationNativeSkillDiagnosticRPCNamesAndLongListener(t *testing.T) {
 func TestAutomationNativeSkillDiagnosticOfficialRouteIsExplicit(t *testing.T) {
 	config := nativeSkillCodexConfig("[mcp_servers.proofbridge]\nurl = \"http://fixture.invalid/mcp\"\n")
 	root := strings.Split(config, "[mcp_servers.")[0]
-	for _, setting := range []string{`model_provider = "openai"`, `model = "gpt-6.1-sol"`, `model_reasoning_effort = "low"`, `sandbox_mode = "read-only"`, `approval_policy = "on-request"`} {
+	for _, setting := range []string{
+		`model_provider = "openai"`, fmt.Sprintf("model = %q", nativeSkillCodexModel), `model_reasoning_effort = "low"`,
+		`sandbox_mode = "read-only"`, `approval_policy = "on-request"`,
+	} {
 		if !strings.Contains(root, setting) {
 			t.Fatal("isolated official route parameters must remain root-level explicit settings")
 		}

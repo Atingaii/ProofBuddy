@@ -2,11 +2,93 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
 )
+
+func TestDurableContinuationRollsBackClaimSettingsAndGraph(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	previous := createTestTaskGraph(t, st)
+	if err := st.UpdateOrchestrationRunStatus(ctx, previous.RunID, OrchestrationCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.OrchestrationRunByIDAnyUser(ctx, previous.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMode := run.Mode
+	profiles := map[string]protocol.WorkerProfileBinding{"codex": {CLI: "codex", Model: "model-before-retry"}}
+	if err := st.SetOrchestrationWorkerProfiles(ctx, run.ID, profiles); err != nil {
+		t.Fatal(err)
+	}
+	run.Mode = "debate"
+	followUp := &DurableOrchestrationContinuation{Settings: run, ReplaceWorkerProfiles: true}
+	message := OrchestrationEvent{RunID: run.ID, Kind: "user.message", Content: "Continue within the same run"}
+	definition := OrchestrationTaskGraphDefinition{PayloadJSON: "{}", PayloadDigest: "next", Tasks: []CreateTaskSpec{
+		{Name: "retry", Role: TaskRoleWorker, PayloadJSON: "{}", PayloadDigest: "node", Dependencies: []int{0}},
+	}}
+	build := func(int64) (OrchestrationTaskGraphDefinition, error) { return definition, nil }
+	if _, _, err := st.AcceptDurableOrchestrationPrompt(ctx, message, nil, followUp, build); err == nil {
+		t.Fatal("invalid task dependency was accepted")
+	}
+	saved, err := st.OrchestrationRunByIDAnyUser(ctx, run.ID)
+	if err != nil || saved.Status != OrchestrationCompleted || saved.Mode != oldMode || saved.FinishedAt == 0 {
+		t.Fatalf("invalid graph changed the previous run: %+v, %v", saved, err)
+	}
+	if current, err := st.OrchestrationWorkerProfiles(ctx, run.ID); err != nil || current["codex"].Model != profiles["codex"].Model {
+		t.Fatalf("invalid graph lost worker profiles: %+v, %v", current, err)
+	}
+	if latest, err := st.TaskGraphByRun(ctx, run.ID); err != nil || latest.ID != previous.ID {
+		t.Fatalf("invalid graph left a successor: %+v, %v", latest, err)
+	}
+	if events, err := st.ListOrchestrationEvents(ctx, run.ID, 10); err != nil || len(events) != 0 {
+		t.Fatalf("invalid graph left an accepted event: %+v, %v", events, err)
+	}
+	definition.Tasks[0].Dependencies = nil
+	event, next, err := st.AcceptDurableOrchestrationPrompt(ctx, message, nil, followUp, build)
+	if err != nil || event.Seq != 1 || next.RunID != run.ID || next.Generation != previous.Generation+1 || len(next.Tasks) != 1 || next.Tasks[0].Status != TaskReady {
+		t.Fatalf("corrected instruction did not accept one ready graph: %+v, %+v, %v", event, next, err)
+	}
+	saved, err = st.OrchestrationRunByIDAnyUser(ctx, run.ID)
+	if err != nil || saved.Status != OrchestrationRunning || saved.Mode != run.Mode || saved.FinishedAt != 0 {
+		t.Fatalf("corrected instruction did not apply run settings: %+v, %v", saved, err)
+	}
+	if _, _, err := st.AcceptDurableOrchestrationPrompt(ctx, message, nil, followUp, build); !errors.Is(err, ErrOrchestrationRunActive) {
+		t.Fatalf("duplicate continuation error = %v", err)
+	}
+}
+
+func TestDurableCreationInvalidGraphLeavesNoRun(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	user, err := st.UpsertUser(ctx, "durable-initial-owner", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.UpsertAgentForUser(ctx, user.ID, "durable-initial-agent", "machine", "host", "instance", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := CreateOrchestrationRunParams{UserID: user.ID, AgentID: agent.ID, Mode: "collaboration", Prompt: "First instruction"}
+	var attemptedRun string
+	_, _, _, err = st.CreateDurableOrchestrationRun(ctx, params, OrchestrationEvent{Kind: "user.message", Content: params.Prompt},
+		func(runID string, _ int64) (OrchestrationTaskGraphDefinition, error) {
+			attemptedRun = runID
+			return OrchestrationTaskGraphDefinition{PayloadJSON: "{}", PayloadDigest: "initial", Tasks: []CreateTaskSpec{
+				{Name: "invalid", Role: TaskRoleWorker, PayloadJSON: "{}", PayloadDigest: "node", Dependencies: []int{0}},
+			}}, nil
+		})
+	if err == nil || attemptedRun == "" {
+		t.Fatalf("invalid first graph was not attempted and rejected: %v", err)
+	}
+	if _, err := st.OrchestrationRunByIDAnyUser(ctx, attemptedRun); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rolled back initial graph left a queued run: %v", err)
+	}
+}
 
 func createTestTaskGraph(t *testing.T, st *Store) OrchestrationTaskGraph {
 	t.Helper()
@@ -222,7 +304,8 @@ func TestRecoverTaskGraphsMarksAmbiguousAttemptUnknown(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	graph := createTestTaskGraph(t, st)
-	if _, _, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, ""); err != nil || !claimed {
+	task, attempt, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, "")
+	if err != nil || !claimed {
 		t.Fatalf("claim: %v %v", claimed, err)
 	}
 	count, err := st.RecoverTaskGraphs(ctx)
@@ -235,6 +318,11 @@ func TestRecoverTaskGraphsMarksAmbiguousAttemptUnknown(t *testing.T) {
 	}
 	if updated.Tasks[2].Status != TaskBlocked || updated.Tasks[3].Status != TaskBlocked {
 		t.Fatalf("unknown dependency did not recursively block descendants: %#v", updated.Tasks)
+	}
+	for _, status := range []string{TaskRunning, TaskSucceeded, TaskFailed, TaskCanceled} {
+		if changed, err := st.UpdateTaskAttempt(ctx, task.ID, attempt.ID, attempt.PayloadDigest, status, nil, "late outcome"); err != nil || changed {
+			t.Fatalf("uncertain attempt accepted %s: changed=%t err=%v", status, changed, err)
+		}
 	}
 }
 
@@ -265,7 +353,7 @@ func TestRecoverTaskGraphsForAgentOnlyTouchesOfflineEndpoint(t *testing.T) {
 	if _, _, claimed, err := st.ClaimReadyTask(ctx, second.Tasks[0].ID, ""); err != nil || !claimed {
 		t.Fatalf("claim second: %v %v", claimed, err)
 	}
-	count, err := st.RecoverTaskGraphsForAgent(ctx, firstRun.AgentID)
+	count, err := st.RecoverTaskGraphsForAgent(ctx, firstRun.AgentID, "Bridge lost")
 	if err != nil || count != 1 {
 		t.Fatalf("recover first agent count=%d err=%v", count, err)
 	}

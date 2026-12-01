@@ -72,6 +72,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 			hostname TEXT,
 			instance TEXT,
 			working_dirs_json TEXT,
+			connection_mode TEXT NOT NULL DEFAULT '',
 			deleted_at INTEGER,
 			last_seen_at INTEGER NOT NULL,
 			FOREIGN KEY (user_id) REFERENCES users(id)
@@ -80,6 +81,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE agents ADD COLUMN instance TEXT;`,
 		`ALTER TABLE agents ADD COLUMN working_dirs_json TEXT;`,
 		`ALTER TABLE agents ADD COLUMN deleted_at INTEGER;`,
+		`ALTER TABLE agents ADD COLUMN connection_mode TEXT NOT NULL DEFAULT '';`,
 		`CREATE INDEX IF NOT EXISTS idx_agents_user_seen ON agents(user_id, last_seen_at DESC);`,
 		`CREATE TABLE IF NOT EXISTS cli_config_presets (
 			id TEXT PRIMARY KEY,
@@ -130,12 +132,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 			user_id TEXT NOT NULL,
 			title TEXT,
 			remote_thread_id TEXT,
+			runtime TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
 			FOREIGN KEY (agent_id) REFERENCES agents(id),
 			FOREIGN KEY (user_id) REFERENCES users(id)
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_user_updated ON sessions(user_id, updated_at DESC);`,
+		`ALTER TABLE sessions ADD COLUMN runtime TEXT NOT NULL DEFAULT '';`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
@@ -162,6 +166,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_runs_session_updated ON runs(session_id, updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_runs_session_status ON runs(session_id, status);`,
+		`CREATE INDEX IF NOT EXISTS idx_runs_session_chat_usage ON runs(session_id, created_at DESC, id DESC)
+			WHERE status IN ('succeeded', 'failed', 'canceled');`,
 		`CREATE TABLE IF NOT EXISTS enroll_tokens (
 			token TEXT PRIMARY KEY,
 			user_id TEXT,
@@ -169,11 +175,22 @@ func (s *Store) Migrate(ctx context.Context) error {
 			used_by_machine TEXT,
 			expires_at INTEGER,
 			created_at INTEGER,
+			connection_mode TEXT NOT NULL DEFAULT '',
+			target_machine_id TEXT NOT NULL DEFAULT '',
+			binding_version INTEGER NOT NULL DEFAULT 0,
 			FOREIGN KEY (user_id) REFERENCES users(id)
 		);`,
 		`ALTER TABLE enroll_tokens ADD COLUMN user_id TEXT;`,
 		`ALTER TABLE enroll_tokens ADD COLUMN label TEXT;`,
 		`ALTER TABLE enroll_tokens ADD COLUMN created_at INTEGER;`,
+		`ALTER TABLE enroll_tokens ADD COLUMN connection_mode TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE enroll_tokens ADD COLUMN target_machine_id TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE enroll_tokens ADD COLUMN binding_version INTEGER NOT NULL DEFAULT 0;`,
+		`WITH deleted_machines AS (SELECT machine_id FROM agents WHERE deleted_at IS NOT NULL)
+		DELETE FROM enroll_tokens WHERE substr(used_by_machine, 1, 8) = 'deleted:'
+			OR used_by_machine IN deleted_machines OR target_machine_id IN deleted_machines
+			OR (binding_version = 0 AND COALESCE(used_by_machine, '') = '' AND target_machine_id = ''
+				AND (label = 'repair' OR label GLOB 'repair *'));`,
 		`CREATE TABLE IF NOT EXISTS orchestration_runs (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
@@ -381,10 +398,34 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateOrchestrationHistory(ctx); err != nil {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE orchestration_runs ADD COLUMN template TEXT NOT NULL DEFAULT ''`); err != nil && !isDuplicateColumn(err) {
+		return fmt.Errorf("migrate orchestration templates: %w", err)
+	}
 	if err := s.migrateOrchestrationMessages(ctx); err != nil {
 		return err
 	}
 	if err := s.migrateUserScopedCLIConfigPresets(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateProjectWork(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateProjectSchedules(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateProjectKnowledge(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateProjectKnowledgeReview(ctx); err != nil {
+		return fmt.Errorf("migrate project knowledge review: %w", err)
+	}
+	if err := s.migrateRuntimeAssets(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateDefaultAssistant(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateAssistantRoutes(ctx); err != nil {
 		return err
 	}
 	return s.migrateAutomation(ctx)
@@ -879,8 +920,11 @@ func (s *Store) MarkActiveRunsForAgentFailed(ctx context.Context, agentID, reaso
 	if reason == "" {
 		reason = "bridge disconnected while run was active"
 	}
-	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `
+	return failActiveChatRunsForAgent(ctx, s.db, agentID, reason, time.Now().Unix())
+}
+
+func failActiveChatRunsForAgent(ctx context.Context, exec orchestrationExecutor, agentID, reason string, now int64) (int64, error) {
+	res, err := exec.ExecContext(ctx, `
 		UPDATE runs
 		SET status = ?, error = ?, finished_at = ?, updated_at = ?
 		WHERE status IN ('queued','running')
@@ -892,44 +936,49 @@ func (s *Store) MarkActiveRunsForAgentFailed(ctx context.Context, agentID, reaso
 	return res.RowsAffected()
 }
 
-func (s *Store) MarkActiveOrchestrationRunsForAgentFailed(ctx context.Context, agentID, reason string) ([]OrchestrationRun, error) {
-	if agentID == "" {
-		return nil, errors.New("agent id is required")
+func settleCancelingOrchestrationRunsTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) ([]OrchestrationEvent, error) {
+	query := `SELECT id FROM orchestration_runs WHERE status = ?`
+	args := []any{OrchestrationCanceling}
+	if agentID != "" {
+		query += ` AND agent_id = ?`
+		args = append(args, agentID)
 	}
-	if reason == "" {
-		reason = "bridge disconnected while orchestration run was active"
-	}
-	return s.markActiveOrchestrationRunsFailed(ctx, agentID, reason)
-}
-
-// SettleCancelingOrchestrationRunsForAgent preserves cancellation convergence
-// after a Hub restart for an endpoint that did not return during grace.
-func (s *Store) SettleCancelingOrchestrationRunsForAgent(ctx context.Context, agentID, reason string) error {
-	if agentID == "" {
-		return errors.New("agent id is required")
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM orchestration_runs WHERE agent_id = ? AND status = ?`, agentID, OrchestrationCanceling)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return err
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		return err
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var events []OrchestrationEvent
 	for _, id := range ids {
-		if _, _, err := s.CancelOrchestrationRunIfStillCanceling(ctx, id, reason); err != nil {
-			return err
+		event, changed, err := cancelOrchestrationRunIfStillCancelingTx(ctx, tx, id, reason, now)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			deleted, err := deleteOrchestrationRunIfRequested(ctx, tx, id)
+			if err != nil {
+				return nil, err
+			}
+			if !deleted {
+				events = append(events, event)
+			}
 		}
 	}
-	return nil
+	return events, nil
 }
 
 // InterruptedAgentIDs returns the endpoints that own active chat or
@@ -972,41 +1021,35 @@ func (s *Store) MarkUnfinishedOrchestrationRunsFailed(ctx context.Context, reaso
 	if reason == "" {
 		reason = "hub restarted while orchestration run was active"
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM orchestration_runs WHERE status = ?`, OrchestrationCanceling)
-	if err != nil {
-		return nil, err
-	}
-	var cancelingIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		cancelingIDs = append(cancelingIDs, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, id := range cancelingIDs {
-		if _, _, err := s.CancelOrchestrationRunIfStillCanceling(ctx, id, reason); err != nil {
-			return nil, err
-		}
-	}
-	return s.markActiveOrchestrationRunsFailed(ctx, "", reason)
-}
-
-func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, reason string) ([]OrchestrationRun, error) {
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := settleCancelingOrchestrationRunsTx(ctx, tx, "", reason, now); err != nil {
+		return nil, err
+	}
+	settled, err := failActiveOrchestrationRunsTx(ctx, tx, "", reason, now)
+	if err != nil {
+		return nil, err
+	}
+	var runs []OrchestrationRun
+	for _, item := range settled {
+		runs = append(runs, item.run)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
 
+type interruptedOrchestration struct {
+	run   OrchestrationRun
+	event OrchestrationEvent
+}
+
+func failActiveOrchestrationRunsTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) ([]interruptedOrchestration, error) {
 	where := `status IN (?, ?) AND NOT EXISTS (SELECT 1 FROM orchestration_task_graphs g WHERE g.run_id = orchestration_runs.id AND g.status = 'running')`
 	args := []any{OrchestrationQueued, OrchestrationRunning}
 	if agentID != "" {
@@ -1037,19 +1080,20 @@ func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range runs {
-		runs[i].Status = OrchestrationFailed
-		runs[i].Error = reason
-		runs[i].UpdatedAt = now
-		runs[i].FinishedAt = now
+	var settled []interruptedOrchestration
+	for _, run := range runs {
+		run.Status = OrchestrationFailed
+		run.Error = reason
+		run.UpdatedAt = now
+		run.FinishedAt = now
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE orchestration_runs
 			SET status = ?, error = ?, finished_at = ?, updated_at = ?
 			WHERE id = ? AND status IN (?, ?)
-		`, OrchestrationFailed, reason, now, now, runs[i].ID, OrchestrationQueued, OrchestrationRunning); err != nil {
+		`, OrchestrationFailed, reason, now, now, run.ID, OrchestrationQueued, OrchestrationRunning); err != nil {
 			return nil, err
 		}
-		turnEnd, ok, err := orchestrationDisconnectTurnEndEvent(ctx, tx, runs[i].ID, reason, now)
+		turnEnd, ok, err := orchestrationDisconnectTurnEndEvent(ctx, tx, run.ID, reason, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1058,10 +1102,10 @@ func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, 
 				return nil, err
 			}
 		}
-		eventContent := orchestrationDisconnectRunErrorContent(tx, runs[i].ID, reason)
+		eventContent := orchestrationDisconnectRunErrorContent(tx, run.ID, reason)
 		event := OrchestrationEvent{
 			ID:       NewID("evt"),
-			RunID:    runs[i].ID,
+			RunID:    run.ID,
 			Kind:     "run.error",
 			Source:   "bridge",
 			Severity: "error",
@@ -1075,14 +1119,13 @@ func (s *Store) markActiveOrchestrationRunsFailed(ctx context.Context, agentID, 
 			},
 			CreatedAt: now,
 		}
-		if _, err := insertOrchestrationEventTx(ctx, tx, event, now); err != nil {
+		stored, err := insertOrchestrationEventTx(ctx, tx, event, now)
+		if err != nil {
 			return nil, err
 		}
+		settled = append(settled, interruptedOrchestration{run: run, event: stored})
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return runs, nil
+	return settled, nil
 }
 
 func orchestrationDisconnectTurnEndEvent(ctx context.Context, tx *sql.Tx, runID, reason string, now int64) (OrchestrationEvent, bool, error) {
@@ -1376,16 +1419,17 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 }
 
 type Agent struct {
-	ID          string   `json:"id"`
-	UserID      string   `json:"userId,omitempty"`
-	Name        string   `json:"name"`
-	MachineID   string   `json:"machineId"`
-	Hostname    string   `json:"hostname"`
-	Instance    string   `json:"instance,omitempty"`
-	WorkingDirs []string `json:"workingDirs,omitempty"`
-	DeletedAt   int64    `json:"deletedAt,omitempty"`
-	LastSeenAt  int64    `json:"lastSeenAt"`
-	Online      bool     `json:"online"`
+	ID             string   `json:"id"`
+	UserID         string   `json:"userId,omitempty"`
+	Name           string   `json:"name"`
+	MachineID      string   `json:"machineId"`
+	Hostname       string   `json:"hostname"`
+	Instance       string   `json:"instance,omitempty"`
+	WorkingDirs    []string `json:"workingDirs,omitempty"`
+	ConnectionMode string   `json:"connectionMode,omitempty"`
+	DeletedAt      int64    `json:"deletedAt,omitempty"`
+	LastSeenAt     int64    `json:"lastSeenAt"`
+	Online         bool     `json:"online"`
 }
 
 func (s *Store) UpsertAgent(ctx context.Context, name, machineID, hostname, instance string, workingDirs []string) (Agent, error) {
@@ -1393,6 +1437,13 @@ func (s *Store) UpsertAgent(ctx context.Context, name, machineID, hostname, inst
 }
 
 func (s *Store) UpsertAgentForUser(ctx context.Context, userID, name, machineID, hostname, instance string, workingDirs []string) (Agent, error) {
+	return s.UpsertAgentForUserWithMode(ctx, userID, name, machineID, hostname, instance, workingDirs, "")
+}
+
+func (s *Store) UpsertAgentForUserWithMode(ctx context.Context, userID, name, machineID, hostname, instance string, workingDirs []string, mode string) (Agent, error) {
+	if mode != "" && (mode != protocol.BridgeConnectionModeMachine || userID == "") {
+		return Agent{}, ErrUnauthorized
+	}
 	if machineID == "" {
 		return Agent{}, errors.New("machine id is required")
 	}
@@ -1406,21 +1457,18 @@ func (s *Store) UpsertAgentForUser(ctx context.Context, userID, name, machineID,
 	now := time.Now().Unix()
 	id := NewID("agt")
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO agents (id, user_id, name, machine_id, hostname, instance, working_dirs_json, last_seen_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO agents (id, user_id, name, machine_id, hostname, instance, working_dirs_json, connection_mode, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(machine_id) DO UPDATE SET
-			user_id = CASE
-				WHEN agents.user_id IS NULL OR agents.user_id = '' THEN excluded.user_id
-				ELSE agents.user_id
-			END,
 			name = excluded.name,
 			hostname = excluded.hostname,
 			instance = excluded.instance,
 			working_dirs_json = excluded.working_dirs_json,
 			deleted_at = NULL,
 			last_seen_at = excluded.last_seen_at
-		WHERE agents.user_id IS NULL OR agents.user_id = '' OR agents.user_id = excluded.user_id
-	`, id, nullString(userID), name, machineID, hostname, instance, string(workingDirsJSON), now)
+		WHERE agents.connection_mode = excluded.connection_mode
+		  AND COALESCE(agents.user_id, '') = COALESCE(excluded.user_id, '')
+	`, id, nullString(userID), name, machineID, hostname, instance, string(workingDirsJSON), mode, now)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -1428,10 +1476,42 @@ func (s *Store) UpsertAgentForUser(ctx context.Context, userID, name, machineID,
 	if err != nil {
 		return Agent{}, err
 	}
-	if userID != "" && agent.UserID != userID {
+	if agent.ConnectionMode != mode || agent.UserID != userID {
 		return Agent{}, ErrConflict
 	}
 	return agent, nil
+}
+
+// ClaimLegacyAgent assigns an owner without changing the endpoint identity or
+// moving history. Called only by the Hub operator CLI.
+func (s *Store) ClaimLegacyAgent(ctx context.Context, machineID, userID string) error {
+	if machineID == "" || userID == "" {
+		return ErrUnauthorized
+	}
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE agents SET user_id = :owner
+		WHERE machine_id = :machine AND deleted_at IS NULL AND COALESCE(user_id, '') = '' AND connection_mode = ''
+		  AND NOT EXISTS (SELECT 1 FROM sessions WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM orchestration_runs WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM projects WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM runtime_asset_assignments WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (SELECT 1 FROM cli_config_active_presets WHERE agent_id = agents.id AND user_id <> :owner)
+		  AND NOT EXISTS (
+			  SELECT 1 FROM cli_config_preset_credentials c JOIN cli_config_presets p ON p.id = c.preset_id
+			  WHERE c.agent_id = agents.id AND p.user_id <> :owner
+		  )
+	`, sql.Named("owner", userID), sql.Named("machine", machineID))
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) AgentByMachineID(ctx context.Context, machineID string) (Agent, error) {
@@ -1461,13 +1541,13 @@ func (s *Store) AgentByIDForUser(ctx context.Context, id, userID string, include
 }
 
 func agentSelectSQL() string {
-	return `SELECT id, COALESCE(user_id,''), name, machine_id, COALESCE(hostname,''), COALESCE(instance,''), COALESCE(working_dirs_json,'[]'), COALESCE(deleted_at,0), last_seen_at FROM agents`
+	return `SELECT id, COALESCE(user_id,''), name, machine_id, COALESCE(hostname,''), COALESCE(instance,''), COALESCE(working_dirs_json,'[]'), connection_mode, COALESCE(deleted_at,0), last_seen_at FROM agents`
 }
 
 func scanAgent(row interface{ Scan(dest ...any) error }) (Agent, error) {
 	var a Agent
 	var workingDirsJSON string
-	if err := row.Scan(&a.ID, &a.UserID, &a.Name, &a.MachineID, &a.Hostname, &a.Instance, &workingDirsJSON, &a.DeletedAt, &a.LastSeenAt); err != nil {
+	if err := row.Scan(&a.ID, &a.UserID, &a.Name, &a.MachineID, &a.Hostname, &a.Instance, &workingDirsJSON, &a.ConnectionMode, &a.DeletedAt, &a.LastSeenAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -1521,31 +1601,39 @@ func (s *Store) ListAgentsForUser(ctx context.Context, userID string, includeUno
 	return scanAgents(rows)
 }
 
-func (s *Store) DeleteAgent(ctx context.Context, id string) error {
+func (s *Store) DeleteAgent(ctx context.Context, id string) ([]OrchestrationEvent, error) {
 	if id == "" {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `UPDATE agents SET deleted_at = ?, last_seen_at = ? WHERE id = ? AND deleted_at IS NULL`, now, now, id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	n, err := res.RowsAffected()
+	defer tx.Rollback()
+	var machineID string
+	err = tx.QueryRowContext(ctx, `UPDATE agents SET deleted_at = ?, last_seen_at = ?
+		WHERE id = ? AND deleted_at IS NULL RETURNING machine_id`, now, now, id).Scan(&machineID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if n == 0 {
-		return ErrNotFound
+	if machineID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM enroll_tokens
+			WHERE used_by_machine = ? OR target_machine_id = ?`, machineID, machineID); err != nil {
+			return nil, err
+		}
 	}
-	return nil
-}
-
-func (s *Store) RevokeEnrollTokensForMachine(ctx context.Context, machineID string) error {
-	if strings.TrimSpace(machineID) == "" {
-		return nil
+	events, err := settleInterruptedAgentWorkTx(ctx, tx, id, "Bridge deleted by user", now, true)
+	if err != nil {
+		return nil, err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE enroll_tokens SET used_by_machine = ? WHERE used_by_machine = ?`, "deleted:"+machineID, machineID)
-	return err
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 func scanAgents(rows *sql.Rows) ([]Agent, error) {
@@ -1587,20 +1675,25 @@ type Session struct {
 	UserID         string `json:"userId"`
 	Title          string `json:"title"`
 	RemoteThreadID string `json:"remoteThreadId,omitempty"`
+	Runtime        string `json:"runtime,omitempty"`
 	CreatedAt      int64  `json:"createdAt"`
 	UpdatedAt      int64  `json:"updatedAt"`
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID, agentID, title string) (Session, error) {
+	return s.CreateSessionWithRuntime(ctx, userID, agentID, title, "")
+}
+
+func (s *Store) CreateSessionWithRuntime(ctx context.Context, userID, agentID, title, runtime string) (Session, error) {
 	now := time.Now().Unix()
 	if title == "" {
 		title = "New chat"
 	}
-	sess := Session{ID: NewID("ses"), AgentID: agentID, UserID: userID, Title: title, CreatedAt: now, UpdatedAt: now}
+	sess := Session{ID: NewID("ses"), AgentID: agentID, UserID: userID, Title: title, Runtime: runtime, CreatedAt: now, UpdatedAt: now}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, agent_id, user_id, title, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, sess.ID, agentID, userID, title, now, now)
+		INSERT INTO sessions (id, agent_id, user_id, title, runtime, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, sess.ID, agentID, userID, title, runtime, now, now)
 	if err != nil {
 		return Session{}, err
 	}
@@ -1609,7 +1702,7 @@ func (s *Store) CreateSession(ctx context.Context, userID, agentID, title string
 
 func (s *Store) SessionByID(ctx context.Context, id, userID string) (Session, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, agent_id, user_id, COALESCE(title,''), COALESCE(remote_thread_id,''), created_at, updated_at
+		SELECT id, agent_id, user_id, COALESCE(title,''), COALESCE(remote_thread_id,''), runtime, created_at, updated_at
 		FROM sessions
 		WHERE id = ? AND user_id = ?
 	`, id, userID)
@@ -1618,7 +1711,7 @@ func (s *Store) SessionByID(ctx context.Context, id, userID string) (Session, er
 
 func (s *Store) SessionByIDAnyUser(ctx context.Context, id string) (Session, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, agent_id, user_id, COALESCE(title,''), COALESCE(remote_thread_id,''), created_at, updated_at
+		SELECT id, agent_id, user_id, COALESCE(title,''), COALESCE(remote_thread_id,''), runtime, created_at, updated_at
 		FROM sessions
 		WHERE id = ?
 	`, id)
@@ -1630,7 +1723,7 @@ func (s *Store) ListSessions(ctx context.Context, userID string, limit int) ([]S
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, agent_id, user_id, COALESCE(title,''), COALESCE(remote_thread_id,''), created_at, updated_at
+		SELECT id, agent_id, user_id, COALESCE(title,''), COALESCE(remote_thread_id,''), runtime, created_at, updated_at
 		FROM sessions
 		WHERE user_id = ?
 		ORDER BY updated_at DESC, created_at DESC
@@ -1690,7 +1783,7 @@ func (s *Store) DeleteSession(ctx context.Context, sid, userID string) error {
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var sess Session
-	if err := row.Scan(&sess.ID, &sess.AgentID, &sess.UserID, &sess.Title, &sess.RemoteThreadID, &sess.CreatedAt, &sess.UpdatedAt); err != nil {
+	if err := row.Scan(&sess.ID, &sess.AgentID, &sess.UserID, &sess.Title, &sess.RemoteThreadID, &sess.Runtime, &sess.CreatedAt, &sess.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Session{}, ErrNotFound
 		}
@@ -1852,16 +1945,25 @@ func cleanShareTitle(title string) string {
 }
 
 func (s *Store) AddMessage(ctx context.Context, sessionID, role, content, usageJSON string) (Message, error) {
-	now := time.Now().Unix()
+	msg, err := insertMessage(ctx, s.db, sessionID, role, content, usageJSON, time.Now().Unix())
+	if err != nil {
+		return Message{}, err
+	}
+	_ = s.TouchSession(ctx, sessionID)
+	return msg, nil
+}
+
+func insertMessage(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, sessionID, role, content, usageJSON string, now int64) (Message, error) {
 	msg := Message{ID: NewID("msg"), SessionID: sessionID, Role: role, Content: content, UsageJSON: usageJSON, CreatedAt: now}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO messages (id, session_id, role, content, usage_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 	`, msg.ID, sessionID, role, content, nullString(usageJSON), now)
 	if err != nil {
 		return Message{}, err
 	}
-	_ = s.TouchSession(ctx, sessionID)
 	return msg, nil
 }
 
@@ -1929,10 +2031,11 @@ type OrchestrationFile struct {
 
 const orchestrationRunColumns = `id, user_id, agent_id, title, mode, COALESCE(worker_pair,'claude-codex'), COALESCE(first_cli,''), COALESCE(profile,'default'), COALESCE(verification_mode,'agent'), prompt, COALESCE(cwd,''),
 			COALESCE(run_cwd,''), COALESCE(codex_thread_id,''), COALESCE(codex_thread_ids_json,'{}'), COALESCE(claude_started,0), COALESCE(claude_session_ids_json,'{}'), COALESCE(claude_started_slots_json,'{}'),
-			COALESCE(native_context_compaction,'off'), max_turns, status, COALESCE(error,''), COALESCE(files_json,'[]'), created_at, updated_at, COALESCE(finished_at,0), COALESCE(delete_requested,0), execution_mode, archived_at`
+			COALESCE(native_context_compaction,'off'), max_turns, status, COALESCE(error,''), COALESCE(files_json,'[]'), created_at, updated_at, COALESCE(finished_at,0), COALESCE(delete_requested,0), execution_mode, archived_at, template`
 
 type OrchestrationRun struct {
 	ExecutionMode           string              `json:"executionMode"`
+	Template                string              `json:"template,omitempty"`
 	ID                      string              `json:"id"`
 	UserID                  string              `json:"userId"`
 	AgentID                 string              `json:"agentId"`
@@ -1990,6 +2093,7 @@ type OrchestrationEvent struct {
 type CreateOrchestrationRunParams struct {
 	AutomationSubmissionID  string
 	ExecutionMode           string
+	Template                string
 	UserID                  string
 	AgentID                 string
 	Title                   string
@@ -2005,6 +2109,7 @@ type CreateOrchestrationRunParams struct {
 	MaxTurns                int
 	Files                   []OrchestrationFile
 	WorkerProfiles          map[string]protocol.WorkerProfileBinding
+	ProjectTask             *ProjectTaskExecution
 }
 
 func (s *Store) CreateRun(ctx context.Context, sessionID, promptID string) (Run, error) {
@@ -2100,11 +2205,34 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id, status, errText, usageJ
 }
 
 func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchestrationRunParams) (OrchestrationRun, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationRun{}, err
+	}
+	defer tx.Rollback()
+	run, err := createOrchestrationRunTx(ctx, tx, time.Now().Unix(), params)
+	if err != nil {
+		return OrchestrationRun{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationRun{}, err
+	}
+	return run, nil
+}
+
+func createOrchestrationRunTx(ctx context.Context, tx *sql.Tx, now int64, params CreateOrchestrationRunParams) (OrchestrationRun, error) {
 	if params.UserID == "" || params.AgentID == "" {
 		return OrchestrationRun{}, errors.New("user id and agent id are required")
 	}
 	if params.Mode != "collaboration" && params.Mode != "debate" {
 		return OrchestrationRun{}, errors.New("mode must be collaboration or debate")
+	}
+	var activeAgent bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL)`, params.AgentID).Scan(&activeAgent); err != nil {
+		return OrchestrationRun{}, err
+	}
+	if !activeAgent {
+		return OrchestrationRun{}, ErrOrchestrationAgentUnavailable
 	}
 	params.WorkerPair = normalizeOrchestrationWorkerPair(params.WorkerPair)
 	params.FirstCLI = normalizeOrchestrationFirstCLI(params.FirstCLI)
@@ -2150,9 +2278,9 @@ func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchest
 	if err != nil {
 		return OrchestrationRun{}, err
 	}
-	now := time.Now().Unix()
 	run := OrchestrationRun{
 		ExecutionMode:           params.ExecutionMode,
+		Template:                params.Template,
 		ID:                      NewID("orc"),
 		UserID:                  params.UserID,
 		AgentID:                 params.AgentID,
@@ -2172,18 +2300,18 @@ func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchest
 		CreatedAt:               now,
 		UpdatedAt:               now,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO orchestration_runs
+			(id, user_id, agent_id, title, mode, worker_pair, first_cli, profile, verification_mode, prompt, cwd, codex_thread_ids_json, native_context_compaction, max_turns, status, files_json, created_at, updated_at, execution_mode, template)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, run.ID, run.UserID, run.AgentID, run.Title, run.Mode, run.WorkerPair, run.FirstCLI, run.Profile, run.VerificationMode, run.Prompt, nullString(run.CWD), string(codexThreadIDsJSON), run.NativeContextCompaction, run.MaxTurns, run.Status, string(filesJSON), now, now, run.ExecutionMode, run.Template)
 	if err != nil {
 		return OrchestrationRun{}, err
 	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO orchestration_runs
-			(id, user_id, agent_id, title, mode, worker_pair, first_cli, profile, verification_mode, prompt, cwd, codex_thread_ids_json, native_context_compaction, max_turns, status, files_json, created_at, updated_at, execution_mode)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, run.ID, run.UserID, run.AgentID, run.Title, run.Mode, run.WorkerPair, run.FirstCLI, run.Profile, run.VerificationMode, run.Prompt, nullString(run.CWD), string(codexThreadIDsJSON), run.NativeContextCompaction, run.MaxTurns, run.Status, string(filesJSON), now, now, run.ExecutionMode)
-	if err != nil {
-		return OrchestrationRun{}, err
+	if params.ProjectTask != nil {
+		if err := bindNewProjectTaskRun(ctx, tx, run, *params.ProjectTask); err != nil {
+			return OrchestrationRun{}, err
+		}
 	}
 	if len(params.WorkerProfiles) > 0 {
 		raw, marshalErr := json.Marshal(params.WorkerProfiles)
@@ -2195,9 +2323,6 @@ func (s *Store) CreateOrchestrationRun(ctx context.Context, params CreateOrchest
 		}
 	}
 	if err = bindAutomationSubmissionTx(ctx, tx, params.AutomationSubmissionID, run.UserID, run.ID); err != nil {
-		return OrchestrationRun{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return OrchestrationRun{}, err
 	}
 	return run, nil
@@ -2231,22 +2356,30 @@ func (s *Store) OrchestrationWorkerProfiles(ctx context.Context, runID string) (
 // SetOrchestrationWorkerProfiles replaces a run's private encrypted bindings.
 // An empty map deliberately clears prior bindings for an explicit reset.
 func (s *Store) SetOrchestrationWorkerProfiles(ctx context.Context, runID string, profiles map[string]protocol.WorkerProfileBinding) error {
+	return setOrchestrationWorkerProfiles(ctx, s.db, time.Now().Unix(), runID, profiles)
+}
+
+type orchestrationExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func setOrchestrationWorkerProfiles(ctx context.Context, exec orchestrationExecutor, now int64, runID string, profiles map[string]protocol.WorkerProfileBinding) error {
 	if runID == "" {
 		return errors.New("run id is required")
 	}
 	if len(profiles) == 0 {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM orchestration_worker_profiles WHERE run_id = ?`, runID)
+		_, err := exec.ExecContext(ctx, `DELETE FROM orchestration_worker_profiles WHERE run_id = ?`, runID)
 		return err
 	}
 	raw, err := json.Marshal(profiles)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		INSERT INTO orchestration_worker_profiles (run_id, profiles_json, updated_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(run_id) DO UPDATE SET profiles_json = excluded.profiles_json, updated_at = excluded.updated_at
-	`, runID, string(raw), time.Now().Unix())
+	`, runID, string(raw), now)
 	return err
 }
 
@@ -2354,7 +2487,11 @@ func (s *Store) RequestDeleteOrchestrationRun(ctx context.Context, id, userID st
 }
 
 func (s *Store) DeleteOrchestrationRunIfRequested(ctx context.Context, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `
+	return deleteOrchestrationRunIfRequested(ctx, s.db, id)
+}
+
+func deleteOrchestrationRunIfRequested(ctx context.Context, exec orchestrationExecutor, id string) (bool, error) {
+	res, err := exec.ExecContext(ctx, `
 		DELETE FROM orchestration_runs
 		WHERE id = ? AND delete_requested = 1 AND status IN (?, ?, ?)
 	`, id, OrchestrationCompleted, OrchestrationFailed, OrchestrationCanceled)
@@ -2483,16 +2620,25 @@ func (s *Store) CancelOrchestrationRunIfStillCanceling(ctx context.Context, id, 
 	if id == "" {
 		return OrchestrationEvent{}, false, errors.New("run id is required")
 	}
-	if strings.TrimSpace(reason) == "" {
-		reason = "orchestration cancellation timed out"
-	}
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OrchestrationEvent{}, false, err
 	}
 	defer tx.Rollback()
+	event, changed, err := cancelOrchestrationRunIfStillCancelingTx(ctx, tx, id, reason, time.Now().Unix())
+	if err != nil || !changed {
+		return event, changed, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationEvent{}, false, err
+	}
+	return event, true, nil
+}
 
+func cancelOrchestrationRunIfStillCancelingTx(ctx context.Context, tx *sql.Tx, id, reason string, now int64) (OrchestrationEvent, bool, error) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "orchestration cancellation timed out"
+	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE orchestration_runs
 		SET status = ?, error = ?, finished_at = ?, updated_at = ?
@@ -2567,13 +2713,14 @@ func (s *Store) CancelOrchestrationRunIfStillCanceling(ctx context.Context, id, 
 	if err := automationEventTx(ctx, tx, event); err != nil {
 		return OrchestrationEvent{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return OrchestrationEvent{}, false, err
-	}
 	return event, true, nil
 }
 
 func (s *Store) UpdateOrchestrationRunSettings(ctx context.Context, id, agentID, mode, workerPair, firstCLI, profile, verificationMode, cwd, nativeContextCompaction string, maxTurns int, files []OrchestrationFile) error {
+	return updateOrchestrationRunSettings(ctx, s.db, time.Now().Unix(), id, agentID, mode, workerPair, firstCLI, profile, verificationMode, cwd, nativeContextCompaction, maxTurns, files)
+}
+
+func updateOrchestrationRunSettings(ctx context.Context, exec orchestrationExecutor, now int64, id, agentID, mode, workerPair, firstCLI, profile, verificationMode, cwd, nativeContextCompaction string, maxTurns int, files []OrchestrationFile) error {
 	if id == "" || agentID == "" {
 		return errors.New("run id and agent id are required")
 	}
@@ -2598,8 +2745,7 @@ func (s *Store) UpdateOrchestrationRunSettings(ctx context.Context, id, agentID,
 	if err != nil {
 		return err
 	}
-	now := time.Now().Unix()
-	_, err = s.db.ExecContext(ctx, `
+	_, err = exec.ExecContext(ctx, `
 		UPDATE orchestration_runs
 		SET agent_id = ?, mode = ?, worker_pair = ?, first_cli = ?, profile = ?, verification_mode = ?, cwd = ?, native_context_compaction = ?, max_turns = CASE WHEN execution_mode = 'dynamic' THEN 0 ELSE ? END, files_json = ?, finished_at = NULL, updated_at = ?
 		WHERE id = ?
@@ -2701,6 +2847,39 @@ func (s *Store) UpdateOrchestrationRunSessionStateWithClaude(ctx context.Context
 		return err
 	}
 	return tx.Commit()
+}
+
+// AcceptLegacyOrchestrationPrompt commits the prompt and start transition together.
+func (s *Store) AcceptLegacyOrchestrationPrompt(ctx context.Context, event OrchestrationEvent) (OrchestrationEvent, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE orchestration_runs SET status = ?, error = NULL, updated_at = ?
+		WHERE id = ? AND status IN (?, ?) AND delete_requested = 0
+		AND EXISTS (SELECT 1 FROM agents WHERE id = orchestration_runs.agent_id AND deleted_at IS NULL)
+	`, OrchestrationRunning, now, event.RunID, OrchestrationQueued, OrchestrationRunning)
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	if n == 0 {
+		return OrchestrationEvent{}, ErrConflict
+	}
+	accepted, err := insertOrchestrationEventTx(ctx, tx, event, now)
+	if err != nil {
+		return OrchestrationEvent{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationEvent{}, err
+	}
+	return accepted, nil
 }
 
 func (s *Store) AddOrchestrationEvent(ctx context.Context, event OrchestrationEvent) (OrchestrationEvent, error) {
@@ -2903,7 +3082,7 @@ func scanOrchestrationRun(row interface{ Scan(dest ...any) error }) (Orchestrati
 	var claudeStarted int
 	var deleteRequested int
 	if err := row.Scan(&run.ID, &run.UserID, &run.AgentID, &run.Title, &run.Mode, &run.WorkerPair, &run.FirstCLI, &run.Profile, &run.VerificationMode, &run.Prompt, &run.CWD,
-		&run.RunCWD, &run.CodexThreadID, &codexThreadIDsJSON, &claudeStarted, &claudeSessionIDsJSON, &claudeStartedSlotsJSON, &run.NativeContextCompaction, &run.MaxTurns, &run.Status, &run.Error, &filesJSON, &run.CreatedAt, &run.UpdatedAt, &run.FinishedAt, &deleteRequested, &run.ExecutionMode, &run.ArchivedAt); err != nil {
+		&run.RunCWD, &run.CodexThreadID, &codexThreadIDsJSON, &claudeStarted, &claudeSessionIDsJSON, &claudeStartedSlotsJSON, &run.NativeContextCompaction, &run.MaxTurns, &run.Status, &run.Error, &filesJSON, &run.CreatedAt, &run.UpdatedAt, &run.FinishedAt, &deleteRequested, &run.ExecutionMode, &run.ArchivedAt, &run.Template); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return OrchestrationRun{}, ErrNotFound
 		}
@@ -3156,12 +3335,13 @@ func isDuplicateColumn(err error) bool {
 }
 
 type EnrollToken struct {
-	Token         string `json:"token"`
-	UserID        string `json:"userId,omitempty"`
-	Label         string `json:"label,omitempty"`
-	UsedByMachine string `json:"usedByMachine,omitempty"`
-	ExpiresAt     int64  `json:"expiresAt,omitempty"`
-	CreatedAt     int64  `json:"createdAt,omitempty"`
+	Token          string `json:"token"`
+	UserID         string `json:"userId,omitempty"`
+	Label          string `json:"label,omitempty"`
+	UsedByMachine  string `json:"usedByMachine,omitempty"`
+	ExpiresAt      int64  `json:"expiresAt,omitempty"`
+	CreatedAt      int64  `json:"createdAt,omitempty"`
+	ConnectionMode string `json:"connectionMode,omitempty"`
 }
 
 func (s *Store) CreateEnrollToken(ctx context.Context, token string, expiresAt *time.Time) error {
@@ -3169,6 +3349,13 @@ func (s *Store) CreateEnrollToken(ctx context.Context, token string, expiresAt *
 }
 
 func (s *Store) CreateEnrollTokenForUser(ctx context.Context, token, userID, label string, expiresAt *time.Time) error {
+	return s.CreateEnrollTokenForUserWithMode(ctx, token, userID, label, expiresAt, "", "")
+}
+
+func (s *Store) CreateEnrollTokenForUserWithMode(ctx context.Context, token, userID, label string, expiresAt *time.Time, mode, targetMachineID string) error {
+	if mode != "" && (mode != protocol.BridgeConnectionModeMachine || userID == "") {
+		return ErrUnauthorized
+	}
 	token = CleanToken(token)
 	if token == "" {
 		return errors.New("token is required")
@@ -3178,9 +3365,9 @@ func (s *Store) CreateEnrollTokenForUser(ctx context.Context, token, userID, lab
 		expires = sql.NullInt64{Int64: expiresAt.Unix(), Valid: true}
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO enroll_tokens (token, user_id, label, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, token, nullString(userID), nullString(strings.TrimSpace(label)), expires, time.Now().Unix())
+		INSERT INTO enroll_tokens (token, user_id, label, expires_at, created_at, connection_mode, target_machine_id, binding_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+	`, token, nullString(userID), nullString(strings.TrimSpace(label)), expires, time.Now().Unix(), mode, targetMachineID)
 	return err
 }
 
@@ -3190,8 +3377,12 @@ func (s *Store) ConsumeEnrollToken(ctx context.Context, token, machineID string)
 }
 
 func (s *Store) ConsumeEnrollTokenInfo(ctx context.Context, token, machineID string) (EnrollToken, error) {
+	return s.ConsumeEnrollTokenInfoWithMode(ctx, token, machineID, "")
+}
+
+func (s *Store) ConsumeEnrollTokenInfoWithMode(ctx context.Context, token, machineID, mode string) (EnrollToken, error) {
 	token = CleanToken(token)
-	if token == "" {
+	if token == "" || strings.HasPrefix(machineID, "deleted:") {
 		return EnrollToken{}, ErrUnauthorized
 	}
 
@@ -3201,15 +3392,19 @@ func (s *Store) ConsumeEnrollTokenInfo(ctx context.Context, token, machineID str
 	}
 	defer tx.Rollback()
 
-	row := tx.QueryRowContext(ctx, `SELECT COALESCE(user_id,''), COALESCE(label,''), used_by_machine, expires_at, COALESCE(created_at,0) FROM enroll_tokens WHERE token = ?`, token)
+	row := tx.QueryRowContext(ctx, `SELECT COALESCE(user_id,''), COALESCE(label,''), used_by_machine, expires_at, COALESCE(created_at,0), connection_mode, target_machine_id FROM enroll_tokens WHERE token = ?`, token)
 	info := EnrollToken{Token: token}
 	var used sql.NullString
 	var expires sql.NullInt64
-	if err := row.Scan(&info.UserID, &info.Label, &used, &expires, &info.CreatedAt); err != nil {
+	var targetMachineID string
+	if err := row.Scan(&info.UserID, &info.Label, &used, &expires, &info.CreatedAt, &info.ConnectionMode, &targetMachineID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return EnrollToken{}, ErrUnauthorized
 		}
 		return EnrollToken{}, err
+	}
+	if info.ConnectionMode != mode || (targetMachineID != "" && targetMachineID != machineID) {
+		return EnrollToken{}, ErrUnauthorized
 	}
 	if expires.Valid {
 		info.ExpiresAt = expires.Int64

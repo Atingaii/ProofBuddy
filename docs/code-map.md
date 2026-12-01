@@ -1,5 +1,8 @@
 # Code Map
 
+Bridge registration includes a passive [runtime discovery inventory](features/native-runtime-discovery.md)
+from `internal/bridge/runtime_discovery.go:discoverNativeRuntimes`.
+
 This is the detailed "I want to change X, where do I edit?" source. Keep
 `AGENTS.md` concise and link here for detail.
 
@@ -12,8 +15,9 @@ Linux/macOS endpoint downloads: `internal/hub/server.go:handleInstallScript`,
 select, validate (ELF/Mach-O), and build matching amd64/arm64 artifacts.
 
 Administrator membership: `internal/config/config.go:AuthConfig` and
-`internal/hub/server.go:isAdminUser` share the bootstrap and additional username
-allowlist across authorization, user metadata, and rollout evaluation.
+`internal/hub/server.go:isAdminUsername` share the bootstrap and additional
+username allowlist across authorization, user metadata, rollout evaluation,
+and public registration name reservation.
 
 | Area | Files |
 | --- | --- |
@@ -35,11 +39,29 @@ allowlist across authorization, user metadata, and rollout evaluation.
 | End-user Skill distribution and reproducible batch submissions | `internal/automationassets/distribution.go:InstallCommand`, `internal/automationassets/assets.go:Handler`, `internal/automationassets/install.sh`, `internal/automationassets/skill/SKILL.md`, `internal/automationassets/skill/checksums.txt`, `scripts/mcp-batch.py`; [GitHub distribution contract](features/github-skill-distribution.md) |
 | Public conversation shares | `internal/hub/share.go` |
 | Browser chat WebSocket | `internal/hub/ws_browser.go` |
+| Explicit chat runtime binding | `internal/hub/server.go:handleCreateSession`, `internal/hub/pool.go:sendToChatAgent`, `internal/store/store.go:CreateSessionWithRuntime`, `internal/bridge/session.go:runnerForChat`, `internal/bridge/antigravity_chat.go:antigravityChatAvailable`, [ADR 035](adr/035-chat-runtime-binding.md) |
+| Chat turn usage | `internal/bridge/appserver_usage.go:appServerUsageAccumulator`, `internal/protocol/chat_usage.go:CodexChatUsage`, `internal/store/chat_usage.go:ListChatUsageRuns`, `internal/hub/chat_usage.go:handleChatUsage`, [chat usage contract](features/chat-turn-usage.md) |
 | Bridge reverse WebSocket | `internal/hub/ws_bridge.go`, `internal/bridge/client.go` |
+| Machine-scoped linking and repair | `machine_link.go:prepareMachineLink`, `link.go:runLink`, `internal/hub/server.go:bridgeTokenResponse`, `internal/store/store.go:ConsumeEnrollTokenInfoWithMode`, [machine setup](features/machine-scoped-registration.md) |
+| Bridge process replacement recovery | `internal/hub/ws_bridge.go:registerBridge`, `internal/hub/ws_bridge.go:settleBridgeInterruptedWork`, `internal/store/agent_recovery.go:SettleInterruptedAgentWork` |
 | Orchestration transport recovery | `internal/bridge/client.go:connectOnce`, `internal/bridge/orchestration_events.go:send`, `internal/hub/ws_bridge.go:bridgeReconnectGrace` |
 | Orchestration transient CLI recovery | `internal/bridge/appserver_runner.go:readEvents`, `internal/bridge/orchestration_relay.go:isRecoverableCLITransportError`, `internal/bridge/orchestration.go:runRelayTurnWithContinuations`, `docs/features/orchestration-transient-cli-recovery.md` |
 | Browser/Bridge connection pools | `internal/hub/pool.go` |
 | Orchestration HTTP/WS, profiles, verdicts, event history, run navigation, and turn timing | `internal/hub/orchestration.go:resolveWorkerProfiles`, `internal/hub/task_graph.go:handleTaskGraphEvent`, `internal/bridge/orchestration_worker_profiles.go:workerRuntime`, `internal/bridge/orchestration_verifier.go:evaluateAgentVerifierQuorum`, `frontend/src/app/pages/OrchestrationWorkspace.tsx`, `frontend/src/app/lib/utils.ts:visibleOrchestrationEvents` |
+| Collaboration template and native lane recovery | `internal/hub/task_graph.go:dispatchTaskAttempt`, `internal/store/task_graph.go:PreviousTaskNativeBinding`, `internal/bridge/orchestration_antigravity.go:runAntigravityTask`, [ADR 036](adr/036-collaboration-template-bindings.md) |
+| Durable prompt acceptance and dispatch | `internal/hub/orchestration.go:startOrchestration`, `internal/store/task_graph.go:AcceptDurableOrchestrationPrompt`, [ADR 041](adr/041-atomic-durable-prompt-dispatch.md) |
+| Recovery of selected native tasks and full stateless verifier input | `internal/hub/task_graph.go:validateNativeTaskRestarts`, `internal/bridge/orchestration_verifier.go:composeAgentVerifierPrompt`, [ADR 042](adr/042-native-lane-recovery-and-audit-input.md) |
+| Project tasks, revisions and evidence-based acceptance | `internal/hub/project_runs.go:handleRunProjectTask`, `internal/store/project_work.go:ReviseRequirement`, `internal/store/project_deliveries.go:AcceptProjectDelivery`, `internal/bridge/project_snapshot.go:verifyProjectSource`, [feature contract](features/project-work.md) |
+| Project task receipts and eligible delivery | `internal/hub/project_runs.go:replayProjectTaskRun`, `internal/store/project_runs.go:bindProjectTaskPrompt`, `internal/store/project_runs.go:ProjectTaskDetail`, [ADR 043](adr/043-project-task-submission-receipts.md) |
+| Cross-machine delivery preflight | `internal/hub/project_handoff.go:handleProjectHandoffCheck`, `internal/store/project_deliveries.go:ProjectDeliveryByID`, `internal/bridge/project_handoff.go:probeProjectHandoff`, `frontend/src/app/components/project-work/DeliveryHandoffPreflightPanel.tsx:DeliveryHandoffPreflightPanel`, [ADR 048](adr/048-cross-machine-delivery-preflight.md) |
+| Project schedules and durable due slots | `internal/store/project_schedules.go:QueueDueProjectSchedule`, `internal/hub/project_schedules.go:dispatchNextProjectSchedule`, [ADR 044](adr/044-project-automation-occurrences.md), [project automation](features/project-autopilot.md) |
+| Workspace project dispatch policy | `internal/hub/project_dispatch_policy.go:handleSetProjectDispatchPolicy`, `internal/store/project_dispatch_policy.go:SetProjectDispatchPolicy`, `frontend/src/app/components/assistant/AssistantDispatchPolicyControl.tsx:AssistantDispatchPolicyControl`, [dispatch supervision](features/project-dispatch-supervision.md) |
+| Knowledge approval and task context | `internal/hub/project_knowledge.go:projectTaskRunContext`, `internal/store/project_knowledge.go:ApproveProjectKnowledge`, `internal/store/project_context.go:saveProjectContextSnapshot`, [context contract](features/project-knowledge.md) |
+| Knowledge candidates from accepted deliveries | `internal/store/project_knowledge_candidates.go:DecideProjectKnowledgeCandidate`, `internal/hub/project_knowledge_candidates.go:handleListProjectKnowledgeCandidates`, [ADR 045](adr/045-delivery-knowledge-candidates.md), [candidate contract](features/delivery-knowledge-candidates.md) |
+| Scheduled knowledge review | `internal/hub/project_knowledge_review.go:advanceKnowledgeReviews`, `internal/store/project_knowledge_review.go:AdvanceKnowledgeReview`, `internal/store/project_knowledge_review_proposals.go:DecideKnowledgeReviewProposal`, [ADR 047](adr/047-scheduled-knowledge-review.md) |
+| Default Assistant and action inbox | `internal/hub/default_assistant.go:handleGetDefaultAssistant`, `internal/hub/assistant_routes.go:handleAcceptAssistantRoute`, `internal/hub/inbox.go:handleInbox`, [Assistant](features/default-assistant.md), [Inbox](features/action-inbox.md) |
+| Inbox schedule issues | `internal/store/project_schedules.go:ResolveProjectScheduleOccurrence` records the source of an auto-pause, `internal/store/inbox.go:PendingInboxScheduleIssues` reads it and current offline retries, [Inbox](features/action-inbox.md) |
+| Managed MCP and Skill sync | `internal/hub/runtime_assets.go:handlePutRuntimeAssets`, `internal/hub/pool.go:runtimeAssetConnection`, `internal/bridge/runtime_assets.go:applyRuntimeAssets`, `internal/bridge/opencode_chat.go`, [asset contract](features/runtime-asset-sync.md) |
 | Orchestration plan/progress workspace | `internal/hub/task_graph.go:handleOrchestrationProgress`, `internal/hub/task_graph.go:reduceOrchestrationPlan`, `frontend/src/app/components/OrchestrationProofProgress.tsx:OrchestrationProofProgress`, `frontend/src/app/components/OrchestrationProgressMap.tsx:OrchestrationProgressMap`, `frontend/src/app/pages/OrchestrationWorkspace.tsx` |
 | Participant identity and question navigation | `frontend/src/app/lib/utils.ts:orchestrationParticipantLabel`, `frontend/src/app/components/OrchestrationComponents.tsx:OrchestrationTimelineGroupItem`, `frontend/src/app/components/UserInputCard.tsx:UserInputCard`, `internal/bridge/orchestration_claude.go:prepareClaudeApprovalServer`, `docs/features/participant-identity-and-question-flow.md` |
 | Native structured orchestration questions | `internal/bridge/user_input_version.go:userInputVersionAtLeast`, `internal/protocol/envelope.go:UserInputRequestPayload`, `internal/bridge/user_input.go:dispatchUserInput`, `internal/bridge/user_input.go:UserInputSync`, `internal/bridge/orchestration.go:AttachOut`, `internal/bridge/appserver_runner.go:readEvents` (synchronous request and asynchronous agent message), `internal/bridge/codex_user_input.go:decodeCodexAsyncUserInput`, `internal/hub/user_input.go:handleUserInputFromBridge`, `internal/hub/user_input.go:handleUserInputFromBrowser`, `internal/hub/pool.go:BroadcastNativeUserInput`, `internal/hub/orchestration.go:handleContinueOrchestration`, `frontend/src/app/components/UserInputCard.tsx:UserInputCard`, `frontend/src/app/lib/userInput.ts:receiveUserInputSnapshot`, `frontend/src/app/pages/OrchestrationWorkspace.tsx:connectRun`, `docs/features/native-structured-user-input.md` |
@@ -55,7 +77,7 @@ allowlist across authorization, user metadata, and rollout evaluation.
 | Early completion and per-model snapshot accounting | `internal/bridge/orchestration_verifier.go:composeAgentVerifierPrompt`, `internal/bridge/orchestration_usage.go:normalizeNativeUsage`, `internal/bridge/orchestration_relay.go:emitTurnUsage`, `internal/hub/orchestration.go:shouldUseOrchestrationUsageLedger`, `docs/features/early-completion-model-accounting.md` |
 | Administrator activity/usage dashboard | `internal/hub/admin.go:handleAdminUsage`, `internal/hub/admin.go:handleAdminUserUsage`, `internal/store/admin_analytics.go:AdminUsageSnapshot`, `internal/store/admin_analytics.go:AdminUserDetailSnapshot`, `internal/store/admin_content.go:AdminConversationContent`, `frontend/src/app/pages/AdminUsagePage.tsx`, `frontend/src/app/pages/AdminUserUsagePage.tsx` |
 | Runner abstraction | `internal/bridge/runner.go`, `internal/bridge/appserver_runner.go`, `internal/bridge/acp_runner.go`, `internal/bridge/acp_client.go`, `internal/bridge/session.go` |
-| Strict workspace child isolation | `internal/bridge/command_process.go:configureStrictWorkspaceCommand`, `internal/bridge/strict_workspace_linux.go:RunStrictWorkspaceSandbox`, `internal/bridge/strict_workspace_paths.go:strictWorkspaceReadOnlyPaths` |
+| Bridge child process and workspace isolation | `internal/bridge/command_process.go:bridgeCommand`, `internal/bridge/command_process.go:configureStrictWorkspaceCommand`, `internal/bridge/strict_workspace_linux.go:RunStrictWorkspaceSandbox`, `internal/bridge/orchestration_harness.go:openOrchestrationProject` |
 | Dynamic orchestration / live instructions | `internal/store/orchestration_dynamic.go:migrateDynamicExecutionMode`, `internal/store/orchestration_messages.go:CreateOrchestrationMessage`, `internal/hub/orchestration_messages.go:handleActiveOrchestrationMessage`, `internal/hub/task_graph.go:advanceCompletedTaskGraph`, `internal/bridge/orchestration_live_input.go:dispatchLiveInput`, `frontend/src/app/components/OrchestrationLiveInput.tsx` |
 | SQLite schema and CRUD | `internal/store/store.go`, `internal/store/id.go` |
 | Long-history read performance | `internal/store/store.go:ListOrchestrationPlanEvents`, `internal/store/admin_analytics.go:AdminUsageSnapshot`, `internal/hub/task_graph.go:handleOrchestrationProgress`; [design](features/site-loading-performance.md) |
@@ -148,7 +170,8 @@ allowlist across authorization, user metadata, and rollout evaluation.
    stores them through `internal/store/store.go:TouchAgentWorkingDirs`.
 7. `internal/bridge/client.go:requestShutdown` handles remote endpoint
    shutdown and local user-service cleanup.
-8. `internal/store/store.go:DeleteAgent` owns agent soft deletion.
+8. `internal/store/store.go:DeleteAgent` atomically soft-deletes the endpoint,
+   revokes its credentials and settles its work.
 9. `frontend/src/app/components/Settings.tsx:SettingsModal` renders
    add/delete/detail/repair controls.
 10. `frontend/src/app/components/AgentSelector.tsx:AgentSelector` renders online
@@ -193,7 +216,10 @@ allowlist across authorization, user metadata, and rollout evaluation.
 3. `frontend/src/app/pages/Workspace.tsx:Workspace` filters sessions by
    selected agent and stores per-agent active session ids in browser local
    storage.
-4. Update
+4. `internal/hub/server.go:handleGetSession` resolves owned direct links outside
+   the recent list. The workspace guards selection and prompts until the linked
+   session is resolved or the user chooses another chat.
+5. Update
    [docs/features/agent-scoped-chat-sessions.md](features/agent-scoped-chat-sessions.md).
 
 ### Change ACP Runner / Resident Session Chat

@@ -267,7 +267,8 @@ func validateAutomationToolArguments(name string, raw json.RawMessage) error {
 		if !ok {
 			return &operationError{400, "BAD_REQUEST", "不支持的工具参数：" + key}
 		}
-		kind := property.(map[string]any)["type"].(string)
+		rules := property.(map[string]any)
+		kind := rules["type"].(string)
 		valid := false
 		switch kind {
 		case "string":
@@ -283,6 +284,17 @@ func validateAutomationToolArguments(name string, raw json.RawMessage) error {
 			var v map[string]json.RawMessage
 			valid = json.Unmarshal(value, &v) == nil && v != nil
 		case "array":
+			if itemRules, ok := rules["items"].(map[string]any); ok && itemRules["type"] == "string" {
+				var items []string
+				valid = json.Unmarshal(value, &items) == nil && items != nil
+				if maxItems, ok := rules["maxItems"].(int); ok && len(items) > maxItems {
+					valid = false
+				}
+				for _, item := range items {
+					valid = valid && strings.TrimSpace(item) != ""
+				}
+				break
+			}
 			var v []map[string]json.RawMessage
 			valid = json.Unmarshal(value, &v) == nil && v != nil
 			for _, item := range v {

@@ -2,8 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Check, ChevronDown, Copy, Loader2, Mail, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { automationSetupPrompt } from '../lib/automationSetup';
+import { hasScheduledKnowledgeReviewFeature } from '../lib/knowledgeReview';
 import { copyText } from '../lib/utils';
 import type { Agent, Language } from '../lib/types';
+import { ScheduledKnowledgeReviewSettings } from './ScheduledKnowledgeReviewSettings';
 import { Button, Input } from './ui';
 
 export type AutomationAccess = {
@@ -81,8 +83,19 @@ const text = {
   },
 };
 
-export function AutomationSettings({ userId, language, agents }: { userId: string; language: Language; agents: Agent[] }) {
+export function AutomationSettings({
+  userId,
+  userFeatures,
+  language,
+  agents,
+}: {
+  userId: string;
+  userFeatures?: readonly string[];
+  language: Language;
+  agents: Agent[];
+}) {
   const t = text[language];
+  const knowledgeReviewEnabled = hasScheduledKnowledgeReviewFeature(userFeatures);
   const [open, setOpen] = useState(false);
   const [client, setClient] = useState<'codex' | 'claude'>('codex');
   const [access, setAccess] = useState<AutomationAccess | null>(null);
@@ -275,6 +288,11 @@ export function AutomationSettings({ userId, language, agents }: { userId: strin
           {emailNeedsSave && <p className="text-[11px] text-muted-foreground">{t.saveEmailFirst}</p>}
         </form>}
       </>}
+      {knowledgeReviewEnabled && (
+        <div className="min-w-0 border-t border-border pt-4">
+          <ScheduledKnowledgeReviewSettings key={userId} userId={userId} language={language} />
+        </div>
+      )}
       <div className="flex gap-3 text-xs">
         <a href="/help" className="text-primary underline underline-offset-2">{t.help}</a>
         <a href="https://github.com/Atingaii/ProofBuddy/issues" target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">{t.feedback}</a>

@@ -32,7 +32,27 @@ then update only the target Hub during its maintenance window. Connected Bridges
 a website update does not restart or upgrade them. Cross-platform downloads and Android APKs are explicit targets,
 not prerequisites for a website update. The maintainer's hosted-site policy remains in AGENTS.md R9.
 
+For `proofbridge.sparkon.cn`, push each accepted milestone and use the
+[development and release workflow](dev-workflow.md#autonomous-development-and-release)
+to merge it to `main` and deploy the verified merged source. Record the source,
+artifact and backup identities, rollback point, public health and embedded
+frontend resources. Feature rollout settings stay subject to each feature's
+acceptance criteria.
+
 When endpoint updates are requested, the signed publication target updates enrolled managed Bridge installations as they become idle. See the [operator procedure and bootstrap migration](features/managed-bridge-updates.md#publishing-and-bootstrapping).
+
+For rollback to a Hub that predates explicit runtime binding or durable project
+contexts, restore the matching pre-upgrade SQLite backup after saving the current
+database. If keeping the upgraded database, drain template and project graphs and
+restrict the older service to legacy sessions and enrollment. The legacy code
+can open the new schema but has no reader for the newer native bindings and graph
+inputs. See the [tested rollback boundary](reviews/proofbuddy-expansion-baseline.md#证据边界).
+
+When retaining the upgraded database and returning to a Hub that predates
+workspace dispatch policies, use the newer Hub to disable the enabled project
+plans of paused accounts and confirm those settings before starting the older
+binary. Record the previous plan settings for a later upgrade. The older
+scheduler uses per-plan enablement. [Tested dispatch policy rollback](features/project-dispatch-supervision.md)
 
 ## Prerequisites
 
@@ -134,7 +154,7 @@ cp configs/dev.yaml.example configs/dev.yaml
 
 # 2. Create a login user and an enroll token
 go run . user --username admin --password 'change-me'
-go run . enroll
+go run . enroll --username admin
 # Put the printed token into configs/dev.yaml under bridge.token
 
 # 3. Run Hub and Bridge (two terminals)
@@ -312,7 +332,9 @@ Set these in `/opt/codex-bridge/configs/prod.yaml` for production:
 - `gateway.host: 127.0.0.1`
 - `gateway.port: 8088`
 - `hub.cookie_secure: true`
-- `auth.jwt_secret`: a fresh 32+ byte secret
+- `auth.jwt_secret`: a fresh 32+ byte private secret. The Hub rejects the
+  shipped placeholders at startup. Supply the existing private secret when
+  upgrading a configured deployment to preserve its encrypted credentials.
 - `auth.registration.enabled: false` unless a production Turnstile Managed
   widget has been created and all registration fields are configured
 - `bridge.hub_url: https://<your-domain>`
@@ -321,6 +343,13 @@ Set these in `/opt/codex-bridge/configs/prod.yaml` for production:
 Caddy terminates HTTPS and proxies the Hub on `127.0.0.1:8088`. If a CDN
 (e.g. Cloudflare) already points the domain at the host, Caddy still issues and
 serves the certificate to the origin.
+
+The Hub takes the client address for login limits and Turnstile from the last
+`X-Forwarded-For` entry of a loopback proxy. With a CDN in front of Caddy, set
+that entry to the verified visitor address at the final proxy. Only accept a
+CDN's visitor-address header from that CDN's trusted ingress. Use a loopback
+upstream to enable this contract. If the final proxy sends the CDN edge
+address instead, the Hub limits requests per edge address.
 
 ### Recommended endpoint flow (Settings page)
 

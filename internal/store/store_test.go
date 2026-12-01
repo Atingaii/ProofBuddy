@@ -197,11 +197,11 @@ func TestStoreUserAgentSessionMessageFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	markedOrchestrations, err := st.MarkActiveOrchestrationRunsForAgentFailed(ctx, agent.ID, "offline orchestration")
+	markedOrchestrations, err := st.SettleInterruptedAgentWork(ctx, agent.ID, "offline orchestration")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(markedOrchestrations) != 1 || markedOrchestrations[0].ID != orchestration.ID {
+	if len(markedOrchestrations) != 1 || markedOrchestrations[0].RunID != orchestration.ID {
 		t.Fatalf("marked orchestrations = %#v, want %s", markedOrchestrations, orchestration.ID)
 	}
 	failedOrchestration, err := st.OrchestrationRunByID(ctx, orchestration.ID, user.ID)
@@ -233,7 +233,7 @@ func TestStoreUserAgentSessionMessageFlow(t *testing.T) {
 		!strings.Contains(orchestrationEvents[2].Content, "已创建可见项目目录") {
 		t.Fatalf("offline orchestration run.error content missing diagnostic context: %q", orchestrationEvents[2].Content)
 	}
-	if err := st.DeleteAgent(ctx, agent.ID); err != nil {
+	if _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.AgentByID(ctx, agent.ID); !errors.Is(err, ErrNotFound) {
@@ -296,6 +296,45 @@ func TestAgentOwnershipCannotBeReassignedByReconnect(t *testing.T) {
 	}
 	if unchanged.UserID != owner.ID || unchanged.Name != "owner-cli" || unchanged.Hostname != "owner-host" {
 		t.Fatalf("foreign reconnect changed endpoint = %#v", unchanged)
+	}
+}
+
+func TestLegacyMachineOwnerRequiresExplicitClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+	owner, err := st.UpsertUser(ctx, "existing-owner", "long-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.UpsertUser(ctx, "other-account", "long-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := st.UpsertAgent(ctx, "Legacy machine", "legacy-machine", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, owner.ID, legacy.ID, "Existing session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgentForUser(ctx, owner.ID, "Ordinary enrollment", legacy.MachineID, "", "", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ordinary enrollment error = %v", err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, legacy.MachineID, other.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting migration error = %v", err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, legacy.MachineID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	reconnected, err := st.UpsertAgentForUser(ctx, owner.ID, "Reconnected", legacy.MachineID, "", "", nil)
+	if err != nil || reconnected.ID != legacy.ID || reconnected.UserID != owner.ID {
+		t.Fatalf("reconnected machine = %#v, %v", reconnected, err)
+	}
+	persisted, err := st.SessionByID(ctx, session.ID, owner.ID)
+	if err != nil || persisted.AgentID != legacy.ID {
+		t.Fatalf("existing session = %#v, %v", persisted, err)
 	}
 }
 
@@ -745,11 +784,15 @@ func TestConsumeEnrollToken(t *testing.T) {
 	if err := st.ConsumeEnrollToken(ctx, "token-1", "machine-2"); !errors.Is(err, ErrTokenConsumed) {
 		t.Fatalf("expected consumed, got %v", err)
 	}
-	if err := st.RevokeEnrollTokensForMachine(ctx, "machine-1"); err != nil {
+	agent, err := st.UpsertAgent(ctx, "machine", "machine-1", "host", "instance", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ConsumeEnrollToken(ctx, "token-1", "machine-1"); !errors.Is(err, ErrTokenConsumed) {
-		t.Fatalf("expected revoked token to be consumed, got %v", err)
+	if _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConsumeEnrollToken(ctx, "token-1", "machine-1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected revoked token to be unauthorized, got %v", err)
 	}
 
 	expired := time.Now().Add(-time.Hour)
@@ -758,6 +801,101 @@ func TestConsumeEnrollToken(t *testing.T) {
 	}
 	if err := st.ConsumeEnrollToken(ctx, "token-expired", "machine-new"); !errors.Is(err, ErrTokenExpired) {
 		t.Fatalf("expected unused expired token to expire, got %v", err)
+	}
+}
+
+func TestMigrateRemovesLegacyDeletedMachineCredentials(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	agent, err := st.UpsertAgent(ctx, "legacy", "machine-legacy", "host", "instance", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE agents SET deleted_at = 1 WHERE id = ?`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO enroll_tokens (token, used_by_machine, target_machine_id, label)
+		VALUES ('legacy-revoked', 'deleted:machine-legacy', '', ''), ('legacy-repair', NULL, 'machine-legacy', ''),
+		       ('legacy-interrupted', 'machine-legacy', '', ''), ('legacy-unscoped-repair', NULL, '', 'repair Lab'),
+		       ('legacy-unscoped-blank-name', NULL, '', 'repair'),
+		       ('legacy-unbound', NULL, '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateEnrollTokenForUser(ctx, "current-unbound", "", "repair notes", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"legacy-revoked", "legacy-repair", "legacy-interrupted", "legacy-unscoped-repair", "legacy-unscoped-blank-name"} {
+		if err := st.ConsumeEnrollToken(ctx, token, "machine-legacy"); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("legacy credential still accepted: %v", err)
+		}
+	}
+	for _, token := range []string{"legacy-unbound", "current-unbound"} {
+		if err := st.ConsumeEnrollToken(ctx, token, "machine-legacy"); err != nil {
+			t.Fatalf("unbound credential was affected: %v", err)
+		}
+	}
+}
+
+func TestDeleteAgentRollsBackWhenDurableSettlementFails(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	user, err := st.UpsertUser(ctx, "delete-rollback", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.UpsertAgentForUser(ctx, user.ID, "machine", "delete-rollback-machine", "host", "instance", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateEnrollTokenForUser(ctx, "delete-rollback-token", user.ID, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConsumeEnrollToken(ctx, "delete-rollback-token", agent.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, user.ID, agent.ID, "open chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := st.CreateRun(ctx, session.ID, "open prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.CreateOrchestrationRun(ctx, CreateOrchestrationRunParams{
+		UserID: user.ID, AgentID: agent.ID, Title: "running", Mode: "collaboration", Prompt: "continue", MaxTurns: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `CREATE TRIGGER fail_run_settlement BEFORE INSERT ON orchestration_events
+		WHEN NEW.kind = 'run.error' BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeleteAgent(ctx, agent.ID); err == nil {
+		t.Fatal("deletion succeeded without persisted orchestration settlement")
+	}
+	if _, err := st.AgentByID(ctx, agent.ID); err != nil {
+		t.Fatalf("failed transaction hid the machine: %v", err)
+	}
+	if err := st.ConsumeEnrollToken(ctx, "delete-rollback-token", agent.MachineID); err != nil {
+		t.Fatalf("failed transaction revoked the credential: %v", err)
+	}
+	if active, err := st.RunByID(ctx, chat.ID); err != nil || active.Status != RunRunning {
+		t.Fatalf("failed transaction closed chat: %+v, %v", active, err)
+	}
+	if _, err := st.db.ExecContext(ctx, `DROP TRIGGER fail_run_settlement`); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := st.DeleteAgent(ctx, agent.ID); err != nil || len(events) != 1 || events[0].RunID != run.ID {
+		t.Fatalf("retry did not commit the orchestration outcome: %+v, %v", events, err)
+	}
+	if _, err := st.CreateOrchestrationRun(ctx, CreateOrchestrationRunParams{
+		UserID: user.ID, AgentID: agent.ID, Title: "after deletion", Mode: "collaboration", Prompt: "continue", MaxTurns: 2,
+	}); !errors.Is(err, ErrOrchestrationAgentUnavailable) {
+		t.Fatalf("creation accepted a machine that was removed: %v", err)
 	}
 }
 

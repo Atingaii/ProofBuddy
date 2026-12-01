@@ -94,6 +94,121 @@ type CreateTaskSpec struct {
 	Dependencies  []int
 }
 
+type OrchestrationTaskGraphDefinition struct {
+	PayloadJSON   string
+	PayloadDigest string
+	Tasks         []CreateTaskSpec
+}
+
+type DurableOrchestrationContinuation struct {
+	Settings              OrchestrationRun
+	SubmissionID          string
+	ReplaceWorkerProfiles bool
+	WorkerProfiles        map[string]protocol.WorkerProfileBinding
+}
+
+var (
+	ErrOrchestrationRunActive        = errors.New("orchestration run is still active")
+	ErrOrchestrationAgentUnavailable = errors.New("orchestration machine is unavailable")
+)
+
+func (s *Store) CreateDurableOrchestrationRun(ctx context.Context, params CreateOrchestrationRunParams, message OrchestrationEvent,
+	define func(runID string, promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationRun, OrchestrationEvent, OrchestrationTaskGraph, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	run, err := createOrchestrationRunTx(ctx, tx, now, params)
+	if err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	message.RunID = run.ID
+	event, graph, err := acceptDurableOrchestrationPromptTx(ctx, tx, now, message, params.ProjectTask, nil, func(promptSeq int64) (OrchestrationTaskGraphDefinition, error) {
+		return define(run.ID, promptSeq)
+	})
+	if err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationRun{}, OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	run.Status = OrchestrationRunning
+	return run, event, graph, nil
+}
+
+// AcceptDurableOrchestrationPrompt commits the user's instruction together
+// with its graph. The definition callback only builds data from the assigned
+// event sequence and must not call the Store while the transaction is open.
+func (s *Store) AcceptDurableOrchestrationPrompt(ctx context.Context, event OrchestrationEvent, project *ProjectTaskExecution, continuation *DurableOrchestrationContinuation,
+	define func(promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationEvent, OrchestrationTaskGraph, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	defer tx.Rollback()
+	event, graph, err := acceptDurableOrchestrationPromptTx(ctx, tx, time.Now().Unix(), event, project, continuation, define)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	return event, graph, nil
+}
+
+func acceptDurableOrchestrationPromptTx(ctx context.Context, tx *sql.Tx, now int64, event OrchestrationEvent, project *ProjectTaskExecution, continuation *DurableOrchestrationContinuation,
+	define func(promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationEvent, OrchestrationTaskGraph, error) {
+	if event.Kind != "user.message" || event.RunID == "" {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, errors.New("durable task instruction requires a user message and run id")
+	}
+	if continuation != nil {
+		settings := continuation.Settings
+		if settings.ID != event.RunID {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, errors.New("durable continuation must use the original run")
+		}
+		claimed, err := claimAutomationRunForContinueTx(ctx, tx, now, event.RunID, settings.UserID, continuation.SubmissionID)
+		if err != nil {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+		}
+		if !claimed {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, ErrOrchestrationRunActive
+		}
+		if err := updateOrchestrationRunSettings(ctx, tx, now, settings.ID, settings.AgentID, settings.Mode, settings.WorkerPair, settings.FirstCLI,
+			settings.Profile, settings.VerificationMode, settings.CWD, settings.NativeContextCompaction, settings.MaxTurns, settings.Files); err != nil {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+		}
+		if continuation.ReplaceWorkerProfiles {
+			if err := setOrchestrationWorkerProfiles(ctx, tx, now, settings.ID, continuation.WorkerProfiles); err != nil {
+				return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+			}
+		}
+	}
+	event, err := insertOrchestrationEventTx(ctx, tx, event, now)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if project != nil {
+		if err := bindProjectTaskPrompt(ctx, tx, event, *project); err != nil {
+			return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+		}
+	}
+	definition, err := define(event.Seq)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	graph, _, err := createOrchestrationTaskGraphTx(ctx, tx, now, event.RunID, "", definition.PayloadJSON, definition.PayloadDigest, definition.Tasks)
+	if err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_runs SET status = ?, error = NULL, updated_at = ?,
+		prompt = CASE WHEN ? = 1 THEN ? ELSE prompt END WHERE id = ?`, OrchestrationRunning, now, event.Seq, event.Content, event.RunID); err != nil {
+		return OrchestrationEvent{}, OrchestrationTaskGraph{}, err
+	}
+	return event, graph, nil
+}
+
 // CreateOrchestrationTaskGraph persists the fixed topology and its initial
 // attempts atomically. Ready worker attempts are dispatching because the graph
 // is returned only for inclusion in the immediately following Bridge frame.
@@ -112,15 +227,25 @@ func (s *Store) CreateNextOrchestrationTaskGraph(ctx context.Context, runID, pre
 }
 
 func (s *Store) createOrchestrationTaskGraph(ctx context.Context, runID, previousGraphID, payloadJSON, payloadDigest string, specs []CreateTaskSpec) (OrchestrationTaskGraph, bool, error) {
-	if strings.TrimSpace(runID) == "" || strings.TrimSpace(payloadJSON) == "" || strings.TrimSpace(payloadDigest) == "" || len(specs) == 0 {
-		return OrchestrationTaskGraph{}, false, errors.New("run id, payload, and task specs are required")
-	}
-	now := time.Now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OrchestrationTaskGraph{}, false, err
 	}
 	defer tx.Rollback()
+	graph, created, err := createOrchestrationTaskGraphTx(ctx, tx, time.Now().Unix(), runID, previousGraphID, payloadJSON, payloadDigest, specs)
+	if err != nil || !created {
+		return graph, created, err
+	}
+	if err := tx.Commit(); err != nil {
+		return OrchestrationTaskGraph{}, false, err
+	}
+	return graph, true, nil
+}
+
+func createOrchestrationTaskGraphTx(ctx context.Context, tx *sql.Tx, now int64, runID, previousGraphID, payloadJSON, payloadDigest string, specs []CreateTaskSpec) (OrchestrationTaskGraph, bool, error) {
+	if strings.TrimSpace(runID) == "" || strings.TrimSpace(payloadJSON) == "" || strings.TrimSpace(payloadDigest) == "" || len(specs) == 0 {
+		return OrchestrationTaskGraph{}, false, errors.New("run id, payload, and task specs are required")
+	}
 	var runStatus string
 	var deleteRequested int
 	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(delete_requested,0) FROM orchestration_runs WHERE id = ?`, runID).Scan(&runStatus, &deleteRequested); err != nil {
@@ -137,7 +262,7 @@ func (s *Store) createOrchestrationTaskGraph(ctx context.Context, runID, previou
 	}
 	var latestID string
 	var latestGeneration int
-	err = tx.QueryRowContext(ctx, `SELECT id, generation FROM orchestration_task_graphs WHERE run_id = ? ORDER BY generation DESC LIMIT 1`, runID).Scan(&latestID, &latestGeneration)
+	err := tx.QueryRowContext(ctx, `SELECT id, generation FROM orchestration_task_graphs WHERE run_id = ? ORDER BY generation DESC LIMIT 1`, runID).Scan(&latestID, &latestGeneration)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return OrchestrationTaskGraph{}, false, err
 	}
@@ -177,9 +302,6 @@ func (s *Store) createOrchestrationTaskGraph(ctx context.Context, runID, previou
 				return OrchestrationTaskGraph{}, false, err
 			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return OrchestrationTaskGraph{}, false, err
 	}
 	return graph, true, nil
 }
@@ -397,7 +519,10 @@ func (s *Store) UpdateTaskAttempt(ctx context.Context, taskID, attemptID, digest
 	}
 	defer tx.Rollback()
 	var currentStatus, currentEvidenceJSON string
-	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(evidence_json,'{}') FROM orchestration_task_attempts WHERE id = ? AND task_id = ? AND payload_digest = ?`, attemptID, taskID, digest).Scan(&currentStatus, &currentEvidenceJSON); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT a.status, COALESCE(a.evidence_json,'{}')
+		FROM orchestration_task_attempts a
+		JOIN orchestration_tasks t ON t.id = a.task_id AND t.current_attempt_id = a.id
+		WHERE a.id = ? AND a.task_id = ? AND a.payload_digest = ?`, attemptID, taskID, digest).Scan(&currentStatus, &currentEvidenceJSON); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -406,7 +531,7 @@ func (s *Store) UpdateTaskAttempt(ctx context.Context, taskID, attemptID, digest
 	if currentStatus == status {
 		return true, tx.Commit()
 	}
-	if taskAttemptTerminal(currentStatus) || (status == TaskRunning && currentStatus != TaskPending && currentStatus != TaskDispatching && currentStatus != TaskUnknown) {
+	if taskAttemptTerminal(currentStatus) || currentStatus == TaskUnknown || (status == TaskRunning && currentStatus != TaskPending && currentStatus != TaskDispatching) {
 		return false, nil
 	}
 	var mergedEvidence map[string]any
@@ -572,9 +697,48 @@ func (s *Store) TaskDependencyEvidence(ctx context.Context, taskID string) (map[
 		if err := json.Unmarshal([]byte(raw), &evidence); err != nil {
 			evidence = map[string]any{}
 		}
+		if runEnd, ok := evidence["runEnd"].(map[string]any); ok {
+			delete(runEnd, "nativeBinding")
+		}
 		out[id] = evidence
 	}
 	return out, rows.Err()
+}
+
+// PreviousTaskNativeBinding uses the latest attempt for this exact lane.
+// Skipped and unsent tasks may lack an attempt, but an ambiguous attempt must
+// never be hidden by falling back to an older successful transcript.
+func (s *Store) PreviousTaskNativeBinding(ctx context.Context, runID string, generation int, task OrchestrationTask) (*protocol.TaskNativeBinding, bool, int64, error) {
+	var status, raw string
+	var promptSeq int64
+	err := s.db.QueryRowContext(ctx, `SELECT a.status, COALESCE(a.evidence_json, '{}'), COALESCE(json_extract(g.payload_json, '$.promptSeq'), 0)
+		FROM orchestration_task_graphs g
+		JOIN orchestration_tasks t ON t.graph_id = g.id
+		JOIN orchestration_task_attempts a ON a.id = t.current_attempt_id
+		WHERE g.run_id = ? AND g.generation < ? AND t.name = ? AND t.worker_slot = ?
+		ORDER BY g.generation DESC LIMIT 1`, runID, generation, task.Name, task.WorkerSlot).Scan(&status, &raw, &promptSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, 0, nil
+	}
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if !taskAttemptTerminal(status) {
+		return nil, true, 0, nil
+	}
+	var evidence struct {
+		RunEnd *protocol.RunEndData `json:"runEnd"`
+	}
+	if err := json.Unmarshal([]byte(raw), &evidence); err != nil {
+		return nil, true, 0, err
+	}
+	if evidence.RunEnd == nil {
+		return nil, true, 0, nil
+	}
+	if status != TaskSucceeded {
+		promptSeq = 0
+	}
+	return evidence.RunEnd.NativeBinding, true, promptSeq, nil
 }
 
 func (s *Store) MarkTaskDispatchFailed(ctx context.Context, taskID, attemptID, digest, reason string) error {
@@ -653,28 +817,38 @@ func refreshGraphStatusTx(ctx context.Context, tx *sql.Tx, graphID string, now i
 // RecoverTaskGraphs marks delivery-ambiguous work unknown and blocks its
 // dependants. It deliberately does not create a retry attempt.
 func (s *Store) RecoverTaskGraphs(ctx context.Context) (int64, error) {
-	return s.recoverTaskGraphs(ctx, "")
+	return s.recoverTaskGraphs(ctx, "", "hub restarted before terminal evidence was recorded")
 }
 
 // RecoverTaskGraphsForAgent performs the same conservative recovery for one
 // offline Bridge endpoint. It is used after Hub startup's reconnect grace so a
 // different endpoint that has already reconnected keeps its active attempt.
-func (s *Store) RecoverTaskGraphsForAgent(ctx context.Context, agentID string) (int64, error) {
+func (s *Store) RecoverTaskGraphsForAgent(ctx context.Context, agentID, reason string) (int64, error) {
 	if agentID == "" {
 		return 0, errors.New("agent id is required")
 	}
-	return s.recoverTaskGraphs(ctx, agentID)
+	return s.recoverTaskGraphs(ctx, agentID, reason)
 }
 
-func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, error) {
-	now := time.Now().Unix()
+func (s *Store) recoverTaskGraphs(ctx context.Context, agentID, reason string) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	count, err := recoverTaskGraphsTx(ctx, tx, agentID, reason, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func recoverTaskGraphsTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) (int64, error) {
 	activeTaskFilter := ""
-	args := []any{}
+	args := []any{reason}
 	if agentID != "" {
 		activeTaskFilter = ` AND task_id IN (
 			SELECT t.id
@@ -685,13 +859,13 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, e
 		)`
 		args = append(args, agentID)
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE orchestration_task_attempts SET status = 'unknown', error = 'hub restarted before terminal evidence was recorded' WHERE status IN ('dispatching','running')`+activeTaskFilter, args...)
+	res, err := tx.ExecContext(ctx, `UPDATE orchestration_task_attempts SET status = 'unknown', error = ? WHERE status IN ('dispatching','running')`+activeTaskFilter, args...)
 	if err != nil {
 		return 0, err
 	}
 	count, _ := res.RowsAffected()
 	taskFilter := ""
-	taskArgs := []any{now}
+	taskArgs := []any{reason, now}
 	if agentID != "" {
 		taskFilter = ` AND graph_id IN (
 			SELECT g.id FROM orchestration_task_graphs g
@@ -700,7 +874,7 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, e
 		)`
 		taskArgs = append(taskArgs, agentID)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET status = 'unknown', error = 'hub restarted before terminal evidence was recorded', updated_at = ? WHERE status IN ('dispatching','running')`+taskFilter, taskArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_tasks SET status = 'unknown', error = ?, updated_at = ? WHERE status IN ('dispatching','running')`+taskFilter, taskArgs...); err != nil {
 		return 0, err
 	}
 	descendantFilter := ""
@@ -733,10 +907,23 @@ func (s *Store) recoverTaskGraphs(ctx context.Context, agentID string) (int64, e
 	if _, err := tx.ExecContext(ctx, `UPDATE orchestration_task_graphs SET status = 'unknown', updated_at = ? WHERE status = 'running' AND id IN (SELECT graph_id FROM orchestration_tasks WHERE status = 'unknown')`+graphFilter, graphArgs...); err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
 	return count, nil
+}
+
+func blockRemainingDeletedAgentTasksTx(ctx context.Context, tx *sql.Tx, agentID, reason string, now int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE orchestration_tasks SET status = 'blocked', error = ?, updated_at = ?, finished_at = ?
+		WHERE status IN ('pending','ready') AND graph_id IN (
+			SELECT g.id FROM orchestration_task_graphs g JOIN orchestration_runs r ON r.id = g.run_id
+			WHERE r.agent_id = ? AND g.status IN ('running','unknown')
+		)`, reason, now, now, agentID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE orchestration_task_graphs SET status = 'blocked', updated_at = ?, finished_at = ?
+		WHERE status = 'running' AND run_id IN (SELECT id FROM orchestration_runs WHERE agent_id = ?)
+	`, now, now, agentID)
+	return err
 }
 
 func (s *Store) HasActiveTaskGraph(ctx context.Context, runID string) (bool, error) {

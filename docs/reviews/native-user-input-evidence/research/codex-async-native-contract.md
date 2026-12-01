@@ -39,8 +39,8 @@
 - `internal/bridge/orchestration_codex.go:39`：Bridge 能力闸门。
 - `internal/hub/orchestration.go:1541`：Hub v3 payload 决策。
 - `frontend/src/app/pages/OrchestrationWorkspace.tsx:243`：结构化能力警告可见性。
-- `.trellis/spec/backend/index.md`、`.trellis/spec/frontend/index.md`、`.trellis/spec/guides/index.md`、`.trellis/spec/guides/cross-layer-thinking-guide.md`：跨层规范索引。
-- `.trellis/tasks/09-24-native-user-interaction/{prd.md,design.md,implement.md}` 与 `docs/features/native-structured-user-input-runtime-plan.md`：本任务既有计划；需按已证实 async 契约校正同步式假设。
+- [跨层变更影响表](../../../change-impact.md)记录接口、协议与浏览器联动。
+- [运行时交互计划](../../../features/native-structured-user-input-runtime-plan.md)根据异步契约修正同步式假设。
 
 ## Caveats / Not Found
 

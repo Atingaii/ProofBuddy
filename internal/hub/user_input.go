@@ -128,7 +128,11 @@ func (s *Server) handleUserInputFromBridge(ctx context.Context, agentID string, 
 
 func (s *Server) nativeUserInputV3(agentID, cli string) bool {
 	caps, ok := s.pool.AgentCapabilities(agentID)
-	if !ok {
+	return ok && supportsNativeUserInputV3(caps, cli)
+}
+
+func supportsNativeUserInputV3(caps *protocol.BridgeCapabilities, cli string) bool {
+	if caps == nil {
 		return false
 	}
 	if cli != "" {

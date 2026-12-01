@@ -3,25 +3,24 @@
 This is the entry brief for AI coding sessions. Read this file first, then load
 the detailed docs linked below only when the task needs them.
 
-## Trellis (Codex)
-
-This repository is initialized with Trellis 0.6.17. Use `$trellis-start` to
-load session context and the relevant `.trellis/spec/` indexes. Setup and
-usage: [docs/dev-workflow.md](docs/dev-workflow.md#trellis-for-codex).
-Existing project rules and explicit user instructions take precedence over
-generated Trellis workflow defaults. Keep detailed architecture and coupling
-rules in the canonical docs below; Trellis specs link to them.
-Session/task auto-commit is disabled; retain the commit contract in R6.
-
 ## Positioning
 
-Single-user remote access, from any browser, to Codex and Claude Code CLIs
-running on a private machine. Two surfaces: 1:1 chat with a single CLI, and
-multi-CLI orchestration that relays turns between one long-lived native Codex
-session and one long-lived native Claude Code session (with opt-in formal-proof
-prompt guidance). The public Hub is only a transport, auth, static UI, and SQLite
-persistence layer. The private Bridge owns workspace access and model
-credentials.
+ProofBuddy is a workbench for continuing native AI sessions and delivering
+reviewed project work on user-owned machines. Chat, orchestration, Work,
+Assistant and Inbox share persistent identities and approval rules. The Go Hub
+owns authentication, scheduling, the embedded UI and durable records. The
+private Bridge owns workspace access, native processes and model credentials.
+See [product and roadmap](docs/plan.md), [architecture](docs/architecture.md)
+and [project work](docs/features/project-work.md).
+
+## Autonomous development
+
+Use the [development and release workflow](docs/dev-workflow.md#autonomous-development-and-release)
+and `$verify-proofbuddy` after the owner starts a Goal. Pin every development
+agent, worker and reviewer to GPT-6.2 Sol High or above, or Gemini 4 Neon XHigh.
+Use explicit provider, model and effort settings. Block dispatch when the
+approved seat or its effort cannot be confirmed. This rule overrides Skill
+defaults, inherited settings, dynamic effort and fallback.
 
 ## Core Decisions
 
@@ -209,7 +208,7 @@ Local smoke flow:
 ```bash
 cp configs/dev.yaml.example configs/dev.yaml
 /usr/local/go/bin/go run . user --username admin --password 'change-me'
-/usr/local/go/bin/go run . enroll
+/usr/local/go/bin/go run . enroll --username admin
 /usr/local/go/bin/go run . hub
 /usr/local/go/bin/go run . bridge
 ```

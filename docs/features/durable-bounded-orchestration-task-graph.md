@@ -110,6 +110,26 @@ CLI assignment, while the Hub retains the whole-run round budget. A run
 configured for four rounds therefore executes up to four generations of the
 fixed graph and carries each review handoff into the next generation.
 
+### Bridge process replacement
+
+A Bridge reconnect with the same instance retains the current execution and can
+flush its in-memory results. A registration with the same machine identity and
+a different nonempty Bridge instance fences the old connection before the new one
+accepts work. Hub settles rejected or uncertain delivery using the persisted
+task graph. A task already claimed but lacking terminal evidence becomes
+`unknown`; dependent nodes stop. A ready task remains eligible for dispatch
+because its claim was never sent or was rolled back after a failed send.
+
+Registration and disconnect/startup settlement share a guard so an old timeout
+cannot overwrite work already admitted on a new connection. A disconnected
+Bridge that stays offline past the existing grace period uses the same
+uncertain-delivery settlement. This transition retains task and attempt IDs.
+If the same attempt arrives again while the native task is still active, the
+Bridge leaves the original execution running. Duplicate receipts after a
+terminal transition remain part of the reconciliation work.
+Automatic retries of unknown side effects require the future reconciliation
+contract in [PB-06](proofbuddy-multi-agent-roadmap.md#pb-06--执行恢复与调度).
+
 The internal `maxTurns=1` assignment is only a runner envelope for one graph
 node. Prompt composition and browser rendering must use task-graph
 `round`/`maxRounds` for user-visible round semantics. A node must never be told
@@ -233,6 +253,18 @@ Missing or failed checker evidence changes the reviewer node to `failed` and the
 run cannot report completion.
 
 ## Recovery And Retry
+
+Each current Bridge transport loss gets its own reconnect grace period. A
+successful registration cancels the previous disconnect deadline, including
+registration from the same Bridge process. A superseded connection cannot
+schedule recovery when it closes. The startup sweep defers to an active
+transport deadline so a recent disconnect receives its full grace period.
+If that deadline expires while the Bridge remains offline, Hub settles the
+interrupted work and preserves the attempt ID for reconciliation.
+Removing a Bridge settles its interrupted work immediately. Late transport
+events cannot append evidence for an `unknown` attempt or revive a completed
+graph. Hub validates each event against the current graph, task and attempt
+before changing the transcript or native session binding.
 
 At Hub startup, the Hub first listens and waits one bounded Bridge reconnect
 grace period. Endpoints that reconnect within that window keep their active

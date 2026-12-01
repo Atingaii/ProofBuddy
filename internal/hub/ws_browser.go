@@ -28,6 +28,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, uid str
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load session")
 		return
 	}
+	if _, err := s.store.AgentByIDForUser(r.Context(), session.AgentID, uid, false); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			serverutil.WriteError(w, http.StatusNotFound, "NOT_FOUND", "session machine not found")
+			return
+		}
+		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load session machine")
+		return
+	}
 
 	upgrader := websocket.Upgrader{CheckOrigin: s.checkOrigin}
 	ws, err := upgrader.Upgrade(w, r, nil)
@@ -56,8 +64,9 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, uid str
 	openPayload := protocol.OpenSessionPayload{
 		Sid:            sid,
 		RemoteThreadID: session.RemoteThreadID,
+		Runtime:        session.Runtime,
 	}
-	if err := s.pool.SendToAgent(session.AgentID, protocol.MustEnvelope(protocol.TypeOpenSession, sid, openPayload)); err != nil {
+	if err := s.pool.sendToChatAgent(session.AgentID, session.Runtime, protocol.MustEnvelope(protocol.TypeOpenSession, sid, openPayload)); err != nil {
 		_ = conn.Send(s.bridgeErrorToBrowser(sid, err))
 	} else {
 		status := "opening"
@@ -65,13 +74,14 @@ func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request, uid str
 			status = "reattached"
 		}
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, sid, map[string]any{"status": status}))
-		if content := s.currentAssistantBuffer(sid); content != "" {
-			active, _ := s.store.ActiveRunBySession(r.Context(), sid)
-			_ = conn.Send(protocol.MustEnvelope(protocol.TypeSessionUpdate, sid, protocol.SessionUpdatePayload{
-				Content:  content,
-				RunID:    active.ID,
-				PromptID: active.PromptID,
-			}))
+		if active, err := s.store.ActiveRunBySession(r.Context(), sid); err == nil {
+			if content := s.currentAssistantBuffer(sid, active.ID); content != "" {
+				_ = conn.Send(protocol.MustEnvelope(protocol.TypeSessionUpdate, sid, protocol.SessionUpdatePayload{
+					Content:  content,
+					RunID:    active.ID,
+					PromptID: active.PromptID,
+				}))
+			}
 		}
 	}
 
@@ -123,6 +133,16 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "BAD_ATTACHMENT", Message: err.Error()}))
 			return
 		}
+		s.bridgeRecoveryMu.Lock()
+		defer s.bridgeRecoveryMu.Unlock()
+		if _, err := s.store.AgentByID(r.Context(), session.AgentID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				_ = conn.Send(s.bridgeErrorToBrowser(session.ID, ErrAgentOffline))
+			} else {
+				_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to load agent"}))
+			}
+			return
+		}
 		if active, err := s.store.ActiveRunBySession(r.Context(), session.ID); err == nil && active.ID != "" {
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{
 				Code:     "RUN_ACTIVE",
@@ -159,29 +179,33 @@ func (s *Server) handleBrowserEnvelope(r *http.Request, uid string, session stor
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to save prompt"}))
 			return
 		}
-		s.clearAssistantBuffer(session.ID)
+		s.startAssistantBuffer(session.AgentID, session.ID, run)
 		payload.RunID = run.ID
 		payload.PromptID = run.PromptID
 		env = protocol.MustEnvelope(protocol.TypePrompt, session.ID, payload)
 		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "running", "runId": run.ID, "promptId": run.PromptID}))
-		if err := s.pool.SendToAgent(session.AgentID, env); err != nil {
+		if err := s.pool.sendToChatAgent(session.AgentID, session.Runtime, env); err != nil {
 			_ = s.store.UpdateRunStatus(r.Context(), run.ID, store.RunFailed, err.Error(), "")
+			s.clearAssistantBuffer(session.ID, run.ID)
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))
 			return
 		}
 	case protocol.TypeCancel:
-		if active, err := s.store.ActiveRunBySession(r.Context(), session.ID); err == nil && active.ID != "" {
-			payload := protocol.PromptPayload{RunID: active.ID, PromptID: active.PromptID}
-			env = protocol.MustEnvelope(protocol.TypeCancel, session.ID, payload)
-			_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "canceling", "runId": active.ID, "promptId": active.PromptID}))
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		active, err := s.store.ActiveRunBySession(r.Context(), session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return
+		}
+		if err != nil {
 			slog.Error("[hub] active run lookup for cancel failed", "sid", session.ID, "error", err)
 			_ = conn.Send(protocol.MustEnvelope(protocol.TypeError, session.ID, protocol.ErrorPayload{Code: "STORE_ERROR", Message: "failed to cancel run"}))
 			return
 		}
+		payload := protocol.PromptPayload{RunID: active.ID, PromptID: active.PromptID}
+		env = protocol.MustEnvelope(protocol.TypeCancel, session.ID, payload)
+		_ = conn.Send(protocol.MustEnvelope(protocol.TypeStatus, session.ID, map[string]any{"status": "canceling", "runId": active.ID, "promptId": active.PromptID}))
 		if err := s.pool.SendToAgent(session.AgentID, env); err != nil {
-			if payload, decErr := protocol.Decode[protocol.PromptPayload](env); decErr == nil && payload.RunID != "" {
-				_ = s.store.UpdateRunStatus(r.Context(), payload.RunID, store.RunCanceled, err.Error(), "")
+			if failed, _ := s.store.FailActiveChatRun(r.Context(), session.ID, active.ID, store.RunCanceled, err.Error(), ""); failed {
+				s.clearAssistantBuffer(session.ID, active.ID)
 			}
 			_ = conn.Send(s.bridgeErrorToBrowser(session.ID, err))
 			return

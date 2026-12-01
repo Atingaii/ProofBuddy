@@ -464,6 +464,14 @@ func (s *Store) claimAutomationRunForContinue(ctx context.Context, runID, uid, s
 		return false, err
 	}
 	defer tx.Rollback()
+	claimed, err := claimAutomationRunForContinueTx(ctx, tx, time.Now().Unix(), runID, uid, submissionID)
+	if err != nil || !claimed {
+		return claimed, err
+	}
+	return true, tx.Commit()
+}
+
+func claimAutomationRunForContinueTx(ctx context.Context, tx *sql.Tx, now int64, runID, uid, submissionID string) (bool, error) {
 	run, err := scanOrchestrationRun(tx.QueryRowContext(ctx, `SELECT `+orchestrationRunColumns+` FROM orchestration_runs WHERE id=?`, runID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) && uid == "" {
@@ -481,7 +489,6 @@ func (s *Store) claimAutomationRunForContinue(ctx context.Context, runID, uid, s
 	if err = automationReconcileRunTx(ctx, tx, run); err != nil {
 		return false, err
 	}
-	now := time.Now().Unix()
 	res, err := tx.ExecContext(ctx, `UPDATE orchestration_runs SET status=?,error=NULL,updated_at=?,archived_at=0 WHERE id=? AND user_id=? AND delete_requested=0 AND status IN (?,?,?)`, OrchestrationRunning, now, runID, uid, OrchestrationCompleted, OrchestrationFailed, OrchestrationCanceled)
 	if err != nil {
 		return false, err
@@ -496,7 +503,7 @@ func (s *Store) claimAutomationRunForContinue(ctx context.Context, runID, uid, s
 	if err = bindAutomationSubmissionTx(ctx, tx, submissionID, uid, runID); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, nil
 }
 
 // AutomationResult freezes the accepted task's public outcome, never credential/native-resume data.

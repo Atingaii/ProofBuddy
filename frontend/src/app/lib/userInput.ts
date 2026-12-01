@@ -45,6 +45,29 @@ export function clearUserInputStorage(storage: Storage, userId?: string): void {
   for (const key of keys) if (key?.startsWith(userInputStoragePrefix)) storage.removeItem(key);
 }
 
+export function clearUserInputStorageExcept(storage: Storage, keepUserId?: string | null): boolean {
+  const cleanKeep = typeof keepUserId === 'string' ? keepUserId.trim() : '';
+  const keepKey = cleanKeep ? userInputStoragePrefix + cleanKeep : '';
+  let keys: Array<string | null> = [];
+  try {
+    keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+  } catch {
+    return false;
+  }
+  let foundForeign = false;
+  for (const key of keys) {
+    if (key?.startsWith(userInputStoragePrefix) && key !== keepKey) {
+      foundForeign = true;
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Continue clearing any remaining keys when one removal fails.
+      }
+    }
+  }
+  return foundForeign;
+}
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 

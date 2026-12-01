@@ -1730,24 +1730,32 @@ func TestCreateOrchestrationRejectsUnavailableCLIInAutoExecute(t *testing.T) {
 func TestBridgeApprovalRequestRoutesToOrchestrationBrowsers(t *testing.T) {
 	t.Parallel()
 
-	s, _, _, _ := newOrchestrationTestServer(t)
+	s, st, userID, agentID := newOrchestrationTestServer(t)
+	run := createOrchestrationRun(t, st, userID, agentID)
 	conn := &BrowserConn{
-		sid: "orc_route",
+		sid: run.ID,
 		wsSender: wsSender{
 			send: make(chan protocol.Envelope, 2),
 			done: make(chan struct{}),
 		},
 	}
-	s.pool.AddOrchestrationBrowser("orc_route", conn)
-	defer s.pool.RemoveOrchestrationBrowser("orc_route", conn)
+	s.pool.AddOrchestrationBrowser(run.ID, conn)
+	defer s.pool.RemoveOrchestrationBrowser(run.ID, conn)
 
 	req := protocol.ApprovalRequestPayload{
 		RequestID: "apr_orc",
-		RunID:     "orc_route",
+		RunID:     run.ID,
 		TurnID:    "turn_1",
 		Command:   "rm -rf build",
 	}
-	s.handleBridgeEnvelope(context.Background(), "agent_1", protocol.MustEnvelope(protocol.TypeApprovalRequest, "", req))
+	envelope := protocol.MustEnvelope(protocol.TypeApprovalRequest, "", req)
+	s.handleBridgeEnvelope(context.Background(), "unassigned-agent", envelope)
+	select {
+	case <-conn.send:
+		t.Fatal("approval delivered for an unassigned Bridge")
+	default:
+	}
+	s.handleBridgeEnvelope(context.Background(), agentID, envelope)
 
 	select {
 	case env := <-conn.send:
@@ -1758,7 +1766,7 @@ func TestBridgeApprovalRequestRoutesToOrchestrationBrowsers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.RequestID != "apr_orc" || got.RunID != "orc_route" || got.Command != "rm -rf build" {
+		if got.RequestID != "apr_orc" || got.RunID != run.ID || got.Command != req.Command {
 			t.Fatalf("routed approval = %#v", got)
 		}
 	case <-time.After(time.Second):
@@ -1782,9 +1790,15 @@ func TestBridgeHeartbeatRefreshesWorkingDirs(t *testing.T) {
 
 	s, st, _, agentID := newOrchestrationTestServer(t)
 	ctx := context.Background()
-	s.handleBridgeEnvelope(ctx, agentID, protocol.MustEnvelope(protocol.TypeHeartbeat, "", protocol.HeartbeatPayload{
+	conn := NewBridgeConn(agentID, nil, 1, &protocol.BridgeCapabilities{Runner: "echo"}, "test")
+	s.pool.RegisterAgent(conn)
+	s.handleBridgeHeartbeat(ctx, conn, protocol.MustEnvelope(protocol.TypeHeartbeat, "", protocol.HeartbeatPayload{
 		TS:          time.Now().Unix(),
 		WorkingDirs: []string{"/root/tencent", "/root/tencent/bridge", "/root/tencent/bridge", " "},
+		RuntimeDiscovery: &protocol.RuntimeDiscovery{
+			Version:  protocol.RuntimeDiscoveryVersion,
+			Detected: []string{"antigravity"},
+		},
 	}))
 	agent, err := st.AgentByID(ctx, agentID)
 	if err != nil {
@@ -1792,6 +1806,18 @@ func TestBridgeHeartbeatRefreshesWorkingDirs(t *testing.T) {
 	}
 	if len(agent.WorkingDirs) != 2 || agent.WorkingDirs[0] != "/root/tencent" || agent.WorkingDirs[1] != "/root/tencent/bridge" {
 		t.Fatalf("working dirs were not refreshed from heartbeat: %#v", agent.WorkingDirs)
+	}
+	info, ok := s.pool.AgentConnectionInfo(agentID)
+	if !ok || info.Capabilities.Runner != "echo" || info.Capabilities.RuntimeDiscovery == nil ||
+		len(info.Capabilities.RuntimeDiscovery.Detected) != 1 {
+		t.Fatalf("discovery update did not preserve registered capabilities: %+v", info)
+	}
+	current := NewBridgeConn(agentID, nil, 1, &protocol.BridgeCapabilities{Runner: "echo"}, "test")
+	s.pool.RegisterAgent(current)
+	s.pool.updateRuntimeDiscovery(conn, &protocol.RuntimeDiscovery{Version: protocol.RuntimeDiscoveryVersion, Detected: []string{"claude"}})
+	info, _ = s.pool.AgentConnectionInfo(agentID)
+	if info.Capabilities.RuntimeDiscovery != nil {
+		t.Fatal("superseded connection changed current runtime discovery")
 	}
 }
 
@@ -2002,6 +2028,104 @@ func TestRecoverInterruptedRunsPreservesReconnectedDurableAttempt(t *testing.T) 
 	}
 }
 
+func TestLegacyBridgeAdmitsWorkOnlyAfterClaimAndReconnect(t *testing.T) {
+	s, st, ownerID, _ := newOrchestrationTestServer(t)
+	ctx := t.Context()
+	reg := protocol.RegisterPayload{MachineID: "legacy-claim-fixture", Capabilities: &protocol.BridgeCapabilities{UsageLedger: true}}
+	legacy, conn, err := s.registerBridge(ctx, nil, reg, store.EnrollToken{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack := <-conn.send; ack.Type != protocol.TypeRegistered {
+		t.Fatalf("legacy registration ack = %q", ack.Type)
+	}
+	operation := protocol.MustEnvelope(protocol.TypeOrchestrationStart, "", nil)
+	if err := s.pool.SendToAgent(legacy.ID, operation); !errors.Is(err, ErrAgentOffline) {
+		t.Fatalf("work admission without an owner = %v", err)
+	}
+	if s.pool.AgentOnline(legacy.ID) || s.pool.AgentSupportsUsageLedger(legacy.ID) {
+		t.Fatal("unowned connection reported work capabilities")
+	}
+	unfinished := createOrchestrationRun(t, st, ownerID, legacy.ID)
+	if err := st.UpdateOrchestrationRunStatus(ctx, unfinished.ID, store.OrchestrationRunning, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.settleOfflineBridge(ctx, legacy.ID, "previous run was interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := st.OrchestrationRunByID(ctx, unfinished.ID, ownerID); err != nil || updated.Status != store.OrchestrationFailed {
+		t.Fatalf("unowned connection kept historical work active: %+v, %v", updated, err)
+	}
+	if err := st.ClaimLegacyAgent(ctx, reg.MachineID, ownerID); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ready, err := s.registerBridge(ctx, nil, reg, store.EnrollToken{UserID: ownerID})
+	if err != nil || claimed.ID != legacy.ID || claimed.UserID != ownerID {
+		t.Fatalf("claimed registration = %+v, %v", claimed, err)
+	}
+	if ack := <-ready.send; ack.Type != protocol.TypeRegistered {
+		t.Fatalf("claimed registration ack = %q", ack.Type)
+	}
+	if err := s.pool.SendToAgent(legacy.ID, operation); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-ready.send; got.Type != protocol.TypeOrchestrationStart || !s.pool.AgentSupportsUsageLedger(legacy.ID) {
+		t.Fatalf("claimed connection failed to resume admission: %q", got.Type)
+	}
+}
+
+func TestBridgeReplacementFencesUncertainAttemptAndPreservesReadyGraph(t *testing.T) {
+	s, st, userID, agentID := newOrchestrationTestServer(t)
+	ctx := context.Background()
+	agent, err := st.AgentByID(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enroll := store.EnrollToken{UserID: userID}
+	reg := protocol.RegisterPayload{MachineID: agent.MachineID, Name: agent.Name, Instance: "original"}
+	if _, _, err := s.registerBridge(ctx, nil, reg, enroll); err != nil {
+		t.Fatal(err)
+	}
+	claimedRun := createOrchestrationRun(t, st, userID, agentID)
+	claimedGraph := createHubTaskGraph(t, st, claimedRun)
+	task, attempt, claimed, err := st.ClaimReadyTask(ctx, claimedGraph.Tasks[0].ID, "")
+	if err != nil || !claimed {
+		t.Fatalf("claim graph task: %v, %v", claimed, err)
+	}
+	waitingRun := createOrchestrationRun(t, st, userID, agentID)
+	waitingGraph := createHubTaskGraph(t, st, waitingRun)
+
+	if _, _, err := s.registerBridge(ctx, nil, reg, enroll); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.TaskGraphByRun(ctx, claimedRun.ID)
+	if err != nil || before.Tasks[0].Status != store.TaskDispatching {
+		t.Fatalf("same process changed the active attempt: %+v, %v", before, err)
+	}
+
+	reg.Instance = "replacement"
+	updated, conn, err := s.registerBridge(ctx, nil, reg, enroll)
+	if err != nil || updated.ID != agentID {
+		t.Fatalf("replacement registration: %+v, %v", updated, err)
+	}
+	if frame := <-conn.send; frame.Type != protocol.TypeRegistered {
+		t.Fatalf("registration ack was not first: %s", frame.Type)
+	}
+	ambiguous, err := st.TaskGraphByRun(ctx, claimedRun.ID)
+	if err != nil || ambiguous.Status != store.TaskGraphUnknown || ambiguous.Tasks[0].Status != store.TaskUnknown ||
+		ambiguous.Tasks[0].ID != task.ID || ambiguous.Tasks[0].CurrentAttemptID != attempt.ID ||
+		!strings.Contains(ambiguous.Tasks[0].Error, "bridge process restarted") {
+		t.Fatalf("replacement did not preserve and fence the attempt: %+v, %v", ambiguous, err)
+	}
+	if !s.pool.agentConnected(agentID) {
+		t.Fatal("replacement Bridge did not become current")
+	}
+	ready, err := st.ReadyTaskGraphsForAgent(ctx, agentID)
+	if err != nil || len(ready) != 1 || ready[0].ID != waitingGraph.ID {
+		t.Fatalf("only the unsent graph should remain dispatchable: %+v, %v", ready, err)
+	}
+}
+
 func TestContinueOrchestrationRejectsConcurrentClaims(t *testing.T) {
 	t.Parallel()
 
@@ -2023,6 +2147,42 @@ func TestContinueOrchestrationRejectsConcurrentClaims(t *testing.T) {
 	body := authedJSON(t, s, userID, http.MethodPost, "/api/orchestrations/"+run.ID+"/prompts", payload, http.StatusConflict)
 	if body["code"] != "RUN_ACTIVE" {
 		t.Fatalf("continue while active body = %#v", body)
+	}
+}
+
+func TestLegacyStartKeepsEndpointDeletionSettlement(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	ctx := t.Context()
+	run := createOrchestrationRun(t, st, uid, agentID)
+	conn := nativeUserInputTestAgent(agentID, 1)
+	s.pool.RegisterAgent(conn)
+	defer s.pool.UnregisterAgent(agentID, conn)
+
+	// The endpoint record is already deleted while the old connection is
+	// still draining its outgoing frames.
+	if _, err := st.DeleteAgent(ctx, agentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startOrchestration(ctx, run, orchestrationStartRequest{Prompt: "start"}, nil, false, false); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("start after settlement = %v, want conflict", err)
+	}
+	settled, err := st.OrchestrationRunByID(ctx, run.ID, uid)
+	if err != nil || settled.Status != store.OrchestrationFailed {
+		t.Fatalf("settled run status = %q, error = %v", settled.Status, err)
+	}
+	events, err := st.ListOrchestrationEvents(ctx, run.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Kind == "user.message" {
+			t.Fatal("stale start appended a prompt after endpoint removal")
+		}
+	}
+	select {
+	case frame := <-conn.send:
+		t.Fatalf("stale start enqueued %q after endpoint removal", frame.Type)
+	default:
 	}
 }
 

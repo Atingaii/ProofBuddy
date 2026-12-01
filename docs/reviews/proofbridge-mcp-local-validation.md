@@ -38,7 +38,7 @@
 | Claude + `/proofbridge` 显式调用 | 同上两项 MCP 查询成功；Skill load trace=false | 严格 FAIL；`native-codex-bridge-explicit.log` |
 | Codex + `Codex Bridge` 自然语言 | MCP 协议连接成功；60 秒推理超时，业务工具 calls=[] | SKIP，不能计为通过；`native-codex-alias.log` |
 
-本地日志位于 `.trellis/tasks/11-06-mcp-run-detail-selection/validation/`。当前解析器没有观察到成功加载，已保存日志不足以确认是否存在未覆盖的加载路径；不得据此改判测试误报或放宽断言。两项 MCP 操作成功、客户端安装成功与 Skill 自动加载成功分别报告。
+当前解析器没有观察到成功加载，已保存日志不足以确认是否存在未覆盖的加载路径；不得据此改判测试误报或放宽断言。两项 MCP 操作成功、客户端安装成功与 Skill 自动加载成功分别报告。
 
 原 Test/1 运行 `orc_c01cd9efef9d360db86e369ce3d11979` 已于 22:55:06 达到 completed/pass（verified-early，12 分 22 秒）。本机 Coq 8.18 对 ListRev 与 Audit 编译成功，三处 assumptions 输出为 closed；独立 Codex verifier 通过，Claude verifier 模型调用失败，未宣称双验证器都通过。证据为同目录 `run-monitor.md`。
 

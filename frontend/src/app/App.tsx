@@ -1,9 +1,23 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api, ApiError } from './lib/api';
 import { beginStatsRequest, StatsTimeoutError } from './lib/statsRequest';
-import { clearUserInputStorage } from './lib/userInput';
-import { clearAccountOrchestrationDrafts } from './lib/orchestrationDrafts';
+import { clearUserInputStorageExcept } from './lib/userInput';
+import { clearPendingTaskRunStorageExcept } from './lib/projectTaskExecution';
+import { clearPendingScheduleStorageExcept } from './lib/projectSchedules';
+import { clearPendingKnowledgeCandidateStorage } from './lib/projectKnowledgeCandidateStorage';
+import {
+  hasForeignOrchestrationDrafts,
+  reconcileOrchestrationDraftsForAccount,
+} from './lib/orchestrationDrafts';
+import {
+  hasForeignChatDrafts,
+  reconcileChatDraftsForAccount,
+} from './lib/chatDrafts';
+import {
+  readRememberedOrchestrationRunId,
+  reconcileNavigationContinuityForAccount,
+} from './lib/navigationContinuity';
 import type { UserAccount } from './lib/types';
 import { initialLanguage, uiText, type Language } from './lib/i18n';
 
@@ -16,6 +30,9 @@ const LoginScreen = lazy(() => import('./pages/LoginScreen').then(({ LoginScreen
 const OrchestrationWorkspace = lazy(() => import('./pages/OrchestrationWorkspace').then(({ OrchestrationWorkspace }) => ({ default: OrchestrationWorkspace })));
 const OrchestrationStatsPage = lazy(() => import('./pages/OrchestrationStatsPage').then(({ OrchestrationStatsPage }) => ({ default: OrchestrationStatsPage })));
 const PublicSharePage = lazy(() => import('./pages/PublicSharePage').then(({ PublicSharePage }) => ({ default: PublicSharePage })));
+const ProjectWorkWorkspace = lazy(() => import('./pages/ProjectWorkWorkspace').then(({ ProjectWorkWorkspace }) => ({ default: ProjectWorkWorkspace })));
+const AssistantWorkspace = lazy(() => import('./pages/AssistantWorkspace').then(({ AssistantWorkspace }) => ({ default: AssistantWorkspace })));
+const ActionInboxWorkspace = lazy(() => import('./pages/ActionInboxWorkspace').then(({ ActionInboxWorkspace }) => ({ default: ActionInboxWorkspace })));
 const UpdatesPage = lazy(() => import('./pages/UpdatesPage').then(({ UpdatesPage }) => ({ default: UpdatesPage })));
 const Workspace = lazy(() => import('./pages/Workspace').then(({ Workspace }) => ({ default: Workspace })));
 const AdminUsagePage = lazy(() => import('./pages/AdminUsagePage').then(({ AdminUsagePage }) => ({ default: AdminUsagePage })));
@@ -37,11 +54,16 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(false);
   const retryAuthRef = useRef<() => void>(() => undefined);
   const authGeneration = useRef(0);
+  const accountId = useRef<string | null>(null);
+  const pendingPostUnmountSweepRef = useRef<{ nextId: string | null; previousId: string | null } | null>(null);
+  const [accountTransitionSeq, setAccountTransitionSeq] = useState(0);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     try { return localStorage.getItem('codexBridge.theme') !== 'light'; } catch { return true; }
   });
   const [language, setLanguage] = useState<Language>(initialLanguage);
-  const [path, setPath] = useState(() => window.location.pathname);
+  const [routeUrl, setRouteUrl] = useState(() => window.location.pathname + window.location.search);
+  const path = routeUrl.split(/[?#]/, 1)[0];
+  const locationSearch = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : '';
   const t = uiText[language];
   const isSnapshotRoute = path.startsWith('/conversation-snapshot');
   const isShareRoute = path.startsWith('/share/');
@@ -58,6 +80,85 @@ export default function App() {
     document.documentElement.lang = isDesignArticleRoute || language === 'zh' ? 'zh-CN' : 'en';
     try { localStorage.setItem('codexBridge.language', language); } catch { /* Preferences are optional. */ }
   }, [language, isDesignArticleRoute]);
+
+  const navigate = useCallback((nextPath: string, options: { replace?: boolean } = {}) => {
+    const parsed = new URL(nextPath, window.location.origin);
+    const normalizedTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const currentTarget = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentTarget !== normalizedTarget) {
+      if (options.replace) {
+        window.history.replaceState({}, '', normalizedTarget);
+      } else {
+        window.history.pushState({}, '', normalizedTarget);
+      }
+    }
+    setRouteUrl(`${parsed.pathname}${parsed.search}`);
+  }, []);
+
+  const reconcileBrowserAccountStorage = useCallback((nextId: string | null, previousId: string | null) => {
+    const hadForeignDrafts =
+      hasForeignChatDrafts(nextId) || hasForeignOrchestrationDrafts(nextId);
+
+    let hadForeignSessionData = false;
+    try {
+      if (clearUserInputStorageExcept(window.sessionStorage, nextId)) {
+        hadForeignSessionData = true;
+      }
+    } catch { /* Storage is optional. */ }
+    try {
+      if (clearPendingTaskRunStorageExcept(window.sessionStorage, nextId)) {
+        hadForeignSessionData = true;
+      }
+    } catch { /* Storage is optional. */ }
+    try {
+      if (clearPendingScheduleStorageExcept(window.sessionStorage, nextId)) {
+        hadForeignSessionData = true;
+      }
+    } catch { /* Storage is optional. */ }
+    try {
+      clearPendingKnowledgeCandidateStorage(window.sessionStorage, {
+        exceptUserId: nextId,
+        previousUserId: previousId,
+        onForeignRemoved: () => {
+          hadForeignSessionData = true;
+        },
+      });
+    } catch { /* Storage is optional. */ }
+
+    reconcileOrchestrationDraftsForAccount(nextId);
+    reconcileChatDraftsForAccount(nextId);
+    reconcileNavigationContinuityForAccount(nextId, {
+      hasForeignDrafts: hadForeignDrafts || hadForeignSessionData,
+      previousUserId: previousId,
+    });
+  }, []);
+
+  const applyAccount = useCallback((account: UserAccount | null) => {
+    const previousId = accountId.current;
+    const nextId = account?.id ?? null;
+
+    // Fence and purge synchronously before setUser so child unmount
+    // useLayoutEffect cleanups see the revoked active-account write fence.
+    reconcileBrowserAccountStorage(nextId, previousId);
+
+    accountId.current = nextId;
+    if (previousId && previousId !== nextId) {
+      navigate('/', { replace: true });
+    }
+    if ((previousId && previousId !== nextId) || nextId === null) {
+      pendingPostUnmountSweepRef.current = { nextId, previousId };
+      setAccountTransitionSeq((seq) => seq + 1);
+    }
+    setUser(account);
+  }, [navigate, reconcileBrowserAccountStorage]);
+
+  useLayoutEffect(() => {
+    const sweep = pendingPostUnmountSweepRef.current;
+    if (!sweep) return;
+    pendingPostUnmountSweepRef.current = null;
+    if (sweep.nextId !== accountId.current) return;
+    reconcileBrowserAccountStorage(sweep.nextId, sweep.previousId);
+  }, [accountTransitionSeq, reconcileBrowserAccountStorage]);
 
   useEffect(() => {
     const generation = ++authGeneration.current;
@@ -91,14 +192,14 @@ export default function App() {
         if (!data.user?.id) throw new Error('Invalid session response');
         retryable = false;
         setAuthError('');
-        setUser(data.user);
+        applyAccount(data.user);
         setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0);
       }).catch(err => {
         if (!isCurrent()) return;
         if (err instanceof ApiError && err.status === 401) {
           retryable = false;
           setAuthError('');
-          setUser(null);
+          applyAccount(null);
           setNativeUserInputProtocolVersion(0);
         } else {
           retryable = true;
@@ -130,10 +231,10 @@ export default function App() {
       window.removeEventListener('offline', recover);
       document.removeEventListener('visibilitychange', recover);
     };
-  }, [isHelpRoute, isShareRoute, isUpdatesRoute, isDesignArticleRoute]);
+  }, [applyAccount, isHelpRoute, isShareRoute, isUpdatesRoute, isDesignArticleRoute]);
 
   useEffect(() => {
-    const handlePop = () => setPath(window.location.pathname);
+    const handlePop = () => setRouteUrl(window.location.pathname + window.location.search);
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
@@ -141,44 +242,37 @@ export default function App() {
   useEffect(() => {
     if (!booting && user && path.startsWith('/admin') && !user.isAdmin) {
       window.history.replaceState({}, '', '/');
-      setPath('/');
+      setRouteUrl('/');
     }
   }, [booting, path, user]);
 
-  const navigate = useCallback((nextPath: string, options: { replace?: boolean } = {}) => {
-    if (window.location.pathname !== nextPath) {
-      if (options.replace) {
-        window.history.replaceState({}, '', nextPath);
-      } else {
-        window.history.pushState({}, '', nextPath);
-      }
-      setPath(nextPath);
-    }
-  }, []);
-
   const onLogin = useCallback((account: UserAccount) => {
     const generation = ++authGeneration.current;
-    if (user && user.id !== account.id) {
-      try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Login must remain available. */ }
-      clearAccountOrchestrationDrafts(user.id);
-    }
     setAuthError('');
-    setUser(account);
+    applyAccount(account);
     setNativeUserInputProtocolVersion(0);
-    void api<{ nativeUserInputProtocolVersion?: number }>('/api/me')
-      .then((data) => { if (generation === authGeneration.current) setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0); })
-      .catch(() => { if (generation === authGeneration.current) setNativeUserInputProtocolVersion(0); });
-  }, [user]);
+    void api<{ user?: UserAccount; nativeUserInputProtocolVersion?: number }>('/api/me')
+      .then((data) => {
+        if (generation !== authGeneration.current) return;
+        if (data.user?.id && data.user.id !== accountId.current) {
+          applyAccount(data.user);
+        }
+        setNativeUserInputProtocolVersion(data.nativeUserInputProtocolVersion === 3 ? 3 : 0);
+      })
+      .catch((err) => {
+        if (generation !== authGeneration.current) return;
+        setNativeUserInputProtocolVersion(0);
+        if (err instanceof ApiError && err.status === 401) {
+          applyAccount(null);
+        }
+      });
+  }, [applyAccount]);
 
   const onLogout = useCallback(() => {
     authGeneration.current += 1;
-    if (user) {
-      try { clearUserInputStorage(window.sessionStorage, user.id); } catch { /* Logout must remain available. */ }
-      clearAccountOrchestrationDrafts(user.id);
-    }
     setNativeUserInputProtocolVersion(0);
-    setUser(null);
-  }, [user]);
+    applyAccount(null);
+  }, [applyAccount]);
 
   if (booting) {
     return (
@@ -222,17 +316,24 @@ export default function App() {
     if (path.startsWith('/orchestrate/stats') || path.startsWith('/orchestrate/usage')) {
       let runId = '';
       if (path.startsWith('/orchestrate/stats')) {
-        runId = new URLSearchParams(window.location.search).get('run') || '';
+        const searchPart = routeUrl.includes('?') ? routeUrl.slice(routeUrl.indexOf('?')) : window.location.search;
+        runId = new URLSearchParams(searchPart).get('run') || '';
         if (!runId) {
-          try { runId = localStorage.getItem('codexBridge.activeOrchestrationRunId') || ''; } catch { /* The remembered run is optional. */ }
+          runId = readRememberedOrchestrationRunId(user.id);
         }
       }
       page = <OrchestrationStatsPage t={t} navigate={navigate} runId={runId} />;
     } else {
       page = <OrchestrationWorkspace key={user.id} user={user} nativeUserInputProtocolVersion={nativeUserInputProtocolVersion} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} canOpenMain path={path} navigate={navigate} />;
     }
+  } else if (path === '/work' || path.startsWith('/work/')) {
+    page = <ProjectWorkWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
+  } else if (path === '/workspace' || path.startsWith('/workspace/')) {
+    page = <AssistantWorkspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} path={routeUrl} navigate={navigate} />;
+  } else if (path === '/inbox' || path.startsWith('/inbox/')) {
+    page = <ActionInboxWorkspace key={user.id} user={user} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} navigate={navigate} />;
   } else {
-    page = <Workspace user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} />;
+    page = <Workspace key={user.id} user={user} onLogout={onLogout} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} language={language} setLanguage={setLanguage} t={t} navigate={navigate} locationSearch={locationSearch} />;
   }
   return <Suspense fallback={<PageLoading />}>{page}</Suspense>;
 }

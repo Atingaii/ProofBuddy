@@ -26,29 +26,31 @@ const (
 )
 
 type linkOptions struct {
-	HubURL    string
-	Token     string
-	Profile   string
-	CWD       string
-	Name      string
-	MachineID string
-	Home      string
+	HubURL       string
+	Token        string
+	Profile      string
+	CWD          string
+	Name         string
+	MachineID    string
+	MachineScope string
+	Home         string
 
 	CodexPath  string
 	ClaudePath string
 
-	Hash       string
-	ServiceDir string
-	LogDir     string
-	MachineDir string
-	Service    string
-	StartPath  string
-	LogPath    string
-	EnvPath    string
-	CWDPath    string
-	NamePath   string
-	MIDPath    string
-	PIDPath    string
+	Hash            string
+	ServiceDir      string
+	LogDir          string
+	MachineDir      string
+	Service         string
+	StartPath       string
+	LogPath         string
+	EnvPath         string
+	CWDPath         string
+	NamePath        string
+	MIDPath         string
+	PIDPath         string
+	RunningLockPath string
 }
 
 func runLink(cfg *config.Config, args []string) error {
@@ -57,6 +59,7 @@ func runLink(cfg *config.Config, args []string) error {
 	name := fs.String("name", "", "CLI endpoint name")
 	cwd := fs.String("cwd", "", "workspace directory")
 	machineID := fs.String("machine-id", "", "existing machine id to write before connecting")
+	machineScope := fs.String("machine-scope", "", "stable machine scope from the Hub")
 	profile := fs.String("profile", linkProfileReviewRequired, "permission profile: review-required, strict-workspace, or auto-execute")
 
 	token, flagArgs, err := normalizeConnectArgs(args)
@@ -80,14 +83,43 @@ func runLink(cfg *config.Config, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := resolveLinkCLIs(&opts); err != nil {
-		return err
+	if *machineScope != "" {
+		if err := prepareMachineLink(&opts, *machineScope); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*name) == "" {
+			opts.Name, _ = os.Hostname()
+			if opts.Name == "" {
+				opts.Name = "ProofBuddy machine"
+			}
+		}
+		setupLock, err := lockMachineLink(filepath.Join(opts.ServiceDir, opts.Hash+".setup.lock"), false)
+		if err != nil {
+			return err
+		}
+		defer setupLock.Close()
+		if err := checkMachineRepairIdentity(opts); err != nil {
+			return err
+		}
+		runningLock, err := lockMachineLink(opts.RunningLockPath, true)
+		if errors.Is(err, errMachineLinkRunning) {
+			fmt.Println("ProofBuddy Bridge is already running for this machine. Check its connection status in the Hub.")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_ = runningLock.Close()
 	}
+	resolveLinkCLIs(&opts)
 	if err := writeLinkFiles(opts); err != nil {
 		return err
 	}
 	if err := startLinkedBridge(context.Background(), opts); err != nil {
 		return err
+	}
+	if opts.MachineScope != "" && !bridgeRegistrationLogged(opts.LogPath) {
+		return fmt.Errorf("machine service started but Hub registration was not confirmed; see %s", opts.LogPath)
 	}
 	return nil
 }
@@ -136,8 +168,14 @@ func prepareLinkOptions(hubURL, token, profile, cwd, name, machineID string) (li
 		ServiceDir: filepath.Join(base, "services"),
 		LogDir:     filepath.Join(base, "logs"),
 		MachineDir: filepath.Join(base, "machines"),
-		Service:    "codex-bridge-" + hash + ".service",
 	}
+	setLinkPaths(&opts)
+	return opts, nil
+}
+
+func setLinkPaths(opts *linkOptions) {
+	hash := opts.Hash
+	opts.Service = "codex-bridge-" + hash + ".service"
 	opts.StartPath = filepath.Join(opts.ServiceDir, hash+".sh")
 	opts.LogPath = filepath.Join(opts.LogDir, hash+".log")
 	opts.EnvPath = filepath.Join(opts.ServiceDir, hash+".env")
@@ -145,7 +183,9 @@ func prepareLinkOptions(hubURL, token, profile, cwd, name, machineID string) (li
 	opts.NamePath = filepath.Join(opts.ServiceDir, hash+".name")
 	opts.MIDPath = filepath.Join(opts.MachineDir, hash)
 	opts.PIDPath = filepath.Join(opts.ServiceDir, hash+".pid")
-	return opts, nil
+	if opts.MachineScope != "" {
+		opts.RunningLockPath = filepath.Join(opts.ServiceDir, hash+".running.lock")
+	}
 }
 
 func normalizeLinkProfile(profile string) string {
@@ -178,26 +218,9 @@ func shortLinkHash(cwd string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-func resolveLinkCLIs(opts *linkOptions) error {
-	codexPath, err := requireCLI("codex", "Codex CLI")
-	if err != nil {
-		return err
-	}
-	claudePath, err := requireCLI("claude", "Claude Code CLI")
-	if err != nil {
-		return err
-	}
-	opts.CodexPath = codexPath
-	opts.ClaudePath = claudePath
-	return nil
-}
-
-func requireCLI(name, label string) (string, error) {
-	path, err := lookPathWithLocalBin(name)
-	if err == nil {
-		return path, nil
-	}
-	return "", fmt.Errorf("%s not found. Install it or run link from a shell where `command -v %s` works. PATH=%s", label, name, os.Getenv("PATH"))
+func resolveLinkCLIs(opts *linkOptions) {
+	opts.CodexPath, _ = lookPathWithLocalBin("codex")
+	opts.ClaudePath, _ = lookPathWithLocalBin("claude")
 }
 
 func lookPathWithLocalBin(name string) (string, error) {
@@ -241,10 +264,7 @@ func writeLinkFiles(opts linkOptions) error {
 	if err := os.WriteFile(opts.StartPath, []byte(linkStartScript(opts)), 0o700); err != nil {
 		return err
 	}
-	if _, err := os.OpenFile(opts.LogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err != nil {
-		return err
-	}
-	return nil
+	return os.WriteFile(opts.LogPath, nil, 0o600)
 }
 
 func linkEnvFile(opts linkOptions) string {
@@ -320,6 +340,7 @@ func linkPreservedEnvNames() []string {
 		"CLAUDE_HOME",
 		"CODEX_BRIDGE_RUNTIME_DIR",
 		"BRIDGE_STRICT_WORKSPACE_READ_ONLY",
+		"BRIDGE_ACP_ANTIGRAVITY_ENABLED",
 		"XDG_CONFIG_HOME",
 		"XDG_DATA_HOME",
 		"XDG_STATE_HOME",
@@ -373,6 +394,9 @@ func linkStartScript(opts linkOptions) string {
 	)
 	if opts.MachineID != "" {
 		args = append(args, "--machine-id", shellEnvQuote(opts.MachineID))
+	}
+	if opts.RunningLockPath != "" {
+		args = append(args, "--machine-instance-lock", shellEnvQuote(opts.RunningLockPath))
 	}
 	args = append(args, shellEnvQuote(opts.Token))
 
@@ -560,8 +584,7 @@ func startNohupBridge(ctx context.Context, opts linkOptions) error {
 func waitForBridgeConnected(logPath string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		data, _ := os.ReadFile(logPath)
-		if bytes.Contains(data, []byte("[bridge] connected")) {
+		if bridgeRegistrationLogged(logPath) {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -569,6 +592,11 @@ func waitForBridgeConnected(logPath string, timeout time.Duration) bool {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+func bridgeRegistrationLogged(logPath string) bool {
+	data, _ := os.ReadFile(logPath)
+	return bytes.Contains(data, []byte("[bridge] connected"))
 }
 
 func printTail(path string, maxLines int) {

@@ -14,6 +14,8 @@
   orchestrations, and share-management operations scoped to their `users.id`.
 - Keep normal registration disabled and fail closed when Turnstile is required
   but incomplete or unavailable.
+- Reserve configured administrator names for operator provisioning. Public
+  registration treats a reserved name as unavailable even before it exists.
 
 ## Non-Goals
 
@@ -22,8 +24,14 @@
 - Sharing a private Bridge between unrelated users. Each user, including the
   bootstrap administrator, sees only agents explicitly owned by that user.
   Legacy unowned agents require an explicit ownership migration before use.
-- Applying Turnstile to login or authenticated prompts. Login keeps its existing
-  IP-and-username rate limit; registration gets a separate stricter limit.
+- Applying Turnstile to login or authenticated prompts. Login and registration
+  use separate per-client and per-username limits with bounded in-memory state.
+  Login also limits each client and username pair to half the shared username
+  budget. One address cannot spend the whole account budget. A coordinated
+  set of addresses can still exhaust it until the window resets.
+  Authenticated model configuration and test mail have separate limits. The
+  model configuration routes resolve endpoint ownership before using an
+  endpoint-specific limit.
 - Storing Cloudflare secrets or Turnstile tokens in SQLite, logs, API responses,
   frontend bundles, or checked-in configuration.
 
@@ -46,6 +54,16 @@
   required by default and can be overridden by `REGISTRATION_ENABLED`,
   `REGISTRATION_REQUIRE_TURNSTILE`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET`,
   and `TURNSTILE_HOSTNAME`. The secret remains server-only.
+- The Hub rejects shipped signing key placeholders before opening the
+  database. The development key is available only with the `dev` profile and
+  a numeric loopback listen address. Other deployments supply a private key.
+- Authentication uses the socket peer address. A same-host reverse proxy may
+  supply the client address in the final `X-Forwarded-For` entry. The proxy
+  must sanitize that value before forwarding. Non-loopback peers cannot set it.
+- Each public entry point has independent address and username budgets.
+  Username accounting is shared across source addresses. Bounded caches
+  replace least recently used entries at capacity. Authenticated actions
+  use their own cache and are independent of public traffic.
 - Chat HTTP endpoints and `/ws/chat` move from administrator-only middleware to
   authenticated middleware. Their existing store calls continue to require the
   JWT `uid`, and session creation first verifies that the selected agent is
@@ -87,6 +105,9 @@ be used by the primary deployment.
 6. Add backend tests for disabled/misconfigured registration, validation,
    Siteverify success/failure/hostname/action, rate limiting, duplicates,
    automatic login, and cross-user HTTP/WebSocket access denial.
+7. Verify production startup rejects missing private overrides and that
+   public registration cannot create bootstrap or allowlisted administrator
+   accounts. Existing administrator logins use the same name comparison.
 
 ## Exit Gates
 

@@ -7,6 +7,11 @@ of silently creating a new run. A user should be able to send an initial task,
 wait for completion, type another task, and have the Bridge receive prior run
 context in the same `runID`.
 
+Before launching or resuming Codex and Claude, the Bridge validates the stored
+native session ID as a bounded ASCII identifier. When an ID is invalid, the
+existing run reports the error and retains its history. Claude transcript
+verification opens the file relative to the selected transcript directory.
+
 ## Non-Goals
 
 - Do not merge orchestration runs with chat sessions.
@@ -70,6 +75,9 @@ context in the same `runID`.
   starts a replacement session with the same deterministic orchestration ID,
   emits a visible warning, and uses the persisted Hub context instead of
   failing the run.
+- `internal/bridge/appserver_runner.go:Prompt` publishes the native session
+  identity before starting a turn. A cancellation at that point returns the
+  original native thread ID with the cancellation result.
 - While a follow-up is active, the frontend must surface `turn.start`,
   `command.start`, and run status events instead of leaving the user message as
   the only visible item.

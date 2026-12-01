@@ -106,9 +106,11 @@ startup. The same recovery script also detects known stale entry bundles such as
 `index-BWIkJOjq.js` and `index-BzGp0PoF.js` in an old entry document and forces
 one cache-busted reload before that stale frontend can continue rendering old
 state-reduction logic. Hub serves that recovery script and `sw.js` with
-`Cache-Control: no-store`, and serves hashed JS/CSS assets with a short
-revalidation window so a bad bundle cannot stay pinned in the browser after
-Bridge has been updated.
+`Cache-Control: no-store`. HTML selects the current hashed JS/CSS asset names.
+`frontend/vite.config.ts:retainPreviousEntryAssets` preserves the immediately
+previous manifest's assets from the resolved Vite output directory. Requests
+for older missing entry scripts and styles redirect to the current entry with
+`Cache-Control: no-store`.
 `frontend/public/assets/index-BWIkJOjq.js` is a compatibility shim for the
 previous white-screen bundle; if an old entry document still requests it, the
 shim fetches the latest entry document, loads the current stylesheet, and

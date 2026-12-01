@@ -38,6 +38,14 @@ persisted events.
    Bridge older than `v0.3.1`, the first release with transport-detached run
    ownership. Chat remains available so an outdated endpoint is not presented
    as completely offline, and the rejection tells the user to update Bridge.
+7. Hub serializes durable task event admission and persistence with run
+   deletion, cancellation timeout and endpoint settlement. Once any of these
+   transitions closes an attempt, subsequent events for that attempt leave the
+   transcript and native session binding unchanged. Explicit endpoint deletion
+   also settles active work in the deletion transaction.
+8. Legacy starts share the endpoint lifecycle lock through enqueue. The first
+   prompt and running status are accepted in one transaction. A settled run
+   cannot accept the prompt or return to running.
 
 ## Implementation
 
@@ -68,6 +76,8 @@ persisted events.
 - A pre-`v0.3.1` endpoint receives an actionable orchestration rejection instead
   of accepting a task it will cancel on the next transient transport loss.
 - A permanently offline Bridge eventually causes a visible failed run.
+- If removal settles a queued legacy run before start, that start records no
+  prompt and dispatches no frame.
 
 ## Reviewer Q&A
 
