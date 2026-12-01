@@ -37,10 +37,10 @@ type orchestrationClaudeSession struct {
 	mode           string
 	approvalServer *claudeApprovalServer
 	release        func()
-	// exited is closed by the exit-monitor goroutine that owns cmd.Wait. It is
-	// how turn paths detect a dead CLI process and how teardown reaps it
-	// without a concurrent double-Wait.
+	// The exit monitor signals exited when the leader stops and reaped once
+	// it has finished group cleanup and called cmd.Wait.
 	exited      chan struct{}
+	reaped      chan struct{}
 	stdoutMu    sync.Mutex
 	stdoutTurns int
 }
@@ -77,7 +77,7 @@ func claudeSessionExited(claude *orchestrationClaudeSession) bool {
 
 func (claude *orchestrationClaudeSession) waitForExit(ctx context.Context) {
 	select {
-	case <-claude.exited:
+	case <-claude.reaped:
 	case <-ctx.Done():
 	case <-time.After(10 * time.Second):
 	}
@@ -102,6 +102,22 @@ func (claude *orchestrationClaudeSession) finishTurn() {
 	if claude.stdoutTurns == 0 && claudeSessionExited(claude) {
 		_ = claude.stdoutPipe.Close()
 	}
+}
+
+func (claude *orchestrationClaudeSession) drainStderr(ctx context.Context) {
+	_ = claude.stdin.Close()
+	select {
+	case <-claude.stderrDone:
+	case <-ctx.Done():
+	case <-time.After(claude.cmd.WaitDelay):
+	}
+}
+
+func (claude *orchestrationClaudeSession) errorWithStderr(err error) error {
+	if message := strings.TrimSpace(claude.stderr.String()); message != "" {
+		return errors.New(message)
+	}
+	return err
 }
 
 func (claude *orchestrationClaudeSession) close(ctx context.Context) {
@@ -163,33 +179,45 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		return "", nil, "claude-profile-error", err
 	}
 	session.mu.Lock()
-	// Hub can remember that a previous Claude turn completed after this Bridge
-	// process has restarted. Only resume when the actual Claude transcript is
-	// present in the CLI's selected state directory for this project.
+	if err := ctx.Err(); err != nil {
+		session.mu.Unlock()
+		return "", nil, "claude-interactive-error", err
+	}
+	claude := session.claudeSessionLocked(workerSlot)
 	transcriptMissing := false
-	if state.claudeStarted(workerSlot) {
-		available, err := m.claudeSessionAvailableForResumeLocked(session, workerSlot, state.claudeSessionID(workerSlot), runtime)
+	if claude == nil || !claude.beginTurn() {
+		// A new process needs the actual transcript even if the last turn
+		// completed successfully in an earlier process.
+		if state.claudeStarted(workerSlot) {
+			available, err := m.claudeSessionAvailableForResumeLocked(session, state.claudeSessionID(workerSlot), runtime)
+			if err != nil {
+				session.mu.Unlock()
+				return "", nil, "claude-interactive-error", err
+			}
+			if !available {
+				if payload.NativeBinding != nil || m.cfg.Bridge.StrictWorkspace {
+					session.mu.Unlock()
+					return "", nil, "claude-interactive-error", errors.New("saved Claude transcript is unavailable on this machine")
+				}
+				state.setClaudeStarted(workerSlot, false)
+				state.ClaudeResumeMode = "claude-new-after-transcript-miss"
+				transcriptMissing = true
+			}
+		}
+		claude, err = m.ensureClaudeInteractiveSessionLocked(ctx, payload, state, workerSlot, runtime)
 		if err != nil {
 			session.mu.Unlock()
 			return "", nil, "claude-interactive-error", err
 		}
-		if !available {
-			if payload.NativeBinding != nil || m.cfg.Bridge.StrictWorkspace {
-				session.mu.Unlock()
-				return "", nil, "claude-interactive-error", errors.New("saved Claude transcript is unavailable on this machine")
-			}
-			state.setClaudeStarted(workerSlot, false)
-			state.ClaudeResumeMode = "claude-new-after-transcript-miss"
-			transcriptMissing = true
-		}
 	}
-	claude, err := m.ensureClaudeInteractiveSessionLocked(ctx, payload, state, workerSlot, runtime)
 	sessionCWD := session.cwd
 	session.mu.Unlock()
-	if err != nil {
-		return "", nil, "claude-interactive-error", err
-	}
 	defer claude.finishTurn()
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = claude.stdoutPipe.Close()
+		claude.stopGroup()
+	})
+	defer stopCancel()
 	if transcriptMissing {
 		m.emit(payload.RunID, protocol.OrchestrationEventPayload{
 			Kind:    "turn.delta",
@@ -210,9 +238,15 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		claude.approvalServer.updateTurn(turnID, role)
 	}
 	if err := writeClaudeStreamUserMessage(claude.stdin, prompt); err != nil {
-		if claudeSessionExited(claude) {
-			m.discardClaudeSession(ctx, session, workerSlot, claude, payload.RunID)
+		// A CLI can fail before reading the initial prompt. A partial write
+		// also leaves the session unusable for the next JSONL message.
+		claude.drainStderr(ctx)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else {
+			err = claude.errorWithStderr(err)
 		}
+		m.discardClaudeSession(ctx, session, workerSlot, claude, payload.RunID)
 		return "", nil, claude.mode, err
 	}
 	timeouts := newExplicitTimeoutWatchdogs(m, payload.RunID, turnID, role, "claude", claude.stopGroup)
@@ -239,24 +273,16 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		// stdout can reach EOF before exec has drained stderr. Stop sending
 		// input and wait for that drain before reporting the provider error.
 		cancelLive()
-		_ = claude.stdin.Close()
-		select {
-		case <-claude.stderrDone:
-		case <-ctx.Done():
-		case <-time.After(10 * time.Second):
-		}
+		claude.drainStderr(ctx)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	} else if timeoutErr := timeouts.Err(); timeoutErr != nil {
 		err = timeoutErr
-	} else if err != nil && claude.stderr != nil {
-		msg := strings.TrimSpace(claude.stderr.String())
-		if msg != "" {
-			err = errors.New(msg)
-		}
+	} else if err != nil {
+		err = claude.errorWithStderr(err)
 	}
-	if err != nil && (streamEnded || claudeSessionExited(claude)) {
+	if err != nil && (streamEnded || ctx.Err() != nil || claudeSessionExited(claude)) {
 		m.discardClaudeSession(ctx, session, workerSlot, claude, payload.RunID)
 	}
 	if err == nil {
@@ -268,10 +294,7 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 // claudeSessionAvailableForResumeLocked runs while session.mu is held. The
 // immutable worker runtime is supplied by the caller to avoid recursively
 // acquiring that mutex when resolving an isolated Claude config directory.
-func (m *OrchestrationManager) claudeSessionAvailableForResumeLocked(session *orchestrationNativeSession, workerSlot, sessionID string, runtime orchestrationWorkerRuntime) (bool, error) {
-	if session != nil && session.claudeSessionLocked(workerSlot) != nil && !claudeSessionExited(session.claudeSessionLocked(workerSlot)) {
-		return true, nil
-	}
+func (m *OrchestrationManager) claudeSessionAvailableForResumeLocked(session *orchestrationNativeSession, sessionID string, runtime orchestrationWorkerRuntime) (bool, error) {
 	cwd := ""
 	if session != nil {
 		cwd = session.cwd
@@ -302,15 +325,13 @@ func (m *OrchestrationManager) discardClaudeSession(ctx context.Context, session
 }
 
 func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.Context, payload protocol.OrchestrationStartPayload, state *orchestrationSessionState, workerSlot string, runtime orchestrationWorkerRuntime) (*orchestrationClaudeSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	session := state.NativeSession
-	if current := session.claudeSessionLocked(workerSlot); current != nil && current.stdin != nil && current.stdout != nil {
-		if current.beginTurn() {
-			return current, nil
-		}
-		// The CLI process died between turns; tear the cached session down and
-		// respawn instead of writing every following turn into a broken pipe.
+	if session.claudeSessionLocked(workerSlot) != nil {
 		session.setClaudeSessionLocked(workerSlot, nil)
-		current.close(ctx)
+		// The exit monitor already owns cleanup for the old process.
 		slog.Warn("[bridge] claude interactive session process exited; respawning", "run_id", payload.RunID)
 	}
 	resume := state.claudeStarted(workerSlot)
@@ -382,6 +403,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 	if resume {
 		mode = "claude-interactive-resume"
 	}
+	var groupCleanup sync.Once
 	claude := &orchestrationClaudeSession{
 		cmd:        cmd,
 		stdin:      &lockedClaudeInput{WriteCloser: stdin},
@@ -390,16 +412,18 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		stderr:     stderr,
 		stderrPipe: stderrPipe,
 		stderrDone: make(chan struct{}),
-		// Setpgid gives this launch a group whose ID is the leader PID.
-		// Capture it now and signal it once, at exit or teardown.
-		stopGroup: sync.OnceFunc(func() {
-			_ = terminateKnownProcessGroup(cmd.Process.Pid)
-		}),
+		stopGroup: func() {
+			groupCleanup.Do(func() {
+				_ = terminateKnownProcessGroup(cmd.Process.Pid)
+				_ = cmd.Process.Kill()
+			})
+		},
 		sessionID:      state.claudeSessionID(workerSlot),
 		mode:           mode,
 		approvalServer: approvalServer,
-		release:        releaseApprovalServer,
+		release:        sync.OnceFunc(releaseApprovalServer),
 		exited:         make(chan struct{}),
+		reaped:         make(chan struct{}),
 		stdoutTurns:    1,
 	}
 	go func() {
@@ -408,9 +432,16 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		close(claude.stderrDone)
 	}()
 	go func(c *orchestrationClaudeSession) {
-		// Both readers are owned by the session. Wait reports the leader's
-		// exit independently of any subprocess still holding a pipe open.
-		_ = c.cmd.Wait()
+		// The original group is safe to signal while the leader's PID is
+		// reserved. Neither stream holds up exit observation or reaping.
+		observed := waitManagedProcessExit(c.cmd.Process.Pid)
+		if !observed {
+			// If observation fails, use just the process handle, before
+			// reaping. This also disarms any later group signal.
+			groupCleanup.Do(func() { _ = c.cmd.Process.Kill() })
+			slog.Warn("[bridge] could not observe Claude leader before reaping", "pid", c.cmd.Process.Pid)
+			_ = c.cmd.Wait()
+		}
 		c.stdoutMu.Lock()
 		deadline := time.Now().Add(c.cmd.WaitDelay)
 		_ = c.stdoutPipe.SetReadDeadline(deadline)
@@ -420,7 +451,12 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 			_ = c.stdoutPipe.Close()
 		}
 		c.stdoutMu.Unlock()
-		c.stopGroup()
+		if observed {
+			c.stopGroup()
+			_ = c.cmd.Wait()
+		}
+		c.release()
+		close(c.reaped)
 	}(claude)
 	session.setClaudeSessionLocked(workerSlot, claude)
 	return claude, nil

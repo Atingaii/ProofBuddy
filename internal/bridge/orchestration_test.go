@@ -2298,6 +2298,39 @@ print('{"type":"result","result":"CLI result after exit"}', flush=True)
 	}
 }
 
+func TestClaudeInteractivePreservesCapacityErrorWhenPromptWriteFails(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	const providerError = "Selected model is at capacity. Please try a different model."
+	if err := os.WriteFile(claudePath, []byte(fakeClaudeErrorScript(providerError)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_failed_write"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	// The fixture exits without reading stdin. The pipe cannot accept the
+	// entire prompt, so the provider error must survive a failed write.
+	_, _, _, err := manager.runClaudeInteractive(context.Background(),
+		protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}, "turn_1", "implementer", strings.Repeat("input ", 1<<17), state)
+	if err == nil || err.Error() != providerError {
+		t.Fatalf("initial prompt write returned %v", err)
+	}
+	native.mu.Lock()
+	cached := native.claudeSessionLocked(orchestrationClaudeDefaultSlot)
+	native.mu.Unlock()
+	if cached != nil {
+		t.Fatal("failed initial write left a reusable session")
+	}
+}
+
 func TestClaudeInteractiveCancellationStopsErrorDrain(t *testing.T) {
 	workspace := t.TempDir()
 	claudePath := filepath.Join(workspace, "claude")

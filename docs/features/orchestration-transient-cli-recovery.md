@@ -66,13 +66,14 @@ returned result:
 | permanent CLI or command failure | report the concrete error without retry |
 
 An interactive Claude process may emit its final result immediately before
-exiting. The Bridge drains both streams independently of process reaping.
-If stdout ends before the result, the Bridge closes input and allows stderr
-to drain until cancellation or the exit timeout so a provider capacity error
-can still be classified. The stdout reader has a deadline after exit and
-closes when the last turn releases it. The process monitor or session teardown
-cleans up the group captured at launch, once. Leader exit becomes visible
-while the Bridge is still draining inherited stderr.
+exiting. The Bridge drains both streams independently. When the prompt write
+fails or stdout ends before a result, the Bridge closes input and drains
+stderr until cancellation or the exit timeout to preserve the provider error.
+The stdout reader has an exit deadline and closes when the last turn releases
+it. On Linux and macOS, the Bridge observes the leader's exit and cleans up
+the group while the leader's PID is reserved. It reaps the leader afterward.
+Cancellation stops the active reader. Reopening an exited slot verifies the
+saved transcript before launching the next process.
 
 Active-writer, transport, and missing-final retries have separate counters. An
 active-writer response cannot be merged with stream recovery because Codex

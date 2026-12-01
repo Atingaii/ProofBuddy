@@ -1682,6 +1682,16 @@ func (m *OrchestrationManager) resetNativeInteractiveSessionForContinuation(cli,
 		return
 	}
 	session := state.NativeSession
+	if cli == "claude" {
+		session.mu.Lock()
+		claude := session.claudeSessionLocked(workerSlot)
+		session.setClaudeSessionLocked(workerSlot, nil)
+		session.mu.Unlock()
+		if claude != nil {
+			claude.close(context.Background())
+		}
+		return
+	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	switch cli {
@@ -1698,13 +1708,6 @@ func (m *OrchestrationManager) resetNativeInteractiveSessionForContinuation(cli,
 			codex.client.close()
 		}
 		session.setCodexSessionLocked(workerSlot, nil)
-	case "claude":
-		claude := session.claudeSessionLocked(workerSlot)
-		if claude == nil {
-			return
-		}
-		claude.close(context.Background())
-		session.setClaudeSessionLocked(workerSlot, nil)
 	}
 }
 
