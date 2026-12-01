@@ -53,12 +53,17 @@ Browser draft keys include user ID and run ID; new-run drafts use the selected
 endpoint ID. Restore synchronously on selection and refresh. Successful sends
 clear only the submitted text for the submitted target; text typed later and
 another target's draft survive. Storage failure must not disable editing or
-sending and should have an unobtrusive persistence warning. Store only composer
-text, not attachment payloads, secrets or native question answers. Logout clears
-only that account's draft namespace.
+sending and should have an unobtrusive persistence warning. Persist composer
+text separately from attachment payloads, secrets or native question answers.
+Account bootstrap and transition reconcile navigation state, drafts and pending
+submission storage with the current account. A signed-out browser clears those
+account-scoped entries. On a transition, revoke the previous account's write
+access before unmount and sweep the stores after cleanup. The signed-in
+account's existing draft and navigation entries remain available.
 
 The browser API helper exposes the HTTP status while retaining Error behavior.
-Only `/api/me` 401 enters the login flow. Transport/server failures and bounded
+An authoritative account lookup or logout 401 enters the login flow.
+Transport/server failures and bounded
 timeouts show a retry view and preserve the current route. Latest-request
 identity and cancellation protect statistics rendering and unmounts; different
 range/run data is not shown under the new selection. Shared UI wording remains
