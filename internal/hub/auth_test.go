@@ -98,10 +98,17 @@ func TestAuthRateLimit(t *testing.T) {
 	t.Parallel()
 
 	s, _ := newAuthTestServer(t)
-	for i := 0; i < loginRateLimitMax; i++ {
+	for i := 0; i < loginRateLimitMax/2; i++ {
 		login(t, s, map[string]string{"username": "admin", "password": "wrong"}, http.StatusUnauthorized)
 	}
 	login(t, s, map[string]string{"username": "admin", "password": "wrong"}, http.StatusTooManyRequests)
+	otherClient := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"admin","password":"secret12345"}`))
+	otherClient.RemoteAddr = "198.51.100.20:41234"
+	response := httptest.NewRecorder()
+	s.ServeHTTP(response, otherClient)
+	if response.Code != http.StatusOK || len(response.Result().Cookies()) == 0 {
+		t.Fatalf("one client exhausted another client's login: %d", response.Code)
+	}
 }
 
 func TestRateLimiterBoundsRetainedBuckets(t *testing.T) {
@@ -956,6 +963,19 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 		},
 	}
 	s.pool.RegisterAgent(conn)
+	session, err := st.CreateSession(ctx, user.ID, agent.ID, "Active chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := st.CreateRun(ctx, session.ID, "unfinished")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := createOrchestrationRun(t, st, user.ID, agent.ID)
+	graph := createHubTaskGraph(t, st, run)
+	if _, _, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, ""); err != nil || !claimed {
+		t.Fatalf("claim graph task: claimed=%v err=%v", claimed, err)
+	}
 
 	cookie := loginCookie(t, s, map[string]string{"username": "worker", "password": "abc1234567"})
 	authRequestWithCookie(t, s, http.MethodDelete, "/api/agents/"+agent.ID, cookie, http.StatusOK)
@@ -977,6 +997,18 @@ func TestDeleteAgentRequestsOnlineBridgeShutdown(t *testing.T) {
 	}
 	if s.pool.AgentOnline(agent.ID) {
 		t.Fatal("deleted agent still marked online")
+	}
+	closedChat, err := st.RunByID(ctx, chat.ID)
+	if err != nil || closedChat.Status != store.RunFailed {
+		t.Fatalf("deletion left the chat active: %+v, %v", closedChat, err)
+	}
+	closedRun, err := st.OrchestrationRunByID(ctx, run.ID, user.ID)
+	if err != nil || closedRun.Status != store.OrchestrationFailed {
+		t.Fatalf("deletion left the orchestration active: %+v, %v", closedRun, err)
+	}
+	closedGraph, err := st.TaskGraphByRun(ctx, run.ID)
+	if err != nil || closedGraph.Status != store.TaskGraphUnknown || closedGraph.Tasks[0].Status != store.TaskUnknown {
+		t.Fatalf("deletion lost the uncertain graph outcome: %+v, %v", closedGraph, err)
 	}
 }
 

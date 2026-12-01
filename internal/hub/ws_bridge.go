@@ -44,13 +44,12 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 		_ = ws.WriteJSON(protocol.MustEnvelope(protocol.TypeError, "", protocol.ErrorPayload{Message: "invalid register payload"}))
 		return
 	}
-	enroll, err := s.store.ConsumeEnrollTokenInfoWithMode(r.Context(), token, reg.MachineID, reg.ConnectionMode)
-	if err != nil {
+	agent, conn, err := s.enrollBridge(r.Context(), ws, reg, token)
+	if errors.Is(err, store.ErrUnauthorized) || errors.Is(err, store.ErrTokenConsumed) || errors.Is(err, store.ErrTokenExpired) {
 		slog.Warn("[hub] bridge enroll rejected", "machine_id", reg.MachineID, "error", err)
 		_ = ws.WriteJSON(protocol.MustEnvelope(protocol.TypeError, "", protocol.ErrorPayload{Message: "invalid enroll token"}))
 		return
 	}
-	agent, conn, err := s.registerBridge(r.Context(), ws, reg, enroll)
 	if err != nil {
 		slog.Error("[hub] bridge agent upsert failed", "error", err)
 		_ = ws.WriteJSON(protocol.MustEnvelope(protocol.TypeError, "", protocol.ErrorPayload{Message: "failed to register agent"}))
@@ -127,9 +126,18 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) registerBridge(ctx context.Context, ws *websocket.Conn, reg protocol.RegisterPayload, enroll store.EnrollToken) (store.Agent, *BridgeConn, error) {
+func (s *Server) enrollBridge(ctx context.Context, ws *websocket.Conn, reg protocol.RegisterPayload, token string) (store.Agent, *BridgeConn, error) {
 	s.bridgeRecoveryMu.Lock()
 	defer s.bridgeRecoveryMu.Unlock()
+	enroll, err := s.store.ConsumeEnrollTokenInfoWithMode(ctx, token, reg.MachineID, reg.ConnectionMode)
+	if err != nil {
+		return store.Agent{}, nil, err
+	}
+	return s.registerBridge(ctx, ws, reg, enroll)
+}
+
+// The production caller holds bridgeRecoveryMu across enrollment and registration.
+func (s *Server) registerBridge(ctx context.Context, ws *websocket.Conn, reg protocol.RegisterPayload, enroll store.EnrollToken) (store.Agent, *BridgeConn, error) {
 	previous, err := s.store.AgentByMachineID(ctx, reg.MachineID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return store.Agent{}, nil, err
@@ -326,6 +334,8 @@ func (s *Server) settleOfflineBridge(ctx context.Context, agentID, reason string
 // settleBridgeInterruptedWork runs with bridgeRecoveryMu held and before the
 // new connection can receive work. Never replay a claimed or running attempt.
 func (s *Server) settleBridgeInterruptedWork(ctx context.Context, agentID, reason string) error {
+	s.orchestrationInputMu.Lock()
+	defer s.orchestrationInputMu.Unlock()
 	if _, err := s.store.RecoverTaskGraphsForAgent(ctx, agentID, reason); err != nil {
 		return err
 	}

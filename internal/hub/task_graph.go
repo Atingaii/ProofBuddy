@@ -971,21 +971,23 @@ func (s *Server) advanceCompletedTaskGraph(ctx context.Context, run store.Orches
 	return true, nil
 }
 
-func (s *Server) handleTaskGraphEvent(ctx context.Context, payload protocol.OrchestrationEventPayload) (bool, error) {
-	if payload.Task == nil {
-		return false, nil
+func currentTaskGraphEvent(graph store.OrchestrationTaskGraph, ref protocol.TaskAttemptRef) bool {
+	if graph.ID != ref.GraphID || graph.Status == store.TaskGraphCompleted || graph.Status == store.TaskGraphUnknown ||
+		ref.AttemptID == "" || ref.PayloadDigest == "" {
+		return false
 	}
-	s.orchestrationInputMu.Lock()
-	defer s.orchestrationInputMu.Unlock()
-	graph, err := s.store.TaskGraphByRun(ctx, payload.RunID)
-	if err != nil {
-		return true, err
+	for _, task := range graph.Tasks {
+		if task.ID == ref.TaskID && task.CurrentAttemptID == ref.AttemptID && task.PayloadDigest == ref.PayloadDigest {
+			return task.Status == store.TaskDispatching || task.Status == store.TaskRunning
+		}
 	}
-	if graph.ID != payload.Task.GraphID {
-		return true, errors.New("stale orchestration task graph event")
-	}
+	return false
+}
+
+// The caller holds orchestrationInputMu from event validation through persistence.
+func (s *Server) handleTaskGraphEvent(ctx context.Context, graph store.OrchestrationTaskGraph, payload protocol.OrchestrationEventPayload) error {
 	if err := s.normalizeIncompleteReview(ctx, graph, &payload); err != nil {
-		return true, err
+		return err
 	}
 	status := ""
 	if payload.Kind == "run.start" {
@@ -994,60 +996,60 @@ func (s *Server) handleTaskGraphEvent(ctx context.Context, payload protocol.Orch
 		status = taskTerminalStatus(payload.Kind)
 	}
 	if status == "" {
-		return true, nil
+		return nil
 	}
 	changed, err := s.store.UpdateTaskAttempt(ctx, payload.Task.TaskID, payload.Task.AttemptID, payload.Task.PayloadDigest, status, taskEvidence(payload), payload.Error)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if !changed {
-		return true, errors.New("stale or mismatched orchestration task attempt event")
+		return errors.New("stale or mismatched orchestration task attempt event")
 	}
 	if status != store.TaskRunning {
 		if err := s.finishOrchestrationMessages(ctx, payload.RunID, payload.RunID+":"+payload.Task.AttemptID); err != nil {
-			return true, err
+			return err
 		}
 	}
 	run, err := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID)
 	if err != nil {
-		return true, err
+		return err
 	}
 	// Canceling blocks further work, but a validated task cancellation is the
 	// Bridge acknowledgement that must settle the public run before timeout.
 	if run.DeleteRequested || (run.Status == store.OrchestrationCanceling && status != store.TaskCanceled) {
-		return true, nil
+		return nil
 	}
 	if status == store.TaskRunning {
 		if run.Status == store.OrchestrationQueued {
 			if changed, err := s.store.UpdateOrchestrationRunStatusIfAllowed(ctx, payload.RunID, store.OrchestrationRunning, ""); err != nil {
-				return true, err
+				return err
 			} else if !changed {
-				return true, nil
+				return nil
 			}
 		}
 	}
 	if status == store.TaskSucceeded {
 		updated, err := s.store.TaskGraphByRun(ctx, payload.RunID)
 		if err != nil {
-			return true, err
+			return err
 		}
 		if updated.Status == store.TaskGraphCompleted {
 			run, err := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID)
 			if err != nil {
-				return true, err
+				return err
 			}
 			if orchestrationTerminalStatus(run.Status) {
-				return true, nil
+				return nil
 			}
 			advanced, err := s.advanceCompletedTaskGraph(ctx, run, updated, payload)
 			if err != nil {
-				return true, err
+				return err
 			}
 			if advanced {
-				return true, nil
+				return nil
 			}
 			if err := s.store.UpdateOrchestrationRunStatus(ctx, payload.RunID, store.OrchestrationCompleted, ""); err != nil {
-				return true, err
+				return err
 			}
 			conclusion := payload.RunConclusion
 			if conclusion == nil {
@@ -1080,40 +1082,40 @@ func (s *Server) handleTaskGraphEvent(ctx context.Context, payload protocol.Orch
 				RunID: payload.RunID, Kind: "run.end", Source: "bridge", Role: "summary", Content: payload.Content, Status: store.OrchestrationCompleted, RunConclusion: conclusion, RunEndData: payload.RunEndData,
 			})
 			if err != nil {
-				return true, err
+				return err
 			}
 			s.pool.BroadcastToOrchestrationBrowsers(payload.RunID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(terminal)))
 			event, err := s.store.AddOrchestrationEvent(ctx, store.OrchestrationEvent{
 				RunID: payload.RunID, Kind: "run.conclusion", Source: "bridge", Role: "summary", Content: conclusion.Summary, RunConclusion: conclusion,
 			})
 			if err != nil {
-				return true, err
+				return err
 			}
 			s.pool.BroadcastToOrchestrationBrowsers(payload.RunID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
-			return true, nil
+			return nil
 		}
 		run, err := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID)
 		if err != nil {
-			return true, err
+			return err
 		}
-		return true, s.dispatchReadyTaskGraph(ctx, run, updated)
+		return s.dispatchReadyTaskGraph(ctx, run, updated)
 	}
 	if status == store.TaskFailed || status == store.TaskCanceled {
 		run, err := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID)
 		if err != nil {
-			return true, err
+			return err
 		}
 		if orchestrationTerminalStatus(run.Status) {
-			return true, nil
+			return nil
 		}
 		runStatus := store.OrchestrationFailed
 		if status == store.TaskCanceled {
 			runStatus = store.OrchestrationCanceled
 		}
 		if changed, err := s.store.UpdateOrchestrationRunStatusIfAllowed(ctx, payload.RunID, runStatus, payload.Error); err != nil {
-			return true, err
+			return err
 		} else if !changed {
-			return true, nil
+			return nil
 		}
 		kind := "run.error"
 		if status == store.TaskCanceled {
@@ -1121,10 +1123,10 @@ func (s *Server) handleTaskGraphEvent(ctx context.Context, payload protocol.Orch
 		}
 		event, err := s.store.AddOrchestrationEvent(ctx, store.OrchestrationEvent{RunID: payload.RunID, Kind: kind, Source: "bridge", Severity: "error", Content: payload.Content, Status: runStatus, Error: payload.Error, RunConclusion: payload.RunConclusion, RunEndData: payload.RunEndData})
 		if err != nil {
-			return true, err
+			return err
 		}
 		s.pool.BroadcastToOrchestrationBrowsers(payload.RunID, protocol.MustEnvelope(protocol.TypeOrchestrationEvent, "", eventToPayload(event)))
-		return true, nil
+		return nil
 	}
-	return true, nil
+	return nil
 }

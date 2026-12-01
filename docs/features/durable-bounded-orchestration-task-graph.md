@@ -261,6 +261,10 @@ schedule recovery when it closes. The startup sweep defers to an active
 transport deadline so a recent disconnect receives its full grace period.
 If that deadline expires while the Bridge remains offline, Hub settles the
 interrupted work and preserves the attempt ID for reconciliation.
+Removing a Bridge settles its interrupted work immediately. Late transport
+events cannot append evidence for an `unknown` attempt or revive a completed
+graph. Hub validates each event against the current graph, task and attempt
+before changing the transcript or native session binding.
 
 At Hub startup, the Hub first listens and waits one bounded Bridge reconnect
 grace period. Endpoints that reconnect within that window keep their active

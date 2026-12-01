@@ -784,7 +784,11 @@ func TestConsumeEnrollToken(t *testing.T) {
 	if err := st.ConsumeEnrollToken(ctx, "token-1", "machine-2"); !errors.Is(err, ErrTokenConsumed) {
 		t.Fatalf("expected consumed, got %v", err)
 	}
-	if err := st.RevokeEnrollTokensForMachine(ctx, "machine-1"); err != nil {
+	agent, err := st.UpsertAgent(ctx, "machine", "machine-1", "host", "instance", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteAgent(ctx, agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ConsumeEnrollToken(ctx, "token-1", "machine-1"); !errors.Is(err, ErrTokenConsumed) {

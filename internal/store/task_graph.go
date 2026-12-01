@@ -516,7 +516,10 @@ func (s *Store) UpdateTaskAttempt(ctx context.Context, taskID, attemptID, digest
 	}
 	defer tx.Rollback()
 	var currentStatus, currentEvidenceJSON string
-	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(evidence_json,'{}') FROM orchestration_task_attempts WHERE id = ? AND task_id = ? AND payload_digest = ?`, attemptID, taskID, digest).Scan(&currentStatus, &currentEvidenceJSON); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT a.status, COALESCE(a.evidence_json,'{}')
+		FROM orchestration_task_attempts a
+		JOIN orchestration_tasks t ON t.id = a.task_id AND t.current_attempt_id = a.id
+		WHERE a.id = ? AND a.task_id = ? AND a.payload_digest = ?`, attemptID, taskID, digest).Scan(&currentStatus, &currentEvidenceJSON); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -525,7 +528,7 @@ func (s *Store) UpdateTaskAttempt(ctx context.Context, taskID, attemptID, digest
 	if currentStatus == status {
 		return true, tx.Commit()
 	}
-	if taskAttemptTerminal(currentStatus) || (status == TaskRunning && currentStatus != TaskPending && currentStatus != TaskDispatching && currentStatus != TaskUnknown) {
+	if taskAttemptTerminal(currentStatus) || currentStatus == TaskUnknown || (status == TaskRunning && currentStatus != TaskPending && currentStatus != TaskDispatching) {
 		return false, nil
 	}
 	var mergedEvidence map[string]any

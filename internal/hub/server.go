@@ -443,12 +443,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := normalizeUsername(req.Username)
-	if !s.allowAuthAttempt(r, "login", username, loginRateLimitMax, authRateLimitWindow) {
-		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many attempts, please try again later")
-		return
-	}
 	if username == "" || req.Password == "" || len(req.Password) > maxPasswordBytes {
 		serverutil.WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid username or password")
+		return
+	}
+	if !s.allowAuthAttempt(r, "login", username, loginRateLimitMax, authRateLimitWindow) {
+		serverutil.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many attempts, please try again later")
 		return
 	}
 	user, err := s.store.AuthenticateUser(r.Context(), username, req.Password)
@@ -565,6 +565,8 @@ type agentResponse struct {
 }
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, uid string) {
+	s.bridgeRecoveryMu.Lock()
+	defer s.bridgeRecoveryMu.Unlock()
 	agentID := r.PathValue("agentID")
 	agent, err := s.visibleAgentByID(r.Context(), uid, agentID)
 	if err != nil {
@@ -583,12 +585,18 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request, uid s
 		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to delete agent")
 		return
 	}
-	if err := s.store.RevokeEnrollTokensForMachine(r.Context(), agent.MachineID); err != nil {
-		slog.Warn("[hub] revoke agent enroll token failed", "agent_id", agent.ID, "error", err)
-	}
 	if err := s.pool.ShutdownAgent(agent.ID, "deleted by user"); err != nil && !errors.Is(err, ErrAgentOffline) {
 		slog.Warn("[hub] request agent shutdown failed", "agent_id", agent.ID, "error", err)
 		s.pool.DisconnectAgent(agent.ID)
+	}
+	if timer := s.bridgeRecoveryTimers[agent.ID]; timer != nil {
+		timer.Stop()
+		delete(s.bridgeRecoveryTimers, agent.ID)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := s.settleBridgeInterruptedWork(ctx, agent.ID, "Bridge deleted by user"); err != nil {
+		slog.Error("[hub] settle deleted Bridge work", "agent_id", agent.ID, "error", err)
 	}
 	serverutil.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "agentId": agent.ID})
 }
@@ -663,15 +671,6 @@ func (s *Server) handleCreateBridgeToken(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) handleCreateAgentRepairToken(w http.ResponseWriter, r *http.Request, uid string) {
-	agent, err := s.visibleAgentByID(r.Context(), uid, r.PathValue("agentID"))
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			serverutil.WriteError(w, http.StatusNotFound, "NOT_FOUND", "agent not found")
-			return
-		}
-		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load agent")
-		return
-	}
 	var req struct {
 		TTL               string `json:"ttl"`
 		PermissionProfile string `json:"permissionProfile"`
@@ -702,6 +701,17 @@ func (s *Server) handleCreateAgentRepairToken(w http.ResponseWriter, r *http.Req
 	allowStrictWorkspace := s.featureEnabled(rollout.FeatureStrictWorkspace, user)
 	if profile == permissionProfileStrictWorkspace && !allowStrictWorkspace {
 		serverutil.WriteError(w, http.StatusForbidden, "FEATURE_NOT_AVAILABLE", "strict-workspace is not available for this account")
+		return
+	}
+	s.bridgeRecoveryMu.Lock()
+	defer s.bridgeRecoveryMu.Unlock()
+	agent, err := s.visibleAgentByID(r.Context(), uid, r.PathValue("agentID"))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			serverutil.WriteError(w, http.StatusNotFound, "NOT_FOUND", "agent not found")
+			return
+		}
+		serverutil.WriteError(w, http.StatusInternalServerError, "STORE_ERROR", "failed to load agent")
 		return
 	}
 	value := store.NewToken("enr")

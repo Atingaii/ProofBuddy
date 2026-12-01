@@ -1597,26 +1597,27 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `UPDATE agents SET deleted_at = ?, last_seen_at = ? WHERE id = ? AND deleted_at IS NULL`, now, now, id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
+	defer tx.Rollback()
+	var machineID string
+	err = tx.QueryRowContext(ctx, `UPDATE agents SET deleted_at = ?, last_seen_at = ?
+		WHERE id = ? AND deleted_at IS NULL RETURNING machine_id`, now, now, id).Scan(&machineID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
-}
-
-func (s *Store) RevokeEnrollTokensForMachine(ctx context.Context, machineID string) error {
-	if strings.TrimSpace(machineID) == "" {
-		return nil
+	if err != nil {
+		return err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE enroll_tokens SET used_by_machine = ? WHERE used_by_machine = ?`, "deleted:"+machineID, machineID)
-	return err
+	if machineID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE enroll_tokens SET used_by_machine = ?
+			WHERE used_by_machine = ? OR target_machine_id = ?`, "deleted:"+machineID, machineID, machineID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func scanAgents(rows *sql.Rows) ([]Agent, error) {

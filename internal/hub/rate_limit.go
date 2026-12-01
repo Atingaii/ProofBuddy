@@ -24,8 +24,9 @@ type requestRateLimiter struct {
 }
 
 type publicAuthRateLimits struct {
-	clients requestRateLimiter
-	users   requestRateLimiter
+	clients     requestRateLimiter
+	users       requestRateLimiter
+	clientUsers requestRateLimiter
 }
 
 func (s *Server) allowAuthAttempt(r *http.Request, scope, username string, maxAttempts int, window time.Duration) bool {
@@ -33,7 +34,9 @@ func (s *Server) allowAuthAttempt(r *http.Request, scope, username string, maxAt
 	user := strings.ToLower(username)
 	switch scope {
 	case "login":
-		return s.loginRates.take(ip, user, maxAttempts, window)
+		return s.loginRates.clients.take(ip, 10*maxAttempts, window) &&
+			s.loginRates.clientUsers.take(ip+"\x00"+user, maxAttempts/2, window) &&
+			s.loginRates.users.take(user, maxAttempts, window)
 	case "register":
 		return s.registerRates.take(ip, user, maxAttempts, window)
 	default:

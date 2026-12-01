@@ -304,7 +304,8 @@ func TestRecoverTaskGraphsMarksAmbiguousAttemptUnknown(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	graph := createTestTaskGraph(t, st)
-	if _, _, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, ""); err != nil || !claimed {
+	task, attempt, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, "")
+	if err != nil || !claimed {
 		t.Fatalf("claim: %v %v", claimed, err)
 	}
 	count, err := st.RecoverTaskGraphs(ctx)
@@ -317,6 +318,11 @@ func TestRecoverTaskGraphsMarksAmbiguousAttemptUnknown(t *testing.T) {
 	}
 	if updated.Tasks[2].Status != TaskBlocked || updated.Tasks[3].Status != TaskBlocked {
 		t.Fatalf("unknown dependency did not recursively block descendants: %#v", updated.Tasks)
+	}
+	for _, status := range []string{TaskRunning, TaskSucceeded, TaskFailed, TaskCanceled} {
+		if changed, err := st.UpdateTaskAttempt(ctx, task.ID, attempt.ID, attempt.PayloadDigest, status, nil, "late outcome"); err != nil || changed {
+			t.Fatalf("uncertain attempt accepted %s: changed=%t err=%v", status, changed, err)
+		}
 	}
 }
 

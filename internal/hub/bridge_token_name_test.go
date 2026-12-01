@@ -73,6 +73,20 @@ func TestMachineLinkCommandScopeAndRepairAreBound(t *testing.T) {
 	if _, err := st.ConsumeEnrollTokenInfoWithMode(ctx, repairToken, machineID, mode); err != nil {
 		t.Fatalf("repair token was consumed during rejection: %v", err)
 	}
+	outstanding := authJSONRequestWithCookie(t, s, http.MethodPost, "/api/agents/"+agent.ID+"/repair-token", owner,
+		map[string]string{}, http.StatusCreated)
+	authRequestWithCookie(t, s, http.MethodDelete, "/api/agents/"+agent.ID, owner, http.StatusOK)
+	for _, deletedToken := range []string{token, repairToken, outstanding["token"].(string)} {
+		if _, _, err := s.enrollBridge(ctx, nil, protocol.RegisterPayload{MachineID: machineID, ConnectionMode: mode}, deletedToken); !errors.Is(err, store.ErrTokenConsumed) {
+			t.Fatalf("deletion left a bound credential usable: %v", err)
+		}
+	}
+	if _, err := st.AgentByMachineID(ctx, machineID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the deleted machine reappeared: %v", err)
+	}
+	if _, err := st.ConsumeEnrollTokenInfoWithMode(ctx, second["token"].(string), "new-scoped-machine", mode); err != nil {
+		t.Fatalf("deletion revoked an unrelated unused enrollment: %v", err)
+	}
 }
 
 func TestBridgeTokenOptionalMachineName(t *testing.T) {

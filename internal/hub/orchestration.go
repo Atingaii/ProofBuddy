@@ -2293,6 +2293,11 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 	if err != nil || payload.RunID == "" {
 		return
 	}
+	isTaskEvent := payload.Task != nil
+	if isTaskEvent {
+		s.orchestrationInputMu.Lock()
+		defer s.orchestrationInputMu.Unlock()
+	}
 	existingRun, loadErr := s.store.OrchestrationRunByIDAnyUser(ctx, payload.RunID)
 	if loadErr != nil {
 		return
@@ -2301,6 +2306,14 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 		run := existingRun
 		if run.AgentID != agentID {
 			slog.Warn("[hub] rejected orchestration event from foreign bridge", "agent_id", agentID, "run_id", payload.RunID)
+			return
+		}
+	}
+	var taskGraph store.OrchestrationTaskGraph
+	if isTaskEvent {
+		var err error
+		taskGraph, err = s.store.TaskGraphByRun(ctx, payload.RunID)
+		if err != nil || !currentTaskGraphEvent(taskGraph, *payload.Task) {
 			return
 		}
 	}
@@ -2336,7 +2349,6 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 	if suppressEmptyPagesReadFailure(payload) {
 		return
 	}
-	isTaskEvent := payload.Task != nil
 	if isTaskEvent {
 		// Persist node evidence first, then advance the graph. This keeps event
 		// sequence intuitive: the reviewer node's terminal evidence precedes the
@@ -2385,7 +2397,9 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 			return
 		}
 	}
-	s.updateOrchestrationRunSessionFromEvent(ctx, payload)
+	if !isTaskEvent || !orchestrationTerminalStatus(existingRun.Status) {
+		s.updateOrchestrationRunSessionFromEvent(ctx, payload)
+	}
 	event, err := s.store.AddOrchestrationEvent(ctx, store.OrchestrationEvent{
 		RunID:          payload.RunID,
 		Kind:           payload.Kind,
@@ -2433,7 +2447,7 @@ func (s *Server) handleOrchestrationEventFromAgent(ctx context.Context, agentID 
 		}
 	}
 	if isTaskEvent {
-		if _, taskErr := s.handleTaskGraphEvent(ctx, payload); taskErr != nil {
+		if taskErr := s.handleTaskGraphEvent(ctx, taskGraph, payload); taskErr != nil {
 			slog.Error("[hub] durable task event failed", "run_id", payload.RunID, "task_id", payload.Task.TaskID, "error", taskErr)
 		}
 	}
