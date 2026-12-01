@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1058,21 +1059,13 @@ func TestCoqTaskWebSmokeWithFakeBridge(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-
+			ctx := t.Context()
 			tmp := t.TempDir()
-			port := freePort(t)
 			cfg := config.Default()
-			cfg.Gateway.Host = "127.0.0.1"
-			cfg.Gateway.Port = port
-			cfg.Gateway.ReadTimeout.Duration = 5 * time.Second
-			cfg.Gateway.WriteTimeout.Duration = 0
 			cfg.Hub.DBPath = tmp + "/bridge.db"
 			cfg.Hub.HeartbeatInterval.Duration = 200 * time.Millisecond
 			cfg.Auth.JWTSecret = "integration-test-secret-32-byte-minimum"
 			cfg.Auth.AccessTokenTTL.Duration = time.Hour
-			cfg.Bridge.HubURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 			cfg.Bridge.Token = store.NewToken("enr")
 
 			st, err := store.Open(cfg.Hub.DBPath)
@@ -1090,19 +1083,19 @@ func TestCoqTaskWebSmokeWithFakeBridge(t *testing.T) {
 			createAdminEnrollToken(t, ctx, st, cfg.Bridge.Token, &expires)
 
 			srv := hub.NewServer(&cfg, st, hub.BuildInfo{Version: "test", BuildTime: "test"})
-			go func() { _ = srv.Run(ctx) }()
-			waitHTTP(t, cfg.Bridge.HubURL+"/health")
-			fakeBridge := dialFakeBridgeWithOptions(t, cfg.Bridge.HubURL, cfg.Bridge.Token, fakeBridgeOptions{
+			server := httptest.NewServer(srv)
+			t.Cleanup(server.Close)
+			fakeBridge := dialFakeBridgeWithOptions(t, server.URL, cfg.Bridge.Token, fakeBridgeOptions{
 				WorkingDirs: []string{"/root/tencent", "/root/tencent/bridge"},
 			})
 			defer fakeBridge.Close()
 
 			client := httpClient(t)
-			postJSON(t, client, cfg.Bridge.HubURL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
-			waitAgents(t, client, cfg.Bridge.HubURL)
+			postJSON(t, client, server.URL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
+			waitAgents(t, client, server.URL)
 
 			task := coqSmokeTaskPrompt()
-			body := postJSON(t, client, cfg.Bridge.HubURL+"/api/orchestrations", map[string]any{
+			body := postJSON(t, client, server.URL+"/api/orchestrations", map[string]any{
 				"mode":     mode,
 				"title":    "coq proof smoke",
 				"prompt":   task,
@@ -1117,7 +1110,7 @@ func TestCoqTaskWebSmokeWithFakeBridge(t *testing.T) {
 			run := body["run"].(map[string]any)
 			runID := run["id"].(string)
 			assertRunHasFiles(t, run, []string{"Model.thy", "Termination.thy", "ROOT"})
-			ws := dialOrchestrationWS(t, client, cfg.Bridge.HubURL, runID)
+			ws := dialOrchestrationWS(t, client, server.URL, runID)
 			defer ws.Close()
 			waitOrchestrationWSConnected(t, ws, runID)
 
@@ -1237,8 +1230,8 @@ func TestCoqTaskWebSmokeWithFakeBridge(t *testing.T) {
 					t.Fatalf("websocket-visible events missing %q: %#v", want, streamedEvents)
 				}
 			}
-			waitOrchestrationStatus(t, client, cfg.Bridge.HubURL, runID, store.OrchestrationCompleted)
-			eventsBody := getJSON(t, client, cfg.Bridge.HubURL+"/api/orchestrations/"+url.PathEscape(runID)+"/events", http.StatusOK)
+			waitOrchestrationStatus(t, client, server.URL, runID, store.OrchestrationCompleted)
+			eventsBody := getJSON(t, client, server.URL+"/api/orchestrations/"+url.PathEscape(runID)+"/events", http.StatusOK)
 			events := eventsBody["events"].([]any)
 			for _, want := range []string{"Prompt sent to claude", "Prompt sent to codex", "Codex final: verified fake Bridge relay smoke"} {
 				if !eventsContainContent(events, want) {
