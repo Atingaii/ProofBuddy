@@ -477,22 +477,13 @@ func TestBrowserReconnectWithinLeaseReattachesWithoutClose(t *testing.T) {
 func TestDuplicatePromptRejectedWhileRunActive(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tmp := t.TempDir()
-	port := freePort(t)
+	ctx := t.Context()
 	cfg := config.Default()
-	cfg.Gateway.Host = "127.0.0.1"
-	cfg.Gateway.Port = port
-	cfg.Gateway.ReadTimeout.Duration = 5 * time.Second
-	cfg.Gateway.WriteTimeout.Duration = 0
-	cfg.Hub.DBPath = tmp + "/bridge.db"
+	cfg.Hub.DBPath = filepath.Join(t.TempDir(), "bridge.db")
 	cfg.Hub.HeartbeatInterval.Duration = 200 * time.Millisecond
 	cfg.Hub.BrowserCloseSession = false
 	cfg.Auth.JWTSecret = "integration-test-secret-32-byte-minimum"
 	cfg.Auth.AccessTokenTTL.Duration = time.Hour
-	cfg.Bridge.HubURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 	cfg.Bridge.Token = store.NewToken("enr")
 
 	st, err := store.Open(cfg.Hub.DBPath)
@@ -510,18 +501,18 @@ func TestDuplicatePromptRejectedWhileRunActive(t *testing.T) {
 	createAdminEnrollToken(t, ctx, st, cfg.Bridge.Token, &expires)
 
 	srv := hub.NewServer(&cfg, st, hub.BuildInfo{Version: "test", BuildTime: "test"})
-	go func() { _ = srv.Run(ctx) }()
-	waitHTTP(t, cfg.Bridge.HubURL+"/health")
+	server := httptest.NewServer(srv)
+	t.Cleanup(server.Close)
 
-	fakeBridge := dialFakeBridge(t, cfg.Bridge.HubURL, cfg.Bridge.Token)
+	fakeBridge := dialFakeBridge(t, server.URL, cfg.Bridge.Token)
 	defer fakeBridge.Close()
 
 	client := httpClient(t)
-	postJSON(t, client, cfg.Bridge.HubURL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
-	waitAgents(t, client, cfg.Bridge.HubURL)
+	postJSON(t, client, server.URL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
+	waitAgents(t, client, server.URL)
 
-	sid := createSession(t, client, cfg.Bridge.HubURL, "duplicate")
-	ws := dialBrowserWS(t, client, cfg.Bridge.HubURL, sid)
+	sid := createSession(t, client, server.URL, "duplicate")
+	ws := dialBrowserWS(t, client, server.URL, sid)
 	defer ws.Close()
 	waitBridgeEnvelope(t, fakeBridge, protocol.TypeOpenSession, sid)
 	if err := fakeBridge.WriteJSON(protocol.MustEnvelope(protocol.TypeSessionOpened, sid, protocol.SessionOpenedPayload{Runner: "fake"})); err != nil {
@@ -550,7 +541,7 @@ func TestDuplicatePromptRejectedWhileRunActive(t *testing.T) {
 		t.Fatalf("duplicate error = %#v, first = %#v", errPayload, firstPayload)
 	}
 
-	runsBody := getJSON(t, client, cfg.Bridge.HubURL+"/api/sessions/"+url.PathEscape(sid)+"/runs", http.StatusOK)
+	runsBody := getJSON(t, client, server.URL+"/api/sessions/"+url.PathEscape(sid)+"/runs", http.StatusOK)
 	runs := runsBody["runs"].([]any)
 	if len(runs) != 1 {
 		t.Fatalf("runs = %#v, want one active run", runs)
