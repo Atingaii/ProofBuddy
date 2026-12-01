@@ -181,22 +181,14 @@ func TestEchoBridgeEndToEnd(t *testing.T) {
 func TestEchoBridgeTwoSessions(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+	ctx := t.Context()
 	tmp := t.TempDir()
-	port := freePort(t)
 	cfg := config.Default()
-	cfg.Gateway.Host = "127.0.0.1"
-	cfg.Gateway.Port = port
-	cfg.Gateway.ReadTimeout.Duration = 5 * time.Second
-	cfg.Gateway.WriteTimeout.Duration = 0
 	cfg.Hub.DBPath = tmp + "/bridge.db"
 	cfg.Hub.HeartbeatInterval.Duration = 200 * time.Millisecond
 	cfg.Hub.BrowserCloseGrace.Duration = 20 * time.Millisecond
 	cfg.Auth.JWTSecret = "integration-test-secret-32-byte-minimum"
 	cfg.Auth.AccessTokenTTL.Duration = time.Hour
-	cfg.Bridge.HubURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 	cfg.Bridge.Token = store.NewToken("enr")
 	cfg.Bridge.Name = "integration-bridge"
 	cfg.Bridge.MachineIDFile = tmp + "/machine_id"
@@ -222,9 +214,22 @@ func TestEchoBridgeTwoSessions(t *testing.T) {
 	createAdminEnrollToken(t, ctx, st, cfg.Bridge.Token, &expires)
 
 	srv := hub.NewServer(&cfg, st, hub.BuildInfo{Version: "test", BuildTime: "test"})
-	go func() { _ = srv.Run(ctx) }()
-	waitHTTP(t, cfg.Bridge.HubURL+"/health")
-	go func() { _ = bridge.NewClient(&cfg, "test").Run(ctx) }()
+	// Exercise the real HTTP and WebSocket handlers without Hub startup jobs.
+	server := httptest.NewServer(srv)
+	t.Cleanup(server.Close)
+	cfg.Bridge.HubURL = server.URL
+	bridgeErr := make(chan error, 1)
+	go func() { bridgeErr <- bridge.NewClient(&cfg, "test").Run(ctx) }()
+	t.Cleanup(func() {
+		select {
+		case err := <-bridgeErr:
+			if err != nil && err != context.Canceled {
+				t.Errorf("bridge error: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("bridge did not stop")
+		}
+	})
 
 	client := httpClient(t)
 	postJSON(t, client, cfg.Bridge.HubURL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
