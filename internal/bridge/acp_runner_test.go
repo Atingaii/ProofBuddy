@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/tencent/codex-bridge/internal/config"
 )
@@ -224,7 +223,7 @@ func TestResolveNativeResumeClaudeUsesACPID(t *testing.T) {
 	cfg.Bridge.ACP.PreferNativeResume = true
 	r := NewACPRunner(&cfg)
 	// Claude reuses the ACP id verbatim as its native .jsonl id.
-	if got := r.resolveNativeResumeID("123e4567-e89b-12d3-a456-426614174000", "/tmp/work"); got != "123e4567-e89b-12d3-a456-426614174000" {
+	if got := r.resolveNativeResumeID("123e4567-e89b-12d3-a456-426614174000"); got != "123e4567-e89b-12d3-a456-426614174000" {
 		t.Fatalf("claude native id = %q", got)
 	}
 }
@@ -235,7 +234,7 @@ func TestResolveNativeResumeDisabled(t *testing.T) {
 	cfg.Bridge.ACP.CLI = "claude"
 	cfg.Bridge.ACP.PreferNativeResume = false
 	r := NewACPRunner(&cfg)
-	if got := r.resolveNativeResumeID("uuid", "/tmp/work"); got != "" {
+	if got := r.resolveNativeResumeID("uuid"); got != "" {
 		t.Fatalf("disabled prefer_native_resume must yield empty id, got %q", got)
 	}
 }
@@ -246,11 +245,11 @@ func TestResolveNativeResumeCodexFromACPID(t *testing.T) {
 	cfg.Bridge.ACP.CLI = "codex"
 	cfg.Bridge.ACP.PreferNativeResume = true
 	r := NewACPRunner(&cfg)
-	if got := r.resolveNativeResumeID("thr_abc123", "/tmp/missing-cwd-xyz"); got != "thr_abc123" {
+	if got := r.resolveNativeResumeID("thr_abc123"); got != "thr_abc123" {
 		t.Fatalf("codex thr id = %q", got)
 	}
 	uuid := "123e4567-e89b-12d3-a456-426614174000"
-	if got := r.resolveNativeResumeID(uuid, "/tmp/missing-cwd-xyz"); got != uuid {
+	if got := r.resolveNativeResumeID(uuid); got != uuid {
 		t.Fatalf("codex uuid id = %q", got)
 	}
 }
@@ -279,28 +278,22 @@ func TestCodexRolloutID(t *testing.T) {
 	}
 }
 
-func TestScanCodexSessionIDPicksMostRecent(t *testing.T) {
+func TestOpaqueCodexACPDoesNotAdvertiseUnrelatedNativeSession(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	sessions := filepath.Join(tmp, ".codex", "sessions", "2026", "05", "31")
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	older := "11111111-1111-1111-1111-111111111111"
-	newer := "22222222-2222-2222-2222-222222222222"
-	if err := os.WriteFile(filepath.Join(sessions, "rollout-2026-05-31T10-00-00-"+older+".jsonl"), []byte("{}"), 0o600); err != nil {
+	unrelated := filepath.Join(sessions, "rollout-2026-05-31T10-00-00-11111111-1111-1111-1111-111111111111.jsonl")
+	if err := os.WriteFile(unrelated, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	newerPath := filepath.Join(sessions, "rollout-2026-05-31T11-00-00-"+newer+".jsonl")
-	if err := os.WriteFile(newerPath, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Force the newer file to have a later mod time.
-	if err := os.Chtimes(filepath.Join(sessions, "rollout-2026-05-31T10-00-00-"+older+".jsonl"), zeroTime(), zeroTime()); err != nil {
-		t.Fatal(err)
-	}
-	if got := scanCodexSessionID("/tmp/anything"); got != newer {
-		t.Fatalf("scan picked %q, want %q", got, newer)
+	cfg := config.Default()
+	cfg.Bridge.ACP.CLI = "codex"
+	cfg.Bridge.ACP.PreferNativeResume = true
+	if got := NewACPRunner(&cfg).resolveNativeResumeID("opaque-acp-id"); got != "" {
+		t.Fatalf("opaque ACP ID advertised unrelated native session %q", got)
 	}
 }
 
@@ -365,8 +358,4 @@ func TestACPRunnerImplementsSessionRunner(t *testing.T) {
 	if _, ok := Runner(NewCodexAppServerRunner(&cfg)).(SessionRunner); ok {
 		t.Fatal("CodexAppServerRunner must not implement SessionRunner")
 	}
-}
-
-func zeroTime() time.Time {
-	return time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 }

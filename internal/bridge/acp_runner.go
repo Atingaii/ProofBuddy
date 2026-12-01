@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +184,7 @@ func (r *ACPRunner) OpenSession(ctx context.Context, req OpenSessionRequest) (Se
 		}
 	}
 
-	sess.nativeResume = r.resolveNativeResumeID(sess.acpSessionID, cwd)
+	sess.nativeResume = r.resolveNativeResumeID(sess.acpSessionID)
 
 	r.mu.Lock()
 	// Defend against a concurrent open that won the race.
@@ -562,19 +561,13 @@ func (r *ACPRunner) strictWorkspaceResumeOptions(acpSessionID string) strictWork
 
 // resolveNativeResumeID returns the underlying CLI's own session id used for a
 // local resume command (target B), or "" when it cannot be honestly resolved.
-func (r *ACPRunner) resolveNativeResumeID(acpSessionID, cwd string) string {
+func (r *ACPRunner) resolveNativeResumeID(acpSessionID string) string {
 	if r.antigravityPath != "" || r.openCodePath != "" || !r.cfg.Bridge.ACP.PreferNativeResume {
 		return ""
 	}
 	switch r.acpCLI() {
 	case "codex":
-		// Prefer the ACP-reported id if it looks like a usable native id;
-		// otherwise fall back to scanning ~/.codex/sessions for the latest
-		// rollout under this cwd.
-		if id := codexNativeResumeFromACP(acpSessionID); id != "" {
-			return id
-		}
-		return scanCodexSessionID(cwd)
+		return codexNativeResumeFromACP(acpSessionID)
 	default: // claude
 		if looksLikeUUID(acpSessionID) && validNativeCLIIdentity(acpSessionID) {
 			return acpSessionID
@@ -831,51 +824,6 @@ func claudeProjectDirForConfig(cwd, configDir string) string {
 		}
 	}
 	return filepath.Join(configDir, "projects", encoded.String())
-}
-
-// scanCodexSessionID returns the most recent codex rollout id under
-// ~/.codex/sessions that matches the cwd, or "" when none is found. This is the
-// degradation path used when the adapter does not report a usable native id.
-func scanCodexSessionID(cwd string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	root := filepath.Join(home, ".codex", "sessions")
-	type candidate struct {
-		id      string
-		modTime time.Time
-	}
-	var found []candidate
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		name := d.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		id := codexRolloutID(name)
-		if id == "" {
-			return nil
-		}
-		found = append(found, candidate{id: id, modTime: info.ModTime()})
-		return nil
-	})
-	if len(found) == 0 {
-		return ""
-	}
-	sort.Slice(found, func(i, j int) bool {
-		return found[i].modTime.After(found[j].modTime)
-	})
-	return found[0].id
 }
 
 // codexRolloutID extracts the trailing UUID from a codex rollout filename like

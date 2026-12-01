@@ -129,9 +129,8 @@ channel modeled on `internal/bridge/appserver_runner.go:appServerClient`. It:
 - Claude: use the ACP session ID when it has the native UUID format. The
   command is `claude --resume <id>` run from the absolute cwd. Opaque session IDs
   are passed unchanged to the adapter for ACP continuation.
-- Codex: prefer an ACP-reported native/thread id; if absent, scan
-  `~/.codex/sessions/` for the most recent rollout matching the cwd; command is
-  `codex resume <id>`.
+- Codex: use a native thread ID reported as the ACP session ID. The command is
+  `codex resume <id>`. An opaque ACP ID remains usable through the adapter.
 - Three honest degradations, never a fabricated command: adapter missing,
   native id not resolvable, cwd mismatch. Each is reported explicitly.
 

@@ -110,7 +110,7 @@ func testStrictWorkspaceResume(t *testing.T, configuredHomes bool) {
 	if got := acp.strictWorkspaceResumeOptions(opaqueID); got.resumeID != "" {
 		t.Fatalf("opaque Claude ACP session was mistaken for a native transcript: %+v", got)
 	}
-	if got := acp.resolveNativeResumeID(opaqueID, workspace); got != "" {
+	if got := acp.resolveNativeResumeID(opaqueID); got != "" {
 		t.Fatalf("opaque Claude ACP session produced a native resume ID: %q", got)
 	}
 	cfg.Bridge.ACP.CLI = "codex"
