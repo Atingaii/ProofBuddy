@@ -240,11 +240,11 @@ async function assertHandoffGeometryNotClipped(page, label) {
     if (!inspector) return [{ reason: 'missing #work-task-inspector-surface' }];
     const inspRect = inspector.getBoundingClientRect();
     const panel = document.querySelector('[data-testid="work-handoff-panel"]');
-    const panelRect = panel ? panel.getBoundingClientRect() : null;
+    if (!panel) return [{ reason: 'missing handoff panel' }];
+    const panelRect = panel.getBoundingClientRect();
     const problems = [];
 
-    const scope = panel || inspector;
-    const elements = Array.from(scope.querySelectorAll('button, select, a, code, .work-badge'));
+    const elements = Array.from(panel.querySelectorAll('button, select, a, code, .work-badge'));
     for (const el of elements) {
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
@@ -271,7 +271,7 @@ async function assertHandoffGeometryNotClipped(page, label) {
           inspRight: Math.round(inspRect.right),
         });
       }
-      if (panelRect && (rect.right > panelRect.right + 4 || rect.left < panelRect.left - 4)) {
+      if (rect.right > panelRect.right + 4 || rect.left < panelRect.left - 4) {
         problems.push({
           reason: 'clipped-by-panel',
           testId: el.getAttribute('data-testid') || el.tagName,
@@ -1755,7 +1755,8 @@ async function main() {
     assert.equal((await page.getByTestId('work-handoff-ready-tree').innerText()).trim(), SHA1_TREE);
     await page.getByTestId('work-handoff-local-only-notice').waitFor({ state: 'visible' });
     const noticeText = await page.getByTestId('work-handoff-local-only-notice').innerText();
-    assert.ok(/local/i.test(noticeText) && /fetch/i.test(noticeText), `Expected local-only notice, got: ${noticeText}`);
+    assert.match(noticeText, /local commit, root tree/i);
+    assert.match(noticeText, /offline checkout.+child trees and file objects/i);
 
     // Verify all 3 copy buttons work
     for (const field of ['repository', 'commit', 'tree']) {
@@ -1988,9 +1989,7 @@ async function main() {
 
     // Capture Screenshot #2 at 1024x768 light theme on commit_unavailable (target)
     await page.setViewportSize({ width: 1024, height: 768 });
-    if (await page.getByTestId('work-surface-chat').isVisible()) {
-      await page.getByTestId('work-desktop-sidebar-toggle').click();
-    }
+    await page.getByTestId('work-surface-chat').waitFor({ state: 'hidden' });
     await assertNoHorizontalOverflow(page, '1024x768 EN Light commit_unavailable target');
     await assertHandoffGeometryNotClipped(page, '1024x768 EN Light commit_unavailable target');
     await page.getByTestId('work-handoff-panel').scrollIntoViewIfNeeded();
