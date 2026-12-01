@@ -179,8 +179,10 @@ func TestManagedStartupFencePreservesReconnectRecovery(t *testing.T) {
 		t.Fatal("connected startup state was not fenced")
 	}
 	s.recoverInterruptedRuns(context.Background())
-	s.scheduleAgentRunFailure(id, "old-instance", time.Millisecond, "old transport")
-	time.Sleep(30 * time.Millisecond)
+	s.unregisterBridge(testBridgeConn(id, 8), time.Hour, "old transport")
+	if !s.pool.agentConnected(id) || s.bridgeRecoveryTimers[id] != nil {
+		t.Fatal("stale disconnect disturbed the managed startup fence")
+	}
 	actual, err := st.OrchestrationRunByIDAnyUser(context.Background(), r.ID)
 	if err != nil || actual.Status != store.OrchestrationQueued {
 		t.Fatalf("active work touched by disconnect recovery during startup: %+v %v", actual, err)

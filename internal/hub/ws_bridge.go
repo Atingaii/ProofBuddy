@@ -58,10 +58,7 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	disconnectReason := "bridge reverse WebSocket closed"
 	defer func() {
-		s.pool.UnregisterAgent(agent.ID, conn)
-		if !conn.unowned {
-			s.scheduleAgentRunFailure(agent.ID, reg.Instance, s.bridgeReconnectGrace(), disconnectReason)
-		}
+		s.unregisterBridge(conn, s.bridgeReconnectGrace(), disconnectReason)
 	}()
 	go conn.WriteLoop(s.websocketPingInterval())
 	defer conn.Close()
@@ -168,6 +165,10 @@ func (s *Server) registerBridge(ctx context.Context, ws *websocket.Conn, reg pro
 		return store.Agent{}, nil, err
 	}
 	s.pool.RegisterAgent(conn)
+	if timer := s.bridgeRecoveryTimers[agent.ID]; timer != nil {
+		timer.Stop()
+		delete(s.bridgeRecoveryTimers, agent.ID)
+	}
 	return agent, conn, nil
 }
 
@@ -277,26 +278,46 @@ func resilientWebSocketReadTimeout(configured, heartbeat time.Duration) time.Dur
 	return timeout
 }
 
-func (s *Server) scheduleAgentRunFailure(agentID, instance string, delay time.Duration, disconnectReason string) {
-	go func() {
-		time.Sleep(delay)
+func (s *Server) unregisterBridge(conn *BridgeConn, delay time.Duration, disconnectReason string) {
+	s.bridgeRecoveryMu.Lock()
+	defer s.bridgeRecoveryMu.Unlock()
+	agentID := conn.agentID
+	if !s.pool.UnregisterAgent(agentID, conn) || conn.unowned {
+		return
+	}
+	reason := strings.TrimSpace(disconnectReason)
+	if reason == "" {
+		reason = "bridge disconnected while run was active"
+	}
+	reason = fmt.Sprintf("Bridge did not reconnect within %s after transport loss: %s", delay, reason)
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		// Read the timer only after taking the same lock that installs it.
+		s.bridgeRecoveryMu.Lock()
+		defer s.bridgeRecoveryMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		reason := strings.TrimSpace(disconnectReason)
-		if reason == "" {
-			reason = "bridge disconnected while run was active"
+		if err := s.settleBridgeAfterDisconnect(ctx, agentID, timer, reason); err != nil {
+			slog.Error("[hub] settle disconnected Bridge work", "agent_id", agentID, "error", err)
 		}
-		reason = fmt.Sprintf("Bridge did not reconnect within %s after transport loss: %s", delay, reason)
-		if err := s.settleOfflineBridge(ctx, agentID, reason); err != nil {
-			slog.Error("[hub] settle disconnected Bridge work", "agent_id", agentID, "instance", instance, "error", err)
-		}
-	}()
+	})
+	s.bridgeRecoveryTimers[agentID] = timer
+}
+
+// settleBridgeAfterDisconnect requires bridgeRecoveryMu. Timer.Stop alone
+// cannot cancel a callback that is already waiting on this lock.
+func (s *Server) settleBridgeAfterDisconnect(ctx context.Context, agentID string, timer *time.Timer, reason string) error {
+	if timer == nil || s.bridgeRecoveryTimers[agentID] != timer {
+		return nil
+	}
+	delete(s.bridgeRecoveryTimers, agentID)
+	return s.settleBridgeInterruptedWork(ctx, agentID, reason)
 }
 
 func (s *Server) settleOfflineBridge(ctx context.Context, agentID, reason string) error {
 	s.bridgeRecoveryMu.Lock()
 	defer s.bridgeRecoveryMu.Unlock()
-	if s.pool.agentConnected(agentID) {
+	if s.pool.agentConnected(agentID) || s.bridgeRecoveryTimers[agentID] != nil {
 		return nil
 	}
 	return s.settleBridgeInterruptedWork(ctx, agentID, reason)

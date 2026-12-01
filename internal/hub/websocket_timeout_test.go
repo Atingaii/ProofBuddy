@@ -2,10 +2,13 @@ package hub
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/config"
+	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/store"
 )
 
 func TestResilientWebSocketReadTimeout(t *testing.T) {
@@ -44,6 +47,79 @@ func TestBridgeReconnectGraceUsesEffectiveBridgeBackoff(t *testing.T) {
 		if got := s.bridgeReconnectGrace(); got != tc.want {
 			t.Fatalf("bridgeReconnectGrace(%s, %s) = %s, want %s", tc.min, tc.max, got, tc.want)
 		}
+	}
+}
+
+func TestBridgeDisconnectSettlesOnlyAfterTheCurrentReconnectGrace(t *testing.T) {
+	s, st, userID, agentID := newOrchestrationTestServer(t)
+	ctx := t.Context()
+	agent, err := st.AgentByID(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enroll := store.EnrollToken{UserID: userID}
+	reg := protocol.RegisterPayload{MachineID: agent.MachineID, Name: agent.Name, Instance: "same-process"}
+	register := func() *BridgeConn {
+		t.Helper()
+		_, conn, err := s.registerBridge(ctx, nil, reg, enroll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	disconnect := func(conn *BridgeConn) *time.Timer {
+		t.Helper()
+		s.unregisterBridge(conn, time.Hour, "transport closed")
+		timer := s.bridgeRecoveryTimers[agentID]
+		if timer == nil {
+			t.Fatal("current disconnect did not schedule recovery")
+		}
+		t.Cleanup(func() { timer.Stop() })
+		return timer
+	}
+	expire := func(timer *time.Timer, reason string) {
+		t.Helper()
+		s.bridgeRecoveryMu.Lock()
+		defer s.bridgeRecoveryMu.Unlock()
+		if err := s.settleBridgeAfterDisconnect(ctx, agentID, timer, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := register()
+	firstTimer := disconnect(first)
+	second := register()
+	if firstTimer.Stop() {
+		t.Fatal("reconnect left the first timer armed")
+	}
+	s.unregisterBridge(first, time.Hour, "superseded connection closed again")
+	if s.bridgeRecoveryTimers[agentID] != nil || !s.pool.agentConnected(agentID) {
+		t.Fatal("a stale close scheduled recovery or removed the current Bridge")
+	}
+
+	run := createOrchestrationRun(t, st, userID, agentID)
+	if err := st.UpdateOrchestrationRunStatus(ctx, run.ID, store.OrchestrationRunning, ""); err != nil {
+		t.Fatal(err)
+	}
+	graph := createHubTaskGraph(t, st, run)
+	_, attempt, claimed, err := st.ClaimReadyTask(ctx, graph.Tasks[0].ID, "")
+	if err != nil || !claimed {
+		t.Fatalf("claim graph task: claimed=%v err=%v", claimed, err)
+	}
+	secondTimer := disconnect(second)
+	expire(firstTimer, "previous outage expired")
+	s.recoverInterruptedRuns(ctx)
+
+	current, err := st.TaskGraphByRun(ctx, run.ID)
+	if err != nil || current.Tasks[0].Status != store.TaskDispatching || current.Tasks[0].CurrentAttemptID != attempt.ID {
+		t.Fatalf("the current attempt lost its reconnect grace: %+v, %v", current, err)
+	}
+	expire(secondTimer, "current outage expired")
+	expire(secondTimer, "duplicate expiry")
+	current, err = st.TaskGraphByRun(ctx, run.ID)
+	if err != nil || current.Status != store.TaskGraphUnknown || current.Tasks[0].Status != store.TaskUnknown ||
+		current.Tasks[0].CurrentAttemptID != attempt.ID || !strings.Contains(current.Tasks[0].Error, "current outage expired") {
+		t.Fatalf("recovery did not fence the same attempt once: %+v, %v", current, err)
 	}
 }
 

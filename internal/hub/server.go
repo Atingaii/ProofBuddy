@@ -58,6 +58,7 @@ type Server struct {
 	// Serializes live instruction acceptance with graph completion. No model I/O waits.
 	orchestrationInputMu sync.Mutex
 	bridgeRecoveryMu     sync.Mutex
+	bridgeRecoveryTimers map[string]*time.Timer
 	usageSyncMu          sync.Mutex
 	usageSyncRequested   map[string]time.Time
 	cfg                  *config.Config
@@ -96,6 +97,7 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 		signer:                 auth.NewSigner(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenTTL.Duration),
 		rollouts:               rollout.New(cfg.Hub.FeatureRollouts),
 		pool:                   NewPool(),
+		bridgeRecoveryTimers:   make(map[string]*time.Timer),
 		buffers:                make(map[string]*assistantBuffer),
 		owners:                 make(map[string]string),
 		leases:                 make(map[string]*browserSessionLease),

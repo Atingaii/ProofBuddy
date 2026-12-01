@@ -254,6 +254,14 @@ run cannot report completion.
 
 ## Recovery And Retry
 
+Each current Bridge transport loss gets its own reconnect grace period. A
+successful registration cancels the previous disconnect deadline, including
+registration from the same Bridge process. A superseded connection cannot
+schedule recovery when it closes. The startup sweep defers to an active
+transport deadline so a recent disconnect receives its full grace period.
+If that deadline expires while the Bridge remains offline, Hub settles the
+interrupted work and preserves the attempt ID for reconciliation.
+
 At Hub startup, the Hub first listens and waits one bounded Bridge reconnect
 grace period. Endpoints that reconnect within that window keep their active
 attempt identity and may flush buffered events. After the grace, for each

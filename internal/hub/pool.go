@@ -39,12 +39,14 @@ func (p *Pool) RegisterAgent(conn *BridgeConn) {
 	p.agents[conn.agentID] = conn
 }
 
-func (p *Pool) UnregisterAgent(agentID string, conn *BridgeConn) {
+func (p *Pool) UnregisterAgent(agentID string, conn *BridgeConn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.agents[agentID] == conn {
-		delete(p.agents, agentID)
+	if p.agents[agentID] != conn || conn == nil {
+		return false
 	}
+	delete(p.agents, agentID)
+	return true
 }
 
 // An owned worker in registration or handoff remains connected for recovery,
