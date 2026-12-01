@@ -11,19 +11,30 @@ const {
   PB_BASELINE_HUB: binary,
   PB_BASELINE_HUB_SHA256: expectedDigest,
   PB_BASELINE_VERSION: expectedVersion,
+  PB_BASELINE_LANDMARKS: landmarkProfile = 'route-content',
   PB_CHROMIUM: executablePath,
 } = process.env;
 assert.ok(binary && path.isAbsolute(binary) && expectedVersion,
   'Set PB_BASELINE_HUB to an absolute path and PB_BASELINE_VERSION to its health version.');
 assert.match(expectedDigest ?? '', /^[0-9a-f]{64}$/, 'Set PB_BASELINE_HUB_SHA256 to the binary digest.');
+const landmarkProfiles = {
+  'route-content': [
+    ['/work', '[data-testid="work-workspace"]'],
+    ['/inbox', '[data-testid="inbox-summary-strip"]'],
+    ['/orchestrate', '.orchestration-workspace main'],
+  ],
+  'legacy-nav': [
+    ['/work', '[data-testid="work-nav-inbox"]'],
+    ['/inbox', '[data-testid="inbox-summary-strip"]'],
+    ['/orchestrate', '[data-testid="orchestration-work-btn"]'],
+  ],
+};
+assert.ok(Object.hasOwn(landmarkProfiles, landmarkProfile),
+  'Set PB_BASELINE_LANDMARKS to route-content or legacy-nav.');
+const journeys = landmarkProfiles[landmarkProfile];
 const root = mkdtempSync('/tmp/proofbuddy-browser-baseline.');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const secret = () => randomBytes(24).toString('hex');
-const journeys = [
-  ['/work', 'work-nav-inbox'],
-  ['/inbox', 'inbox-summary-strip'],
-  ['/orchestrate', 'orchestration-work-btn'],
-];
 let hub;
 let browser;
 
@@ -72,6 +83,7 @@ async function main() {
     viewport: [1440, 900], samplesPerRoute: 5,
     cache: 'fresh context for each route, reused test auth cookie',
     uncachedNetwork: 'loopback only', loadMetric: 'visible route landmark observed by Playwright',
+    landmarkProfile, landmarks: Object.fromEntries(journeys),
   }));
   const loginContext = await browser.newContext();
   const login = await loginContext.request.post(base + '/api/login', {
@@ -83,7 +95,7 @@ async function main() {
   await loginContext.close();
   for (let round = 1; round <= 5; round++) {
     for (let offset = 0; offset < journeys.length; offset++) {
-      const [route, testid] = journeys[(round - 1 + offset) % journeys.length];
+      const [route, selector] = journeys[(round - 1 + offset) % journeys.length];
       const context = await browser.newContext({
         viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', storageState,
       });
@@ -97,7 +109,7 @@ async function main() {
         const start = performance.now();
         const response = await page.goto(base + route, { waitUntil: 'domcontentloaded' });
         assert.equal(response.status(), 200);
-        await page.getByTestId(testid).waitFor({ timeout: 12000 });
+        await page.locator(selector).waitFor({ state: 'visible', timeout: 12000 });
         assert.equal(new URL(page.url()).pathname, route);
         const landmarkMs = performance.now() - start;
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
