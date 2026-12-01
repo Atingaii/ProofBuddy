@@ -279,3 +279,29 @@ SQLite 在线备份通过 `PRAGMA quick_check`。官方 Codex Security 差异审
   和回执重放在隔离夹具上通过，完整原生多运行时实测仍需获准的模型路由。
 - **R3** — 发布产物在隔离桌面和 SQLite 中通过交付验收、知识版本批准、计划暂停和补跑、
   认证 MCP 读取及旧 Hub 回退。生产定时知识复核开关保持现有值。
+
+### 2026-12-01 Claude 续接修复发布与复验
+
+[PR #4](https://github.com/Atingaii/ProofBuddy/pull/4) 的 Go、前端和文档检查均通过。
+GPT-6.2 Sol XHigh 和 Gemini 4 Neon XHigh 独立复核候选 `054a94f`。Codex Security
+差异审查 `44a868a0-6e6f-4442-b803-d2581c102be4` 覆盖 `ca4e06f..054a94f`，报告
+0 项发现。候选与合并提交 `0df1d744e169f68bf8ac5aa42f6fbe19e02069d9` 的 Git 树均为
+`a73e893d08a441533984f488cbafd0ee3b409bb5`。
+
+公网和回环 `/health` 均确认标准站点运行 `dev-0df1d744e169`。运行中的 ARM64 Hub
+SHA-256 为 `689b3cad50f955197c93c7137f9b74865316f972ed33d695c6905a79a4d86433`。
+回环首页及 111 个嵌入资源、公网首页及五个入口与聊天分享资源均与合并产物逐字节一致。
+回退点 `standard-r0-r3-e1Hz61zg` 保存上一版 Hub 与通过 `PRAGMA quick_check` 的
+SQLite 在线备份。此次发布范围为网站 Hub。Claude 进程回收修复在端点升级后生效。
+
+| 阶段 | 合并产物复验 |
+| --- | --- |
+| R1 双机交付预检 | Oracle ARM64 从嵌入桌面分别验证 SHA-1、SHA-256 的旧 Bridge、缺失提交和就绪状态。两次测试均使用实际 Bridge，确认没有新增运行且 Git refs 与 `HEAD` 保持一致。OptiPlex x64 用 Go 1.26.10 与 GCC 13.3.0 在同一 Git 树运行 Hub 定向 `go test -race`，覆盖两条回环 Bridge 连接、连接替换后旧响应隔离、机器删除及聊天结算。两台实体机共用隔离 Hub 仍需一条获准连接。 |
+| R2 连续工作 | 真实 GPT-6.2 Sol XHigh 的两条聊天回复持久化。浏览器、Hub 和 Bridge 重启后，复用原 SID 和原生线程。OptiPlex 的 Bridge 交互式 Claude 定向 `go test -race` 连跑两次通过，覆盖取消、最终帧读取和旧进程回收。嵌入 Work 和计划的故障恢复、同运行回执重放由实际 Hub、SQLite 和 Bridge 协议夹具验证。完整原生多运行时 Work 验收需要 Claude Code 可调用获准模型及思考档位。 |
+| R3 交付和知识 | 合并产物通过嵌入 Work 的交付证据与验收，以及定时复核的跨账号、过期基线、审批冲突、重启恢复和 MCP 读取。过期提案以 HTTP 409 拒绝批准，已批准知识保持原版本，下一次扫描生成引用新需求版本的提案。验证使用隔离 SQLite。 |
+
+同一合并产物还通过两轮 Work 验收。嵌入桌面发起任务，重放请求返回原回执。真实
+Codex 使用 GPT-6.2 Sol XHigh，真实 Antigravity 在 ACP 确认 Gemini 4 Neon XHigh 后
+执行审查，Claude 槽位使用协议夹具。测试项目所有者通过认证 API 验收首轮 Git 交付。
+需求升版后，计划到期触发第二轮，沿用原 `runId` 和 Antigravity 原生会话。第二轮的知识
+快照包含新批准正文，保留有效旧条目，并排除已被替换的正文和未批准的草案。
