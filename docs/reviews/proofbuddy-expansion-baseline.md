@@ -218,18 +218,17 @@ agy Neon XHigh 对 `382905e` 的独立评测确认常态续接并复现退出后
 | `TEST_STATIC_DIR=../internal/web/static` 下运行 `test:project-handoff-preflight-browser` 和 `test:scheduled-knowledge-review-browser` | 通过。Playwright 使用已提交静态资源，预检 50 次请求，复核覆盖两档桌面宽度、双语及双主题。HTTP 使用受控夹具。 |
 | `go test ./internal/hub -run '^TestProjectHandoffThroughTwoBridges$' -count=1` | 通过。两套实际 Bridge 客户端和 Git 目录在同一物理机运行。跨实体宿主机的应用验收仍为下一项。 |
 
-下一步按[接管顺序](../features/proofbuddy-multi-agent-roadmap.md#接管后的实施顺序)
-审核累计开发差异，再走 PR、必要 CI 和主分支发布。仓库保留既有安全报告范围。
-接管复验未重新运行全仓安全审查，也未更改线上功能开关。
+接管后的 PR、差异安全审查和主分支发布见下方记录。后续验收按
+[接管顺序](../features/proofbuddy-multi-agent-roadmap.md#接管后的实施顺序)继续。
 
 ## R0 至 R3 隔离验收记录
 
 | 阶段 | 已取得的证据 | 剩余条件 |
 | --- | --- | --- |
-| R0 发布基线 | [PR #2](https://github.com/Atingaii/ProofBuddy/pull/2) 承接已发布源码。`5ac1d5a` 通过全量 Go、`go vet ./...`、三项 GitHub 检查和旧 Hub 回退再升级实验。临时 SQLite、原会话 ID 和已批准知识均可重新读取。 | 最终嵌入产物仍需完成独立评审、官方安全审查、合并和网站版本核对。 |
+| R0 发布基线 | [PR #2](https://github.com/Atingaii/ProofBuddy/pull/2) 通过三项 GitHub 检查，合并为 `c0ae788f12d7` 并上线。候选已通过独立复核、官方安全差异审查及嵌入产物核对。旧 Hub 可重新打开迁移后的隔离 SQLite 库，原会话 ID 和已批准知识在再次升级后可读。 | 已通过。生产回退点见下方发布记录。 |
 | R1 双机交付预检 | Oracle ARM64 在 `5ac1d5a` 的嵌入桌面上实测 SHA‑1、SHA‑256，以及旧 Bridge、缺少提交和根树就绪。OptiPlex x64 在 `50ac797` 上用 Go 1.26.10、Git 2.43.0 和两个 Bridge 核对提交、根树及目标 refs、HEAD，并复验旧编排结算和 ACP 会话选择。 | 两组使用各自的回环 Hub。两台实体机共连同一隔离 Hub 的运行验证缺少获准的测试通道。 |
 | R2 连续工作 | 隔离 Chromium 使用真实 Codex Sol XHigh 驱动两轮 Chat。浏览器、Hub 和 Bridge 重启后 SID 和原生线程一致。旧严格工作区升级至 `006ee9a` 后，同一线程仍能读取首轮校验词。`5ac1d5a` 实测真实 Codex 从默认目录切换到严格模式后恢复原线程，另用确定性 ACP 适配器验证 Codex 和 Claude 格式记录及自定义 Claude ACP ID。编译 Hub、SQLite 和协议夹具覆盖 Work 同一运行、重复回执、审批与断线恢复。 | 默认目录 ACP 测试不调用模型提供方。Work 的完整原生多运行时实测仍需获准的运行时组合。 |
-| R3 交付和知识 | `5ac1d5a` 通过真实嵌入设置启用、暂停、补跑、重启、Inbox 比较并人工批准、跨账号拒绝与认证 MCP 读取新知识版本。同一提交通过嵌入 Work 与定时计划隔离验收。 | 隔离数据与线上数据分开。最终发布按现有功能开关验收。 |
+| R3 交付和知识 | 最终候选 `538072b` 在真实 Hub、嵌入桌面和临时 SQLite 上验证设置启用、暂停、补跑、重启、Inbox 比较并人工批准、跨账号拒绝与认证 MCP 读取新知识版本。Work 和定时计划也通过隔离验收。 | 网站使用既有生产功能开关。定时知识复核的业务流程以隔离启用后的证据为准。 |
 
 `fd4cb48` 的 Go 全量和 Hub、Store 定向竞态检查通过。回归确认已删除的机器即使
 仍有连接留在池中，旧版编排也不会追加指令、入队或回到运行中。`50ac797` 的四组 ACP
@@ -239,3 +238,25 @@ agy Neon XHigh 对 `382905e` 的独立评测确认常态续接并复现退出后
 编排首轮完成。浏览器、Hub 和 Bridge 重启后，通过原 run 的 `/prompts` 追加请求，
 返回原 run ID，至少一个原生槽位仍对应同一线程，新回合返回预期校验词。取证时追加轮仍为
 `running`，测试随后关闭隔离服务。该记录验证实际续接，完整混合运行时 Work 验收仍待进行。
+
+### 2026-12-01 标准网站发布
+
+最终候选 `538072b6372b4a998d18ee0750e60f6b905c7abc` 与合并提交
+`c0ae788f12d75b96e89eadb8a7ae882085d115e1` 的 Git 树相同，均为
+`92561868c41f9af95e58aca80585c06147b50c36`。桌面改动由 Antigravity
+原生 Swarm 以 Gemini 4 Neon XHigh 实现并复核，GPT‑6.2 Sol XHigh 对最终
+嵌入候选独立核签。官方 Codex Security 插件 `0.1.95` 对
+`8dc942a92e09..538072b` 的 300 个变更文件报告 0 项发现，记录 ID 为
+`071cbe5c-0b3f-418c-9589-df73f2f02d38`。审查范围为发布差异及相关调用链。
+
+从合并提交构建 ARM64 Hub。公网和回环的 `/health` 均返回 `ok` 和
+`dev-c0ae788f12d7`。线上运行二进制的 SHA‑256 为
+`9ea77681a7aab2534bfb2cab86605e59fa88ac119ff5fa333124157dbb753469`。
+回环首页及 111 个嵌入资源、公网首页及五个入口与聊天分享资源均与构建源逐字节一致。
+Help 页面可访问，未登录的 `/api/me` 返回 401。真实分享、撤销、账号清理和知识审批
+在隔离 Hub 验证。
+
+切换前的回退点 `standard-r0-r3-mp828IDb` 保存旧 Hub `dev-8dc942a92e09`
+和 SQLite 在线备份，备份通过 `PRAGMA quick_check`。这次发布范围为标准网站 Hub，
+端点 Bridge 和已有下载包沿用当前版本。后续 R1 需要两台机器可共同连接的获准隔离链路，
+R2 仍需完整的原生多运行时 Work 路径实测。
