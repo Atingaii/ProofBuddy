@@ -7,6 +7,8 @@ export const actionInboxText = {
     pageTitle: 'Action Inbox',
     pageSubtitle:
       'Live approvals, native questions, pending deliveries, and project schedule issues across your workspace.',
+    pageSubtitleWithKnowledgeReviews:
+      'Live approvals, native questions, pending deliveries, project schedule issues, and scheduled knowledge reviews across your workspace.',
     navChat: 'Chat',
     navOrchestration: 'Orchestration',
     navWork: 'Work',
@@ -19,6 +21,8 @@ export const actionInboxText = {
     switchLanguageAria: 'Switch language to Chinese',
     readOnlyNotice:
       'Read-only triage queue: approvals, answers, delivery acceptances, and schedule recovery are completed inside the authoritative run or project work screen.',
+    readOnlyNoticeWithKnowledgeReviews:
+      'Approvals, answers, delivery acceptances, and schedule recovery are completed inside the authoritative run or project work screen; scheduled knowledge review proposals can be inspected and decided directly here.',
     summaryTotal: 'Open items',
     summaryApprovals: 'Approvals',
     summaryQuestions: 'Questions',
@@ -27,6 +31,8 @@ export const actionInboxText = {
     summaryScheduleIssues: 'Schedule issues',
     summaryBlockedCount: '{count} blocked',
     summaryScheduleIssuesUnavailable: 'Schedule issues unavailable',
+    summaryKnowledgeReviews: 'Knowledge reviews',
+    summaryKnowledgeReviewsUnavailable: 'Knowledge reviews unavailable',
     summaryUnavailable: '{count} runs unavailable',
     filterAriaLabel: 'Filter inbox items',
     filterAll: 'All',
@@ -34,6 +40,7 @@ export const actionInboxText = {
     filterQuestions: 'Questions',
     filterDeliveries: 'Deliveries',
     filterScheduleIssues: 'Schedule issues',
+    filterKnowledgeReviews: 'Knowledge reviews',
     filterEmptyTitle: 'No items in this view',
     filterEmptyBody: 'Switch back to All to inspect the remaining items in your inbox.',
     showAllItems: 'Show all items',
@@ -85,6 +92,10 @@ export const actionInboxText = {
     scheduleIssuesUnavailableBody:
       'The server encountered an error while reading blocked or offline-deferred project schedule occurrences. Approvals, native questions, and pending deliveries remain available below; retry or open Project Work to inspect schedules directly.',
     scheduleIssuesUnavailableAction: 'Open Project Work',
+    knowledgeReviewsUnavailableTitle: 'Knowledge reviews could not be loaded',
+    knowledgeReviewsUnavailableBody:
+      'The server encountered an error or returned incomplete data while reading pending scheduled knowledge review proposals. Other inbox items remain available below; retry or open Project Work to inspect project knowledge directly.',
+    knowledgeReviewsUnavailableAction: 'Open Project Work',
     unavailableTitleSingle: '1 active run could not be fully snapshotted',
     unavailableTitlePlural: '{count} active runs could not be fully snapshotted',
     unavailableBody: 'The machine may be offline, running an incompatible Bridge, or timed out while reading live approvals or questions. Any known approvals or questions remain actionable below; open a run directly to inspect its full state.',
@@ -99,6 +110,9 @@ export const actionInboxText = {
     moreScheduleIssuesBody:
       'Additional blocked or offline-deferred schedule occurrences were omitted from this snapshot. Open Project Work to inspect every project schedule.',
     moreScheduleIssuesAction: 'Open Project Work',
+    moreKnowledgeReviewsTitle: 'Showing the first {limit} knowledge reviews',
+    moreKnowledgeReviewsBody:
+      'Additional pending scheduled knowledge review proposals were omitted from this snapshot. Decide items here and refresh, or inspect project review history in Settings → Automation.',
     unsupportedTitle: 'Action Inbox is not available on this Hub yet',
     unsupportedBody: 'This server returned 404 for /api/inbox. Upgrade the Hub to aggregate live approvals, native questions, and pending deliveries here, or continue in Chat and Orchestration.',
     errorTitle: 'Could not load Action Inbox',
@@ -107,6 +121,8 @@ export const actionInboxText = {
     emptyTitle: 'All clear',
     emptyBody:
       'No pending approvals, native questions, unaccepted project deliveries, or schedule issues right now.',
+    emptyBodyWithKnowledgeReviews:
+      'No pending approvals, native questions, unaccepted project deliveries, schedule issues, or scheduled knowledge reviews right now.',
     emptyOpenChat: 'Open Chat',
     emptyOpenOrchestration: 'Open Orchestration',
     emptyOpenWork: 'Open Work',
@@ -114,6 +130,7 @@ export const actionInboxText = {
     statusReadySingle: '1 open item in Action Inbox.',
     statusReadyPlural: '{count} open items in Action Inbox.',
     statusEmpty: 'Action Inbox is up to date. All clear.',
+    statusKnowledgeReviewsUnavailable: 'Pending knowledge reviews could not be loaded.',
     statusUnsupported: 'Action Inbox API is not supported by this Hub.',
     statusError: 'Failed to load Action Inbox.',
     lastUpdated: 'Updated {time}',
@@ -123,6 +140,8 @@ export const actionInboxText = {
     navLabel: '待办收件箱',
     pageTitle: '待办收件箱',
     pageSubtitle: '汇总工作台中的实时原生审批、原生提问、待验收项目交付与定时计划异常。',
+    pageSubtitleWithKnowledgeReviews:
+      '汇总工作台中的实时原生审批、原生提问、待验收项目交付、定时计划异常与项目知识定时复核。',
     navChat: '对话',
     navOrchestration: '编排',
     navWork: '工作',
@@ -135,6 +154,8 @@ export const actionInboxText = {
     switchLanguageAria: '切换语言为英文',
     readOnlyNotice:
       '只读汇总队列：审批放行、问题答复、交付验收与定时计划恢复均在对应的原始运行或项目工作页中完成。',
+    readOnlyNoticeWithKnowledgeReviews:
+      '审批放行、问题答复、交付验收与定时计划恢复均在对应的原始运行或项目工作页中完成；项目知识定时复核提案可在此核对原文并直接决定。',
     summaryTotal: '待处理总计',
     summaryApprovals: '待审批',
     summaryQuestions: '待回答',
@@ -143,6 +164,8 @@ export const actionInboxText = {
     summaryScheduleIssues: '计划异常',
     summaryBlockedCount: '{count} 项阻塞',
     summaryScheduleIssuesUnavailable: '计划异常暂不可用',
+    summaryKnowledgeReviews: '知识复核',
+    summaryKnowledgeReviewsUnavailable: '知识复核暂不可用',
     summaryUnavailable: '{count} 个运行未读到快照',
     filterAriaLabel: '筛选待办事项',
     filterAll: '全部',
@@ -150,6 +173,7 @@ export const actionInboxText = {
     filterQuestions: '提问',
     filterDeliveries: '交付',
     filterScheduleIssues: '计划异常',
+    filterKnowledgeReviews: '知识复核',
     filterEmptyTitle: '当前分类暂无待办',
     filterEmptyBody: '切换回「全部」可查看收件箱中的其余待处理事项。',
     showAllItems: '查看全部',
@@ -201,6 +225,10 @@ export const actionInboxText = {
     scheduleIssuesUnavailableBody:
       '服务端在读取阻塞或离线退避的项目定时计划批次时发生错误。下方的审批、原生提问与待验收交付仍可正常查看；你可以稍后重试，或直接前往项目工作核对定时计划。',
     scheduleIssuesUnavailableAction: '前往项目工作',
+    knowledgeReviewsUnavailableTitle: '未能加载知识复核提案',
+    knowledgeReviewsUnavailableBody:
+      '服务端在读取待处理的项目知识定时复核提案时发生错误或返回了不完整数据。下方的其余待办仍可正常查看；你可以稍后重试，或前往项目工作直接查看项目知识。',
+    knowledgeReviewsUnavailableAction: '前往项目工作',
     unavailableTitleSingle: '1 个活跃运行未能获取完整实时快照',
     unavailableTitlePlural: '{count} 个活跃运行未能获取完整实时快照',
     unavailableBody: '机器可能处于离线状态、Bridge 版本不兼容，或拉取实时审批或提问快照超时。已读到的审批或提问仍保留在下方可操作；请直接打开对应运行查看完整状态。',
@@ -215,6 +243,9 @@ export const actionInboxText = {
     moreScheduleIssuesBody:
       '还有更多阻塞或离线退避的定时计划批次未纳入本次快照。请前往项目工作查看全部项目计划。',
     moreScheduleIssuesAction: '前往项目工作',
+    moreKnowledgeReviewsTitle: '仅展示前 {limit} 条知识复核提案',
+    moreKnowledgeReviewsBody:
+      '还有更多待处理的项目知识定时复核提案未纳入本次快照。请处理当前条目后刷新，或在「设置 → 自动化」中查看项目复核历史。',
     unsupportedTitle: '当前 Hub 尚未启用待办收件箱',
     unsupportedBody: '服务器对 /api/inbox 返回了 404。升级 Hub 后即可在此聚合实时审批、原生提问与待验收交付；你仍可直接前往对话或编排页。',
     errorTitle: '无法加载待办收件箱',
@@ -222,6 +253,8 @@ export const actionInboxText = {
     retry: '重试',
     emptyTitle: '暂无待处理事项',
     emptyBody: '当前没有待审批请求、原生提问、待验收项目交付或定时计划异常。',
+    emptyBodyWithKnowledgeReviews:
+      '当前没有待审批请求、原生提问、待验收项目交付、定时计划异常或项目知识定时复核提案。',
     emptyOpenChat: '前往对话',
     emptyOpenOrchestration: '前往编排',
     emptyOpenWork: '前往工作',
@@ -229,6 +262,7 @@ export const actionInboxText = {
     statusReadySingle: '待办收件箱中有 1 条待处理事项。',
     statusReadyPlural: '待办收件箱中有 {count} 条待处理事项。',
     statusEmpty: '待办收件箱已更新，暂无待处理事项。',
+    statusKnowledgeReviewsUnavailable: '未能加载待处理的知识复核提案。',
     statusUnsupported: '当前 Hub 不支持待办收件箱接口。',
     statusError: '加载待办收件箱失败。',
     lastUpdated: '更新于 {time}',

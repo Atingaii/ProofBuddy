@@ -233,7 +233,7 @@ export function SettingsModal({
             </div>
           </div>
 
-          <AutomationSettings key={user.id} userId={user.id} language={language} agents={agents} />
+          <AutomationSettings key={user.id} userId={user.id} userFeatures={user.features} language={language} agents={agents} />
 
           <div className="space-y-3">
             <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t.appearance}</h3>

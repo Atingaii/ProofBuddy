@@ -2,6 +2,7 @@ import type { Agent, UserInputOption, UserInputQuestion, UserInputRequest } from
 
 export const INBOX_RUN_LIMIT = 24;
 export const INBOX_SCHEDULE_ISSUE_LIMIT = 50;
+export const INBOX_KNOWLEDGE_REVIEW_LIMIT = 50;
 
 export type InboxApprovalRequest = {
   instanceId?: string;
@@ -52,25 +53,54 @@ export type InboxScheduleIssue = {
   nextAttemptAt?: number;
 };
 
+export type InboxKnowledgeReviewState = 'pending' | 'approved' | 'rejected';
+
+export type InboxKnowledgeReview = {
+  id: string;
+  projectId: string;
+  projectName: string;
+  entryId: string;
+  entryTitle: string;
+  baseVersion: number;
+  requirementId: string;
+  sourceVersion: number;
+  targetVersion: number;
+  sweepId: string;
+  createdAt: number;
+  current: boolean;
+  state: InboxKnowledgeReviewState;
+  decidedAt: number;
+  appliedVersion: number;
+};
+
 export type ActionInboxSnapshot = {
   interactions: InboxRunInteraction[];
   deliveries: InboxDelivery[];
   scheduleIssues: InboxScheduleIssue[];
+  knowledgeReviews: InboxKnowledgeReview[];
   unavailableRunIds: string[];
   hasMoreRuns: boolean;
   hasMoreDeliveries: boolean;
   hasMoreScheduleIssues: boolean;
   scheduleIssuesUnavailable: boolean;
+  hasMoreKnowledgeReviews: boolean;
+  knowledgeReviewsUnavailable: boolean;
 };
 
-export type ActionInboxItemKind = 'approval' | 'question' | 'delivery' | 'schedule_issue';
+export type ActionInboxItemKind =
+  | 'approval'
+  | 'question'
+  | 'delivery'
+  | 'schedule_issue'
+  | 'knowledge_review';
 export type ActionInboxFilter =
   | 'all'
   | 'approvals'
   | 'questions'
   | 'deliveries'
-  | 'schedule_issues';
-export type ActionInboxPriority = 1 | 2 | 3 | 4 | 5 | 6;
+  | 'schedule_issues'
+  | 'knowledge_reviews';
+export type ActionInboxPriority = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export type ActionInboxApprovalItem = {
   id: string;
@@ -112,11 +142,23 @@ export type ActionInboxScheduleIssueItem = {
   targetPath: string;
 };
 
+export type ActionInboxKnowledgeReviewItem = {
+  id: string;
+  kind: 'knowledge_review';
+  priority: 7;
+  proposal: InboxKnowledgeReview;
+};
+
 export type ActionInboxItem =
   | ActionInboxApprovalItem
   | ActionInboxQuestionItem
   | ActionInboxDeliveryItem
-  | ActionInboxScheduleIssueItem;
+  | ActionInboxScheduleIssueItem
+  | ActionInboxKnowledgeReviewItem;
+
+export type BuildActionInboxItemsOptions = {
+  includeKnowledgeReviews?: boolean;
+};
 
 export type ActionInboxCounts = {
   all: number;
@@ -128,6 +170,7 @@ export type ActionInboxCounts = {
   scheduleIssues: number;
   blockedScheduleIssues: number;
   deferredScheduleIssues: number;
+  knowledgeReviews: number;
   unavailableRuns: number;
 };
 
@@ -154,11 +197,14 @@ export function emptyActionInboxSnapshot(): ActionInboxSnapshot {
     interactions: [],
     deliveries: [],
     scheduleIssues: [],
+    knowledgeReviews: [],
     unavailableRunIds: [],
     hasMoreRuns: false,
     hasMoreDeliveries: false,
     hasMoreScheduleIssues: false,
     scheduleIssuesUnavailable: false,
+    hasMoreKnowledgeReviews: false,
+    knowledgeReviewsUnavailable: false,
   };
 }
 
@@ -365,6 +411,100 @@ function normalizeInboxScheduleIssue(raw: unknown): InboxScheduleIssue | null {
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value);
+}
+
+function parseInboxKnowledgeReview(raw: unknown): InboxKnowledgeReview | null {
+  if (!isPlainObject(raw)) return null;
+
+  if (
+    typeof raw.id !== 'string' ||
+    typeof raw.projectId !== 'string' ||
+    typeof raw.projectName !== 'string' ||
+    typeof raw.entryId !== 'string' ||
+    typeof raw.entryTitle !== 'string' ||
+    typeof raw.requirementId !== 'string' ||
+    typeof raw.sweepId !== 'string'
+  ) {
+    return null;
+  }
+
+  const id = raw.id.trim();
+  const projectId = raw.projectId.trim();
+  const entryId = raw.entryId.trim();
+  const requirementId = raw.requirementId.trim();
+  const sweepId = raw.sweepId.trim();
+  if (!id || !projectId || !entryId || !requirementId || !sweepId) {
+    return null;
+  }
+
+  if (
+    !isSafeInt(raw.baseVersion) ||
+    raw.baseVersion < 1 ||
+    !isSafeInt(raw.sourceVersion) ||
+    raw.sourceVersion < 1 ||
+    !isSafeInt(raw.targetVersion) ||
+    raw.targetVersion <= raw.sourceVersion ||
+    !isSafeInt(raw.createdAt) ||
+    raw.createdAt <= 0 ||
+    !isSafeInt(raw.decidedAt) ||
+    raw.decidedAt < 0 ||
+    !isSafeInt(raw.appliedVersion) ||
+    raw.appliedVersion < 0
+  ) {
+    return null;
+  }
+
+  if (typeof raw.current !== 'boolean') {
+    return null;
+  }
+
+  const state: InboxKnowledgeReviewState | null =
+    raw.state === 'pending' || raw.state === 'approved' || raw.state === 'rejected'
+      ? raw.state
+      : null;
+  if (!state) {
+    return null;
+  }
+
+  if (state === 'pending' && (raw.decidedAt !== 0 || raw.appliedVersion !== 0)) {
+    return null;
+  }
+  if (state === 'approved' && (raw.decidedAt <= 0 || raw.appliedVersion <= raw.baseVersion)) {
+    return null;
+  }
+  if (state === 'rejected' && (raw.decidedAt <= 0 || raw.appliedVersion !== 0)) {
+    return null;
+  }
+
+  return {
+    id,
+    projectId,
+    projectName: raw.projectName.trim(),
+    entryId,
+    entryTitle: raw.entryTitle.trim(),
+    baseVersion: raw.baseVersion,
+    requirementId,
+    sourceVersion: raw.sourceVersion,
+    targetVersion: raw.targetVersion,
+    sweepId,
+    createdAt: raw.createdAt,
+    current: raw.current,
+    state,
+    decidedAt: raw.decidedAt,
+    appliedVersion: raw.appliedVersion,
+  };
+}
+
 export function normalizeActionInboxSnapshot(raw: unknown): ActionInboxSnapshot {
   const record = asRecord(raw);
   if (!record) return emptyActionInboxSnapshot();
@@ -387,6 +527,39 @@ export function normalizeActionInboxSnapshot(raw: unknown): ActionInboxSnapshot 
       .filter((item): item is InboxScheduleIssue => item !== null)
     : [];
 
+  const knowledgeReviews: InboxKnowledgeReview[] = [];
+  let knowledgeReviewsUnavailable = record.knowledgeReviewsUnavailable === true;
+  let hasMoreKnowledgeReviews = record.hasMoreKnowledgeReviews === true;
+  if (record.knowledgeReviews !== undefined) {
+    if (!Array.isArray(record.knowledgeReviews)) {
+      knowledgeReviewsUnavailable = true;
+      hasMoreKnowledgeReviews = false;
+    } else {
+      const seenProposalIds = new Set<string>();
+      for (const rawProposal of record.knowledgeReviews) {
+        const proposal = parseInboxKnowledgeReview(rawProposal);
+        if (!proposal) {
+          knowledgeReviewsUnavailable = true;
+          continue;
+        }
+        if (seenProposalIds.has(proposal.id)) {
+          knowledgeReviewsUnavailable = true;
+          continue;
+        }
+        seenProposalIds.add(proposal.id);
+        if (
+          proposal.state !== 'pending' ||
+          !proposal.current ||
+          proposal.decidedAt !== 0 ||
+          proposal.appliedVersion !== 0
+        ) {
+          continue;
+        }
+        knowledgeReviews.push(proposal);
+      }
+    }
+  }
+
   const unavailableRunIds: string[] = [];
   if (Array.isArray(record.unavailableRunIds)) {
     const seen = new Set<string>();
@@ -402,11 +575,14 @@ export function normalizeActionInboxSnapshot(raw: unknown): ActionInboxSnapshot 
     interactions,
     deliveries,
     scheduleIssues,
+    knowledgeReviews,
     unavailableRunIds,
     hasMoreRuns: record.hasMoreRuns === true,
     hasMoreDeliveries: record.hasMoreDeliveries === true,
     hasMoreScheduleIssues: record.hasMoreScheduleIssues === true,
     scheduleIssuesUnavailable: record.scheduleIssuesUnavailable === true,
+    hasMoreKnowledgeReviews,
+    knowledgeReviewsUnavailable,
   };
 }
 
@@ -457,7 +633,10 @@ export function buildInboxScheduleIssueWorkPath(
   return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base;
 }
 
-export function buildActionInboxItems(snapshot: ActionInboxSnapshot): ActionInboxItem[] {
+export function buildActionInboxItems(
+  snapshot: ActionInboxSnapshot,
+  options?: BuildActionInboxItemsOptions,
+): ActionInboxItem[] {
   const collected: Array<{ item: ActionInboxItem; order: number }> = [];
   let order = 0;
 
@@ -525,6 +704,20 @@ export function buildActionInboxItems(snapshot: ActionInboxSnapshot): ActionInbo
     });
   }
 
+  if (options?.includeKnowledgeReviews !== false && Array.isArray(snapshot.knowledgeReviews)) {
+    for (const proposal of snapshot.knowledgeReviews) {
+      collected.push({
+        order: order++,
+        item: {
+          id: `knowledge-review:${proposal.projectId}:${proposal.id}`,
+          kind: 'knowledge_review',
+          priority: 7,
+          proposal,
+        },
+      });
+    }
+  }
+
   collected.sort((a, b) => a.item.priority - b.item.priority || a.order - b.order);
   return collected.map((entry) => entry.item);
 }
@@ -540,6 +733,7 @@ export function summarizeActionInbox(
   let deliveries = 0;
   let blockedScheduleIssues = 0;
   let deferredScheduleIssues = 0;
+  let knowledgeReviews = 0;
   for (const item of list) {
     if (item.kind === 'approval') {
       approvals += 1;
@@ -548,9 +742,11 @@ export function summarizeActionInbox(
       else nonBlockingQuestions += 1;
     } else if (item.kind === 'delivery') {
       deliveries += 1;
-    } else {
+    } else if (item.kind === 'schedule_issue') {
       if (item.issue.state === 'blocked') blockedScheduleIssues += 1;
       else deferredScheduleIssues += 1;
+    } else {
+      knowledgeReviews += 1;
     }
   }
   const questions = blockingQuestions + nonBlockingQuestions;
@@ -565,6 +761,7 @@ export function summarizeActionInbox(
     scheduleIssues,
     blockedScheduleIssues,
     deferredScheduleIssues,
+    knowledgeReviews,
     unavailableRuns: snapshot.unavailableRunIds.length,
   };
 }
@@ -577,7 +774,8 @@ export function filterActionInboxItems(
   if (filter === 'approvals') return items.filter((item) => item.kind === 'approval');
   if (filter === 'questions') return items.filter((item) => item.kind === 'question');
   if (filter === 'deliveries') return items.filter((item) => item.kind === 'delivery');
-  return items.filter((item) => item.kind === 'schedule_issue');
+  if (filter === 'schedule_issues') return items.filter((item) => item.kind === 'schedule_issue');
+  return items.filter((item) => item.kind === 'knowledge_review');
 }
 
 export function shortGitSha(sha: string): string {

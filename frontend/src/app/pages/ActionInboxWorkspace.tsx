@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  X,
 } from 'lucide-react';
 import type { Agent, UserAccount } from '../lib/types';
 import type { Language } from '../lib/i18n';
@@ -41,10 +42,25 @@ import {
   type ActionInboxDeliveryItem,
   type ActionInboxFilter,
   type ActionInboxItem,
+  type ActionInboxKnowledgeReviewItem,
   type ActionInboxQuestionItem,
   type ActionInboxSnapshot,
 } from '../lib/actionInbox';
 import { formatActionInboxText, getActionInboxText } from '../lib/actionInboxI18n';
+import {
+  formatKnowledgeReviewTimestampUtc,
+  hasScheduledKnowledgeReviewFeature,
+  knowledgeReviewScopeKey,
+  type KnowledgeReviewDraft,
+  type KnowledgeReviewPendingDecision,
+  type KnowledgeReviewProposal,
+} from '../lib/knowledgeReview';
+import { formatKnowledgeReviewText, knowledgeReviewText } from '../lib/knowledgeReviewI18n';
+import {
+  KnowledgeReviewCard,
+  KnowledgeReviewsUnavailableBanner,
+  MoreKnowledgeReviewsBanner,
+} from '../components/action-inbox/KnowledgeReviewCard';
 import {
   MoreScheduleIssuesBanner,
   ScheduleIssueCard,
@@ -64,7 +80,18 @@ type ActionInboxWorkspaceProps = {
   navigate: (path: string, options?: { replace?: boolean }) => void;
 };
 
-const FILTER_ORDER: readonly ActionInboxFilter[] = [
+type KnowledgeReviewDecisionNotice = {
+  userId: string;
+  proposalId: string;
+  projectId: string;
+  entryId: string;
+  entryTitle: string;
+  state: 'approved' | 'rejected';
+  appliedVersion: number;
+  decidedAt: number;
+};
+
+const BASE_FILTER_ORDER: readonly ActionInboxFilter[] = [
   'all',
   'approvals',
   'questions',
@@ -72,10 +99,39 @@ const FILTER_ORDER: readonly ActionInboxFilter[] = [
   'schedule_issues',
 ];
 
+const FULL_FILTER_ORDER: readonly ActionInboxFilter[] = [
+  ...BASE_FILTER_ORDER,
+  'knowledge_reviews',
+];
+
 const EMPTY_AGENTS: Agent[] = [];
+const EMPTY_BOOL_MAP: Record<string, boolean> = {};
+const EMPTY_DRAFT_MAP: Record<string, KnowledgeReviewDraft> = {};
+const EMPTY_PENDING_MAP: Record<string, KnowledgeReviewPendingDecision> = {};
+const EMPTY_PROPOSAL_MAP: Record<string, KnowledgeReviewProposal> = {};
 
 function filterTabId(filter: ActionInboxFilter): string {
-  return filter === 'schedule_issues' ? 'inbox-tab-schedule-issues' : `inbox-tab-${filter}`;
+  if (filter === 'schedule_issues') return 'inbox-tab-schedule-issues';
+  if (filter === 'knowledge_reviews') return 'inbox-tab-knowledge-reviews';
+  return `inbox-tab-${filter}`;
+}
+
+function pruneMapByKeys<T>(
+  map: Record<string, T>,
+  allowedKeys: ReadonlySet<string>,
+): Record<string, T> {
+  const keys = Object.keys(map);
+  if (keys.length === 0) return map;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const key of keys) {
+    if (allowedKeys.has(key)) {
+      next[key] = map[key];
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : map;
 }
 
 function formatClock(date: Date, language: Language): string {
@@ -100,6 +156,10 @@ export function ActionInboxWorkspace({
   navigate,
 }: ActionInboxWorkspaceProps) {
   const copy = getActionInboxText(language);
+  const krCopy = knowledgeReviewText[language];
+  const knowledgeReviewEnabled = hasScheduledKnowledgeReviewFeature(user.features);
+  const filterOrder = knowledgeReviewEnabled ? FULL_FILTER_ORDER : BASE_FILTER_ORDER;
+
   const [dataUserId, setDataUserId] = useState(user.id);
   const [snapshot, setSnapshot] = useState<ActionInboxSnapshot>(emptyActionInboxSnapshot);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -109,6 +169,20 @@ export function ActionInboxWorkspace({
   const [error, setError] = useState('');
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActionInboxFilter>('all');
+
+  // Ownership-scoped scheduled knowledge review UI state (wiped on account switch or rollout off).
+  const [krStateUserId, setKrStateUserId] = useState(user.id);
+  const [expandedKrKeys, setExpandedKrKeys] = useState<Record<string, boolean>>({});
+  const [krDrafts, setKrDrafts] = useState<Record<string, KnowledgeReviewDraft>>({});
+  const [krPendingDecisions, setKrPendingDecisions] = useState<
+    Record<string, KnowledgeReviewPendingDecision>
+  >({});
+  const [krProposalOverrides, setKrProposalOverrides] = useState<
+    Record<string, KnowledgeReviewProposal>
+  >({});
+  const [krDecisionNotice, setKrDecisionNotice] = useState<KnowledgeReviewDecisionNotice | null>(
+    null,
+  );
 
   const mountedRef = useRef(true);
   const currentUserIdRef = useRef(user.id);
@@ -125,6 +199,7 @@ export function ActionInboxWorkspace({
     questions: null,
     deliveries: null,
     schedule_issues: null,
+    knowledge_reviews: null,
   });
 
   useEffect(() => {
@@ -162,6 +237,17 @@ export function ActionInboxWorkspace({
       setSnapshot(nextSnapshot);
       if (nextAgents !== null) {
         setAgents(nextAgents);
+      }
+      if (!nextSnapshot.knowledgeReviewsUnavailable) {
+        const activeKeys = new Set(
+          nextSnapshot.knowledgeReviews.map((proposal) =>
+            knowledgeReviewScopeKey(submitUserId, proposal.projectId, proposal.id),
+          ),
+        );
+        setExpandedKrKeys((prev) => pruneMapByKeys(prev, activeKeys));
+        setKrProposalOverrides((prev) => pruneMapByKeys(prev, activeKeys));
+        setKrDrafts((prev) => pruneMapByKeys(prev, activeKeys));
+        setKrPendingDecisions((prev) => pruneMapByKeys(prev, activeKeys));
       }
       setUnsupported(false);
       setError('');
@@ -209,9 +295,15 @@ export function ActionInboxWorkspace({
       abortRef.current?.abort();
       requestSeqRef.current += 1;
       setDataUserId(user.id);
+      setKrStateUserId(user.id);
       setSnapshot(emptyActionInboxSnapshot());
       setAgents([]);
       setActiveFilter('all');
+      setExpandedKrKeys({});
+      setKrDrafts({});
+      setKrPendingDecisions({});
+      setKrProposalOverrides({});
+      setKrDecisionNotice(null);
       setLoading(true);
       setHasLoaded(false);
       setError('');
@@ -224,20 +316,58 @@ export function ActionInboxWorkspace({
     };
   }, [loadInbox, user.id]);
 
+  useEffect(() => {
+    if (!knowledgeReviewEnabled) {
+      setActiveFilter((prev) => (prev === 'knowledge_reviews' ? 'all' : prev));
+      setExpandedKrKeys({});
+      setKrDrafts({});
+      setKrPendingDecisions({});
+      setKrProposalOverrides({});
+      setKrDecisionNotice(null);
+    }
+  }, [knowledgeReviewEnabled]);
+
   const userMismatch = dataUserId !== user.id;
-  const scopedSnapshot = useMemo(
-    () => (userMismatch ? emptyActionInboxSnapshot() : snapshot),
-    [userMismatch, snapshot],
-  );
+  const scopedSnapshot = useMemo<ActionInboxSnapshot>(() => {
+    if (userMismatch) return emptyActionInboxSnapshot();
+    if (!knowledgeReviewEnabled) {
+      return {
+        ...snapshot,
+        knowledgeReviews: [],
+        hasMoreKnowledgeReviews: false,
+        knowledgeReviewsUnavailable: false,
+      };
+    }
+    return snapshot;
+  }, [userMismatch, knowledgeReviewEnabled, snapshot]);
   const scopedAgents = userMismatch ? EMPTY_AGENTS : agents;
   const scopedLoading = userMismatch ? true : loading;
   const scopedHasLoaded = userMismatch ? false : hasLoaded;
   const scopedUnsupported = userMismatch ? false : unsupported;
   const scopedError = userMismatch ? '' : error;
   const scopedLastUpdatedAt = userMismatch ? null : lastUpdatedAt;
-  const scopedActiveFilter: ActionInboxFilter = userMismatch ? 'all' : activeFilter;
+  const scopedActiveFilter: ActionInboxFilter =
+    userMismatch || (!knowledgeReviewEnabled && activeFilter === 'knowledge_reviews')
+      ? 'all'
+      : activeFilter;
 
-  const items = useMemo(() => buildActionInboxItems(scopedSnapshot), [scopedSnapshot]);
+  const krScopeActive = !userMismatch && knowledgeReviewEnabled && krStateUserId === user.id;
+  const scopedExpandedKrKeys = krScopeActive ? expandedKrKeys : EMPTY_BOOL_MAP;
+  const scopedKrDrafts = krScopeActive ? krDrafts : EMPTY_DRAFT_MAP;
+  const scopedKrPendingDecisions = krScopeActive ? krPendingDecisions : EMPTY_PENDING_MAP;
+  const scopedKrProposalOverrides = krScopeActive ? krProposalOverrides : EMPTY_PROPOSAL_MAP;
+  const scopedKrDecisionNotice =
+    krScopeActive && krDecisionNotice && krDecisionNotice.userId === user.id
+      ? krDecisionNotice
+      : null;
+
+  const items = useMemo(
+    () =>
+      buildActionInboxItems(scopedSnapshot, {
+        includeKnowledgeReviews: knowledgeReviewEnabled,
+      }),
+    [scopedSnapshot, knowledgeReviewEnabled],
+  );
   const counts = useMemo(
     () => summarizeActionInbox(scopedSnapshot, items),
     [scopedSnapshot, items],
@@ -252,8 +382,16 @@ export function ActionInboxWorkspace({
     if (scopedUnsupported) return copy.statusUnsupported;
     if (scopedError) return copy.statusError;
     if (!scopedHasLoaded) return '';
-    if (counts.all === 0 && scopedSnapshot.scheduleIssuesUnavailable) return copy.summaryScheduleIssuesUnavailable;
-    if (counts.all === 0) return copy.statusEmpty;
+    if (counts.all === 0) {
+      if (scopedSnapshot.scheduleIssuesUnavailable && scopedSnapshot.knowledgeReviewsUnavailable) {
+        return `${copy.summaryScheduleIssuesUnavailable} · ${copy.statusKnowledgeReviewsUnavailable}`;
+      }
+      if (scopedSnapshot.scheduleIssuesUnavailable) return copy.summaryScheduleIssuesUnavailable;
+      if (scopedSnapshot.knowledgeReviewsUnavailable) {
+        return copy.statusKnowledgeReviewsUnavailable;
+      }
+      return copy.statusEmpty;
+    }
     if (counts.all === 1) return copy.statusReadySingle;
     return formatActionInboxText(copy.statusReadyPlural, { count: counts.all });
   }, [
@@ -262,36 +400,154 @@ export function ActionInboxWorkspace({
     scopedError,
     scopedHasLoaded,
     scopedSnapshot.scheduleIssuesUnavailable,
+    scopedSnapshot.knowledgeReviewsUnavailable,
     counts.all,
     copy.statusLoading,
     copy.statusUnsupported,
     copy.statusError,
     copy.summaryScheduleIssuesUnavailable,
+    copy.statusKnowledgeReviewsUnavailable,
     copy.statusEmpty,
     copy.statusReadySingle,
     copy.statusReadyPlural,
   ]);
-  const showIncompleteEmpty = scopedSnapshot.scheduleIssuesUnavailable && filteredItems.length === 0 &&
-    (items.length === 0 || scopedActiveFilter === 'schedule_issues');
+
+  const hasUnavailableSection =
+    scopedSnapshot.scheduleIssuesUnavailable || scopedSnapshot.knowledgeReviewsUnavailable;
+  const showIncompleteEmpty =
+    filteredItems.length === 0 &&
+    ((items.length === 0 && hasUnavailableSection) ||
+      (scopedActiveFilter === 'schedule_issues' && scopedSnapshot.scheduleIssuesUnavailable) ||
+      (scopedActiveFilter === 'knowledge_reviews' && scopedSnapshot.knowledgeReviewsUnavailable));
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: ActionInboxFilter) => {
-    const idx = FILTER_ORDER.indexOf(current);
+    const idx = filterOrder.indexOf(current);
     if (idx < 0) return;
     let nextFilter: ActionInboxFilter | null = null;
     if (event.key === 'ArrowRight') {
-      nextFilter = FILTER_ORDER[(idx + 1) % FILTER_ORDER.length];
+      nextFilter = filterOrder[(idx + 1) % filterOrder.length];
     } else if (event.key === 'ArrowLeft') {
-      nextFilter = FILTER_ORDER[(idx - 1 + FILTER_ORDER.length) % FILTER_ORDER.length];
+      nextFilter = filterOrder[(idx - 1 + filterOrder.length) % filterOrder.length];
     } else if (event.key === 'Home') {
-      nextFilter = FILTER_ORDER[0];
+      nextFilter = filterOrder[0];
     } else if (event.key === 'End') {
-      nextFilter = FILTER_ORDER[FILTER_ORDER.length - 1];
+      nextFilter = filterOrder[filterOrder.length - 1];
     }
     if (!nextFilter) return;
     event.preventDefault();
     setActiveFilter(nextFilter);
     tabRefs.current[nextFilter]?.focus();
   };
+
+  const handleToggleKnowledgeReview = useCallback((submitUserId: string, scopeKey: string) => {
+    if (currentUserIdRef.current !== submitUserId) return;
+    setKrStateUserId(submitUserId);
+    setExpandedKrKeys((prev) => ({
+      ...prev,
+      [scopeKey]: !prev[scopeKey],
+    }));
+  }, []);
+
+  const handleKnowledgeReviewDraftChange = useCallback(
+    (submitUserId: string, scopeKey: string, nextDraft: KnowledgeReviewDraft) => {
+      if (currentUserIdRef.current !== submitUserId) return;
+      setKrStateUserId(submitUserId);
+      setKrDrafts((prev) => ({
+        ...prev,
+        [scopeKey]: nextDraft,
+      }));
+    },
+    [],
+  );
+
+  const handleKnowledgeReviewDraftClear = useCallback((submitUserId: string, scopeKey: string) => {
+    if (currentUserIdRef.current !== submitUserId) return;
+    setKrDrafts((prev) => {
+      if (!(scopeKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[scopeKey];
+      return next;
+    });
+  }, []);
+
+  const handleKnowledgeReviewPendingDecisionChange = useCallback(
+    (
+      submitUserId: string,
+      scopeKey: string,
+      decision: KnowledgeReviewPendingDecision | null,
+    ) => {
+      if (currentUserIdRef.current !== submitUserId) return;
+      setKrStateUserId(submitUserId);
+      setKrPendingDecisions((prev) => {
+        if (!decision) {
+          if (!(scopeKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[scopeKey];
+          return next;
+        }
+        return {
+          ...prev,
+          [scopeKey]: decision,
+        };
+      });
+    },
+    [],
+  );
+
+  const handleKnowledgeReviewProposalUpdated = useCallback(
+    (submitUserId: string, scopeKey: string, updated: KnowledgeReviewProposal) => {
+      if (currentUserIdRef.current !== submitUserId) return;
+      setKrStateUserId(submitUserId);
+      setKrProposalOverrides((prev) => ({
+        ...prev,
+        [scopeKey]: updated,
+      }));
+    },
+    [],
+  );
+
+  const handleKnowledgeReviewDecisionCommitted = useCallback(
+    (submitUserId: string, scopeKey: string, decided: KnowledgeReviewProposal) => {
+      if (currentUserIdRef.current !== submitUserId) return;
+      setKrStateUserId(submitUserId);
+      setExpandedKrKeys((prev) => {
+        if (!(scopeKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[scopeKey];
+        return next;
+      });
+      setKrDrafts((prev) => {
+        if (!(scopeKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[scopeKey];
+        return next;
+      });
+      setKrPendingDecisions((prev) => {
+        if (!(scopeKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[scopeKey];
+        return next;
+      });
+      setKrProposalOverrides((prev) => {
+        if (!(scopeKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[scopeKey];
+        return next;
+      });
+      setKrDecisionNotice({
+        userId: submitUserId,
+        proposalId: decided.id,
+        projectId: decided.projectId,
+        entryId: decided.entryId,
+        entryTitle: decided.entryTitle,
+        state: decided.state === 'approved' ? 'approved' : 'rejected',
+        appliedVersion: decided.appliedVersion,
+        decidedAt: decided.decidedAt,
+      });
+      void loadInbox();
+    },
+    [loadInbox],
+  );
 
   const renderMachineChip = (agentId: string) => {
     const machine = resolveInboxMachine(agentId, scopedAgents);
@@ -615,10 +871,43 @@ export function ActionInboxWorkspace({
     );
   };
 
+  const renderKnowledgeReviewCard = (item: ActionInboxKnowledgeReviewItem) => {
+    const scopeKey = knowledgeReviewScopeKey(user.id, item.proposal.projectId, item.proposal.id);
+    const submitUserId = user.id;
+    return (
+      <KnowledgeReviewCard
+        key={item.id}
+        userId={user.id}
+        item={item}
+        authoritativeProposal={scopedKrProposalOverrides[scopeKey]}
+        expanded={Boolean(scopedExpandedKrKeys[scopeKey])}
+        onToggleExpanded={() => handleToggleKnowledgeReview(submitUserId, scopeKey)}
+        draft={scopedKrDrafts[scopeKey]}
+        onDraftChange={(nextDraft) =>
+          handleKnowledgeReviewDraftChange(submitUserId, scopeKey, nextDraft)
+        }
+        onDraftClear={() => handleKnowledgeReviewDraftClear(submitUserId, scopeKey)}
+        pendingDecision={scopedKrPendingDecisions[scopeKey]}
+        onPendingDecisionChange={(decision) =>
+          handleKnowledgeReviewPendingDecisionChange(submitUserId, scopeKey, decision)
+        }
+        onProposalUpdated={(updated) =>
+          handleKnowledgeReviewProposalUpdated(submitUserId, scopeKey, updated)
+        }
+        onDecisionCommitted={(decided) =>
+          handleKnowledgeReviewDecisionCommitted(submitUserId, scopeKey, decided)
+        }
+        onRefreshInbox={() => void loadInbox()}
+        language={language}
+      />
+    );
+  };
+
   const renderItem = (item: ActionInboxItem) => {
     if (item.kind === 'approval') return renderApprovalCard(item);
     if (item.kind === 'question') return renderQuestionCard(item);
     if (item.kind === 'delivery') return renderDeliveryCard(item);
+    if (item.kind === 'knowledge_review') return renderKnowledgeReviewCard(item);
     return (
       <ScheduleIssueCard
         key={item.id}
@@ -631,13 +920,33 @@ export function ActionInboxWorkspace({
   };
 
   const scheduleIssuesCount = scopedSnapshot.scheduleIssuesUnavailable ? '—' : counts.scheduleIssues;
+  const knowledgeReviewsCount = scopedSnapshot.knowledgeReviewsUnavailable
+    ? '—'
+    : counts.knowledgeReviews;
   const filterTabs: Array<{ key: ActionInboxFilter; label: string; count: number | string }> = [
     { key: 'all', label: copy.filterAll, count: counts.all },
     { key: 'approvals', label: copy.filterApprovals, count: counts.approvals },
     { key: 'questions', label: copy.filterQuestions, count: counts.questions },
     { key: 'deliveries', label: copy.filterDeliveries, count: counts.deliveries },
     { key: 'schedule_issues', label: copy.filterScheduleIssues, count: scheduleIssuesCount },
+    ...(knowledgeReviewEnabled
+      ? [
+          {
+            key: 'knowledge_reviews' as const,
+            label: copy.filterKnowledgeReviews,
+            count: knowledgeReviewsCount,
+          },
+        ]
+      : []),
   ];
+
+  const pageSubtitleText = knowledgeReviewEnabled
+    ? copy.pageSubtitleWithKnowledgeReviews
+    : copy.pageSubtitle;
+  const readOnlyNoticeText = knowledgeReviewEnabled
+    ? copy.readOnlyNoticeWithKnowledgeReviews
+    : copy.readOnlyNotice;
+  const emptyBodyText = knowledgeReviewEnabled ? copy.emptyBodyWithKnowledgeReviews : copy.emptyBody;
 
   return (
     <div className="phone-page min-h-screen bg-background text-foreground flex flex-col overflow-x-clip font-sans">
@@ -743,7 +1052,7 @@ export function ActionInboxWorkspace({
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <h1 className="text-xl font-semibold tracking-tight">{copy.pageTitle}</h1>
-            <p className="text-sm text-muted-foreground">{copy.pageSubtitle}</p>
+            <p className="text-sm text-muted-foreground">{pageSubtitleText}</p>
           </div>
           <div
             role="status"
@@ -764,8 +1073,76 @@ export function ActionInboxWorkspace({
           className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground"
         >
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-foreground/70" aria-hidden="true" />
-          <p className="min-w-0 leading-relaxed">{copy.readOnlyNotice}</p>
+          <p className="min-w-0 leading-relaxed">{readOnlyNoticeText}</p>
         </div>
+
+        {scopedKrDecisionNotice && (
+          <section
+            role="status"
+            data-testid="inbox-kr-decision-notice"
+            data-decision-state={scopedKrDecisionNotice.state}
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs min-w-0',
+              scopedKrDecisionNotice.state === 'approved'
+                ? 'border-emerald-500/35 bg-emerald-500/[0.08]'
+                : 'border-border bg-muted/40',
+            )}
+          >
+            <div className="flex items-start gap-2.5 min-w-0 basis-full sm:basis-0 sm:flex-1">
+              <CheckCircle2
+                className={cn(
+                  'mt-0.5 h-4 w-4 shrink-0',
+                  scopedKrDecisionNotice.state === 'approved'
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-foreground/70',
+                )}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-foreground break-words">
+                    {scopedKrDecisionNotice.state === 'approved'
+                      ? formatKnowledgeReviewText(krCopy.approvedAsVersionLabel, {
+                          version: scopedKrDecisionNotice.appliedVersion,
+                        })
+                      : krCopy.proposalStates.rejected}
+                  </span>
+                  <span className="font-medium text-foreground/90 break-words">
+                    {scopedKrDecisionNotice.entryTitle || scopedKrDecisionNotice.entryId}
+                  </span>
+                  {scopedKrDecisionNotice.entryTitle &&
+                    scopedKrDecisionNotice.entryTitle !== scopedKrDecisionNotice.entryId && (
+                      <code className="font-mono text-[11px] text-muted-foreground break-all">
+                        {scopedKrDecisionNotice.entryId}
+                      </code>
+                    )}
+                </div>
+                <p className="text-muted-foreground leading-relaxed break-words">
+                  {scopedKrDecisionNotice.state === 'approved'
+                    ? formatKnowledgeReviewText(krCopy.approvedSuccessNotice, {
+                        version: scopedKrDecisionNotice.appliedVersion,
+                      })
+                    : krCopy.rejectedSuccessNotice}
+                  {scopedKrDecisionNotice.decidedAt > 0
+                    ? ` · ${formatKnowledgeReviewTimestampUtc(scopedKrDecisionNotice.decidedAt, language)}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 sm:min-h-8 shrink-0 gap-1 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="inbox-kr-decision-notice-dismiss"
+              aria-label={krCopy.dismiss}
+              onClick={() => setKrDecisionNotice(null)}
+            >
+              <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{krCopy.dismiss}</span>
+            </Button>
+          </section>
+        )}
 
         {scopedError && (
           <section
@@ -844,13 +1221,18 @@ export function ActionInboxWorkspace({
           </section>
         ) : scopedLoading && !scopedHasLoaded ? (
           <div className="space-y-3" data-testid="inbox-loading-skeleton" aria-busy="true">
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-              {[0, 1, 2, 3, 4].map((slot) => (
+            <div
+              className={cn(
+                'grid grid-cols-2 gap-2.5 sm:grid-cols-3',
+                knowledgeReviewEnabled ? 'lg:grid-cols-6' : 'lg:grid-cols-5',
+              )}
+            >
+              {(knowledgeReviewEnabled ? [0, 1, 2, 3, 4, 5] : [0, 1, 2, 3, 4]).map((slot) => (
                 <div
                   key={slot}
                   className={cn(
                     'h-20 animate-pulse rounded-xl border border-border bg-muted/40',
-                    slot === 4 && 'col-span-2 sm:col-span-1',
+                    !knowledgeReviewEnabled && slot === 4 && 'col-span-2 sm:col-span-1',
                   )}
                 />
               ))}
@@ -863,7 +1245,10 @@ export function ActionInboxWorkspace({
             <section
               aria-label={copy.summaryTotal}
               data-testid="inbox-summary-strip"
-              className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5"
+              className={cn(
+                'grid grid-cols-2 gap-2.5 sm:grid-cols-3',
+                knowledgeReviewEnabled ? 'lg:grid-cols-6' : 'lg:grid-cols-5',
+              )}
             >
               <div className="min-w-0 rounded-xl border border-border bg-card px-3.5 py-3">
                 <div className="truncate text-xs text-muted-foreground">{copy.summaryTotal}</div>
@@ -936,7 +1321,8 @@ export function ActionInboxWorkspace({
 
               <div
                 className={cn(
-                  'min-w-0 col-span-2 sm:col-span-1 rounded-xl border bg-card px-3.5 py-3',
+                  'min-w-0 rounded-xl border bg-card px-3.5 py-3',
+                  !knowledgeReviewEnabled && 'col-span-2 sm:col-span-1',
                   counts.blockedScheduleIssues > 0
                     ? 'border-rose-500/35'
                     : counts.scheduleIssues > 0 || scopedSnapshot.scheduleIssuesUnavailable
@@ -979,6 +1365,48 @@ export function ActionInboxWorkspace({
                   </div>
                 )}
               </div>
+
+              {knowledgeReviewEnabled && (
+                <div
+                  className={cn(
+                    'min-w-0 rounded-xl border bg-card px-3 py-3',
+                    scopedSnapshot.knowledgeReviewsUnavailable
+                      ? 'border-amber-500/35'
+                      : counts.knowledgeReviews > 0
+                        ? 'border-violet-500/35'
+                        : 'border-border',
+                  )}
+                >
+                  <div
+                    className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                    title={copy.summaryKnowledgeReviews}
+                  >
+                    <span
+                      className={cn(
+                        'h-2 w-2 shrink-0 rounded-full',
+                        scopedSnapshot.knowledgeReviewsUnavailable
+                          ? 'bg-amber-500'
+                          : counts.knowledgeReviews > 0
+                            ? 'bg-violet-500'
+                            : 'bg-muted-foreground/40',
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{copy.summaryKnowledgeReviews}</span>
+                  </div>
+                  <div
+                    className="mt-1 text-2xl font-semibold tabular-nums"
+                    data-testid="inbox-count-knowledge-reviews"
+                  >
+                    {knowledgeReviewsCount}
+                  </div>
+                  {scopedSnapshot.knowledgeReviewsUnavailable && (
+                    <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 break-words">
+                      {copy.summaryKnowledgeReviewsUnavailable}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             <div
@@ -1072,9 +1500,14 @@ export function ActionInboxWorkspace({
               <ScheduleIssuesUnavailableBanner copy={copy} onNavigate={navigate} />
             )}
 
+            {knowledgeReviewEnabled && scopedSnapshot.knowledgeReviewsUnavailable && (
+              <KnowledgeReviewsUnavailableBanner copy={copy} onNavigate={navigate} />
+            )}
+
             {(scopedSnapshot.hasMoreRuns ||
               scopedSnapshot.hasMoreDeliveries ||
-              scopedSnapshot.hasMoreScheduleIssues) && (
+              scopedSnapshot.hasMoreScheduleIssues ||
+              (knowledgeReviewEnabled && scopedSnapshot.hasMoreKnowledgeReviews)) && (
               <div className="space-y-2.5">
                 {scopedSnapshot.hasMoreRuns && (
                   <div
@@ -1133,6 +1566,10 @@ export function ActionInboxWorkspace({
                 {scopedSnapshot.hasMoreScheduleIssues && (
                   <MoreScheduleIssuesBanner copy={copy} onNavigate={navigate} />
                 )}
+
+                {knowledgeReviewEnabled && scopedSnapshot.hasMoreKnowledgeReviews && (
+                  <MoreKnowledgeReviewsBanner copy={copy} />
+                )}
               </div>
             )}
 
@@ -1152,7 +1589,7 @@ export function ActionInboxWorkspace({
                   </div>
                   <div className="space-y-1">
                     <h2 className="text-base font-semibold">{copy.emptyTitle}</h2>
-                    <p className="mx-auto max-w-md text-sm text-muted-foreground">{copy.emptyBody}</p>
+                    <p className="mx-auto max-w-md text-sm text-muted-foreground">{emptyBodyText}</p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     <Button

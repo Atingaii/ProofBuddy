@@ -15,15 +15,19 @@ const i18n = await loadTS('./src/app/lib/actionInboxI18n.ts');
 
 // 1. Defensive normalization of null / missing / malformed payloads
 assert.equal(inbox.INBOX_SCHEDULE_ISSUE_LIMIT, 50);
+assert.equal(inbox.INBOX_KNOWLEDGE_REVIEW_LIMIT, 50);
 assert.deepEqual(inbox.normalizeActionInboxSnapshot(null), {
   interactions: [],
   deliveries: [],
   scheduleIssues: [],
+  knowledgeReviews: [],
   unavailableRunIds: [],
   hasMoreRuns: false,
   hasMoreDeliveries: false,
   hasMoreScheduleIssues: false,
   scheduleIssuesUnavailable: false,
+  hasMoreKnowledgeReviews: false,
+  knowledgeReviewsUnavailable: false,
 });
 assert.deepEqual(inbox.normalizeActionInboxSnapshot(undefined), inbox.emptyActionInboxSnapshot());
 assert.deepEqual(
@@ -36,20 +40,25 @@ assert.deepEqual(
     hasMoreDeliveries: 1,
     hasMoreScheduleIssues: 'true',
     scheduleIssuesUnavailable: 1,
+    hasMoreKnowledgeReviews: 'true',
+    knowledgeReviewsUnavailable: 1,
   }),
   {
     interactions: [],
     deliveries: [],
     scheduleIssues: [],
+    knowledgeReviews: [],
     unavailableRunIds: ['run-off-1', 'run-off-2'],
     hasMoreRuns: false,
     hasMoreDeliveries: false,
     hasMoreScheduleIssues: false,
     scheduleIssuesUnavailable: false,
+    hasMoreKnowledgeReviews: false,
+    knowledgeReviewsUnavailable: false,
   },
 );
 
-// 1b. Old Hub compatibility: omitting all 3 additive schedule-issue fields defaults cleanly
+// 1b. Old Hub / rollout-off compatibility: omitting schedule-issue & knowledge-review fields defaults cleanly
 assert.deepEqual(
   inbox.normalizeActionInboxSnapshot({
     interactions: [],
@@ -82,11 +91,23 @@ assert.deepEqual(
       },
     ],
     scheduleIssues: [],
+    knowledgeReviews: [],
     unavailableRunIds: [],
     hasMoreRuns: false,
     hasMoreDeliveries: false,
     hasMoreScheduleIssues: false,
     scheduleIssuesUnavailable: false,
+    hasMoreKnowledgeReviews: false,
+    knowledgeReviewsUnavailable: false,
+  },
+);
+assert.deepEqual(
+  inbox.normalizeActionInboxSnapshot({
+    knowledgeReviewsUnavailable: true,
+  }),
+  {
+    ...inbox.emptyActionInboxSnapshot(),
+    knowledgeReviewsUnavailable: true,
   },
 );
 
@@ -284,6 +305,175 @@ assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[4], false, 'string n
 assert.equal('nextAttemptAt' in scheduleNorm.scheduleIssues[5], false, 'fractional < 1 nextAttemptAt must be omitted');
 assert.equal(scheduleNorm.scheduleIssues[6].nextAttemptAt, 1764501234, 'positive nextAttemptAt must be integer-truncated');
 
+// 1d. Knowledge review strict normalization: malformed envelopes, state invariants, duplicates, and non-actionable filtering
+const validProposalBase = (overrides = {}) => ({
+  id: 'krp_1',
+  projectId: 'prj_kr',
+  projectName: 'Formal Kernel',
+  entryId: 'pke_1',
+  entryTitle: 'Spec Invariant',
+  baseVersion: 2,
+  requirementId: 'req_1',
+  sourceVersion: 1,
+  targetVersion: 3,
+  sweepId: 'kws_1',
+  createdAt: 1764500000,
+  current: true,
+  state: 'pending',
+  decidedAt: 0,
+  appliedVersion: 0,
+  ...overrides,
+});
+
+for (const badEnvelope of [null, 'not-an-array', 42, {}, true]) {
+  const res = inbox.normalizeActionInboxSnapshot({
+    knowledgeReviews: badEnvelope,
+    hasMoreKnowledgeReviews: true,
+    knowledgeReviewsUnavailable: false,
+  });
+  assert.deepEqual(res.knowledgeReviews, [], 'malformed knowledgeReviews envelope must yield empty array');
+  assert.equal(res.hasMoreKnowledgeReviews, false, 'malformed knowledgeReviews envelope must not claim hasMore');
+  assert.equal(
+    res.knowledgeReviewsUnavailable,
+    true,
+    `malformed knowledgeReviews envelope (${String(badEnvelope)}) must mark knowledgeReviewsUnavailable=true`,
+  );
+}
+
+// Valid actionable + structurally valid non-actionable proposals -> non-actionable filtered cleanly without unavailable flag
+const krFiltered = inbox.normalizeActionInboxSnapshot({
+  knowledgeReviews: [
+    validProposalBase({
+      id: '  krp_active  ',
+      projectId: '  prj_kr  ',
+      projectName: '  Formal Kernel  ',
+      entryId: '  pke_1  ',
+      entryTitle: '  Spec Invariant  ',
+      requirementId: '  req_1  ',
+      sweepId: '  kws_1  ',
+    }),
+    validProposalBase({
+      id: 'krp_empty_labels',
+      projectName: '',
+      entryTitle: '',
+    }),
+    validProposalBase({
+      id: 'krp_stale_pending',
+      current: false,
+      state: 'pending',
+      decidedAt: 0,
+      appliedVersion: 0,
+    }),
+    validProposalBase({
+      id: 'krp_approved',
+      current: false,
+      state: 'approved',
+      decidedAt: 1764500500,
+      appliedVersion: 3,
+    }),
+    validProposalBase({
+      id: 'krp_rejected_current',
+      current: true,
+      state: 'rejected',
+      decidedAt: 1764500600,
+      appliedVersion: 0,
+    }),
+    validProposalBase({
+      id: 'krp_rejected_stale',
+      current: false,
+      state: 'rejected',
+      decidedAt: 1764500700,
+      appliedVersion: 0,
+    }),
+  ],
+  hasMoreKnowledgeReviews: true,
+  knowledgeReviewsUnavailable: false,
+});
+assert.equal(krFiltered.knowledgeReviewsUnavailable, false, 'valid non-actionable proposals must not trigger unavailable');
+assert.equal(krFiltered.hasMoreKnowledgeReviews, true);
+assert.deepEqual(krFiltered.knowledgeReviews, [
+  validProposalBase({ id: 'krp_active' }),
+  validProposalBase({ id: 'krp_empty_labels', projectName: '', entryTitle: '' }),
+]);
+
+// Every malformed element shape must be dropped AND force knowledgeReviewsUnavailable=true
+const malformedProposals = [
+  null,
+  undefined,
+  'bad-string',
+  42,
+  ['not', 'plain', 'object'],
+  new Date(),
+  validProposalBase({ id: '   ' }),
+  validProposalBase({ id: 123 }),
+  validProposalBase({ projectId: '' }),
+  validProposalBase({ projectName: null }),
+  validProposalBase({ entryId: '  ' }),
+  validProposalBase({ entryTitle: 42 }),
+  validProposalBase({ requirementId: '' }),
+  validProposalBase({ sweepId: ' ' }),
+  validProposalBase({ baseVersion: 0 }),
+  validProposalBase({ baseVersion: 1.5 }),
+  validProposalBase({ sourceVersion: 0 }),
+  validProposalBase({ sourceVersion: 2, targetVersion: 2 }),
+  validProposalBase({ sourceVersion: 3, targetVersion: 2 }),
+  validProposalBase({ targetVersion: 3.5 }),
+  validProposalBase({ createdAt: 0 }),
+  validProposalBase({ createdAt: -10 }),
+  validProposalBase({ createdAt: Number.MAX_SAFE_INTEGER + 1 }),
+  validProposalBase({ decidedAt: -1 }),
+  validProposalBase({ decidedAt: 0.5 }),
+  validProposalBase({ appliedVersion: -1 }),
+  validProposalBase({ appliedVersion: 0.5 }),
+  validProposalBase({ current: 'true' }),
+  validProposalBase({ state: 'stale' }),
+  validProposalBase({ state: '' }),
+  // Broken state invariants
+  validProposalBase({ state: 'pending', decidedAt: 1764500100, appliedVersion: 0 }),
+  validProposalBase({ state: 'pending', decidedAt: 0, appliedVersion: 3 }),
+  validProposalBase({ state: 'approved', current: false, decidedAt: 0, appliedVersion: 3 }),
+  validProposalBase({ state: 'approved', current: false, decidedAt: 1764500100, appliedVersion: 0 }),
+  validProposalBase({ state: 'approved', current: false, baseVersion: 2, decidedAt: 1764500100, appliedVersion: 2 }),
+  validProposalBase({ state: 'rejected', current: false, decidedAt: 0, appliedVersion: 0 }),
+  validProposalBase({ state: 'rejected', current: false, decidedAt: 1764500100, appliedVersion: 3 }),
+];
+for (let idx = 0; idx < malformedProposals.length; idx += 1) {
+  const bad = malformedProposals[idx];
+  const res = inbox.normalizeActionInboxSnapshot({
+    knowledgeReviews: [validProposalBase({ id: 'krp_good' }), bad],
+    knowledgeReviewsUnavailable: false,
+  });
+  assert.equal(
+    res.knowledgeReviewsUnavailable,
+    true,
+    `malformed proposal case #${idx} must mark knowledgeReviewsUnavailable=true`,
+  );
+  assert.deepEqual(
+    res.knowledgeReviews,
+    [validProposalBase({ id: 'krp_good' })],
+    `malformed proposal case #${idx} must be dropped while keeping valid proposals`,
+  );
+}
+
+// Duplicate proposal IDs (including trimmed match or collision with filtered proposal) -> drop duplicate & mark unavailable
+const dupActive = inbox.normalizeActionInboxSnapshot({
+  knowledgeReviews: [
+    validProposalBase({ id: 'krp_dup' }),
+    validProposalBase({ id: '  krp_dup  ', entryTitle: 'Duplicate' }),
+  ],
+});
+assert.equal(dupActive.knowledgeReviewsUnavailable, true, 'duplicate proposal id must mark unavailable');
+assert.deepEqual(dupActive.knowledgeReviews, [validProposalBase({ id: 'krp_dup' })]);
+
+const dupWithFiltered = inbox.normalizeActionInboxSnapshot({
+  knowledgeReviews: [
+    validProposalBase({ id: 'krp_seen', current: false }),
+    validProposalBase({ id: 'krp_seen', current: true }),
+  ],
+});
+assert.equal(dupWithFiltered.knowledgeReviewsUnavailable, true, 'duplicate id colliding with filtered row must mark unavailable');
+assert.deepEqual(dupWithFiltered.knowledgeReviews, []);
+
 const normalized = inbox.normalizeActionInboxSnapshot({
   interactions: [
     null,
@@ -358,7 +548,7 @@ assert.deepEqual(normalized.unavailableRunIds, ['run-offline', 'run-timeout']);
 assert.equal(normalized.hasMoreRuns, true);
 assert.equal(normalized.hasMoreDeliveries, true);
 
-// 2. Priority sorting: approvals (1) > blocking questions (2) > non-blocking questions (3) > deliveries (4) > blocked schedule issues (5) > deferred schedule issues (6)
+// 2. Priority sorting: approvals (1) > blocking questions (2) > non-blocking questions (3) > deliveries (4) > blocked schedule issues (5) > deferred schedule issues (6) > knowledge reviews (7)
 const orderingSnapshot = inbox.normalizeActionInboxSnapshot({
   interactions: [
     {
@@ -438,11 +628,34 @@ const orderingSnapshot = inbox.normalizeActionInboxSnapshot({
       reason: 'PROJECT_ARCHIVED',
     },
   ],
+  knowledgeReviews: [
+    validProposalBase({
+      id: 'krp-order-1',
+      projectId: 'p1',
+      projectName: 'Alpha',
+      entryId: 'k1',
+      entryTitle: 'Theorem 1',
+      createdAt: 1764501000,
+    }),
+    validProposalBase({
+      id: 'krp-order-2',
+      projectId: 'p2',
+      projectName: 'Beta',
+      entryId: 'k2',
+      entryTitle: 'Theorem 2',
+      baseVersion: 4,
+      sourceVersion: 2,
+      targetVersion: 5,
+      createdAt: 1764500900,
+    }),
+  ],
   unavailableRunIds: ['run-u1'],
   hasMoreRuns: true,
   hasMoreDeliveries: false,
   hasMoreScheduleIssues: true,
   scheduleIssuesUnavailable: false,
+  hasMoreKnowledgeReviews: true,
+  knowledgeReviewsUnavailable: false,
 });
 
 const items = inbox.buildActionInboxItems(orderingSnapshot);
@@ -456,7 +669,9 @@ assert.deepEqual(
         ? item.question.requestId
         : item.kind === 'delivery'
           ? item.delivery.deliveryId
-          : item.issue.occurrenceId,
+          : item.kind === 'schedule_issue'
+            ? item.issue.occurrenceId
+            : item.proposal.id,
   ]),
   [
     ['approval', 1, 'app-a'],
@@ -471,16 +686,34 @@ assert.deepEqual(
     ['schedule_issue', 5, 'occ-blk-2'],
     ['schedule_issue', 6, 'occ-def-1'],
     ['schedule_issue', 6, 'occ-def-2'],
+    ['knowledge_review', 7, 'krp-order-1'],
+    ['knowledge_review', 7, 'krp-order-2'],
   ],
 );
 assert.equal(items[8].id, 'schedule-issue:p1:t4:s4:occ-blk-1');
 assert.equal(items[8].targetPath, '/work/projects/p1?task=t4&schedule=s4&occurrence=occ-blk-1');
 assert.equal(items[10].id, 'schedule-issue:p1:t3:s3:occ-def-1');
 assert.equal(items[10].targetPath, '/work/projects/p1?task=t3&schedule=s3&occurrence=occ-def-1');
+assert.equal(items[12].id, 'knowledge-review:p1:krp-order-1');
+assert.equal(items[12].priority, 7);
+assert.equal(items[13].id, 'knowledge-review:p2:krp-order-2');
+assert.equal(items[13].priority, 7);
 
-// 3. Summary counts and filtering
-const counts = inbox.summarizeActionInbox(orderingSnapshot, items);
-assert.deepEqual(counts, {
+// Rollout-off suppression: includeKnowledgeReviews=false omits tier-7 knowledge_review items
+assert.deepEqual(
+  inbox.buildActionInboxItems(orderingSnapshot, { includeKnowledgeReviews: true }),
+  items,
+);
+const suppressedItems = inbox.buildActionInboxItems(orderingSnapshot, {
+  includeKnowledgeReviews: false,
+});
+assert.equal(suppressedItems.length, 12);
+assert.equal(
+  suppressedItems.some((item) => item.kind === 'knowledge_review'),
+  false,
+  'includeKnowledgeReviews:false must suppress all knowledge_review items',
+);
+assert.deepEqual(inbox.summarizeActionInbox(orderingSnapshot, suppressedItems), {
   all: 12,
   approvals: 2,
   questions: 4,
@@ -490,15 +723,36 @@ assert.deepEqual(counts, {
   scheduleIssues: 4,
   blockedScheduleIssues: 2,
   deferredScheduleIssues: 2,
+  knowledgeReviews: 0,
   unavailableRuns: 1,
 });
-assert.equal(inbox.filterActionInboxItems(items, 'all').length, 12);
+
+// 3. Summary counts and filtering
+const counts = inbox.summarizeActionInbox(orderingSnapshot, items);
+assert.deepEqual(counts, {
+  all: 14,
+  approvals: 2,
+  questions: 4,
+  blockingQuestions: 2,
+  nonBlockingQuestions: 2,
+  deliveries: 2,
+  scheduleIssues: 4,
+  blockedScheduleIssues: 2,
+  deferredScheduleIssues: 2,
+  knowledgeReviews: 2,
+  unavailableRuns: 1,
+});
+assert.equal(inbox.filterActionInboxItems(items, 'all').length, 14);
 assert.equal(inbox.filterActionInboxItems(items, 'approvals').length, 2);
 assert.equal(inbox.filterActionInboxItems(items, 'questions').length, 4);
 assert.equal(inbox.filterActionInboxItems(items, 'deliveries').length, 2);
 assert.deepEqual(
   inbox.filterActionInboxItems(items, 'schedule_issues').map((item) => item.issue.occurrenceId),
   ['occ-blk-1', 'occ-blk-2', 'occ-def-1', 'occ-def-2'],
+);
+assert.deepEqual(
+  inbox.filterActionInboxItems(items, 'knowledge_reviews').map((item) => item.proposal.id),
+  ['krp-order-1', 'krp-order-2'],
 );
 
 // 3b. Partial coverage overlap: same runId legitimately in BOTH interactions (known approvals OR known questions) AND unavailableRunIds
@@ -570,6 +824,7 @@ assert.deepEqual(inbox.summarizeActionInbox(partialOverlapSnapshot, partialOverl
   scheduleIssues: 0,
   blockedScheduleIssues: 0,
   deferredScheduleIssues: 0,
+  knowledgeReviews: 0,
   unavailableRuns: 3,
 });
 
@@ -760,10 +1015,41 @@ assert.equal(i18n.actionInboxText.en.navWork, 'Work');
 assert.equal(i18n.actionInboxText.zh.navWork, '工作');
 assert.equal(i18n.actionInboxText.en.filterScheduleIssues, 'Schedule issues');
 assert.equal(i18n.actionInboxText.zh.filterScheduleIssues, '计划异常');
+assert.equal(i18n.actionInboxText.en.filterKnowledgeReviews, 'Knowledge reviews');
+assert.equal(i18n.actionInboxText.zh.filterKnowledgeReviews, '知识复核');
+assert.equal(
+  i18n.actionInboxText.en.readOnlyNotice,
+  'Read-only triage queue: approvals, answers, delivery acceptances, and schedule recovery are completed inside the authoritative run or project work screen.',
+);
+for (const key of [
+  'pageSubtitleWithKnowledgeReviews',
+  'readOnlyNoticeWithKnowledgeReviews',
+  'summaryKnowledgeReviews',
+  'summaryKnowledgeReviewsUnavailable',
+  'filterKnowledgeReviews',
+  'knowledgeReviewsUnavailableTitle',
+  'knowledgeReviewsUnavailableBody',
+  'knowledgeReviewsUnavailableAction',
+  'moreKnowledgeReviewsTitle',
+  'moreKnowledgeReviewsBody',
+  'emptyBodyWithKnowledgeReviews',
+  'statusKnowledgeReviewsUnavailable',
+]) {
+  assert.ok(key in i18n.actionInboxText.en, `missing en.${key}`);
+  assert.ok(key in i18n.actionInboxText.zh, `missing zh.${key}`);
+}
 assert.equal(i18n.formatActionInboxText('Checked {limit} runs', { limit: 24 }), 'Checked 24 runs');
 assert.equal(
   i18n.formatActionInboxText(i18n.actionInboxText.en.moreScheduleIssuesTitle, { limit: inbox.INBOX_SCHEDULE_ISSUE_LIMIT }),
   'Showing the first 50 schedule issues',
 );
+assert.equal(
+  i18n.formatActionInboxText(i18n.actionInboxText.en.moreKnowledgeReviewsTitle, { limit: inbox.INBOX_KNOWLEDGE_REVIEW_LIMIT }),
+  'Showing the first 50 knowledge reviews',
+);
+assert.equal(
+  i18n.formatActionInboxText(i18n.actionInboxText.zh.moreKnowledgeReviewsTitle, { limit: inbox.INBOX_KNOWLEDGE_REVIEW_LIMIT }),
+  '仅展示前 50 条知识复核提案',
+);
 
-console.log('Action Inbox unit checks passed: normalization (including scheduleIssues & Old Hub compat), priority sorting (1-6), URL builders, legacy 404 classification, read-only GET transport, summaries, and en/zh i18n parity.');
+console.log('Action Inbox unit checks passed: normalization (including scheduleIssues, knowledgeReviews & Old Hub compat), priority sorting (1-7 + rollout suppression), URL builders, legacy 404 classification, read-only GET transport, summaries, and en/zh i18n parity.');
