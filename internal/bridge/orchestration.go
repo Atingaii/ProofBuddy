@@ -439,14 +439,7 @@ func (s *orchestrationNativeSession) close() {
 		}
 	}
 	for _, claude := range claudeSessions {
-		_ = claude.stdin.Close()
-		if claude.cmd != nil && claude.cmd.Process != nil {
-			_ = terminateProcessGroup(claude.cmd.Process.Pid)
-		}
-		waitClaudeSessionExit(claude)
-		if claude.release != nil {
-			claude.release()
-		}
+		claude.close()
 	}
 	for _, runtime := range runtimes {
 		runtime.retainResumeMetadata()
@@ -1710,14 +1703,7 @@ func (m *OrchestrationManager) resetNativeInteractiveSessionForContinuation(cli,
 		if claude == nil {
 			return
 		}
-		_ = claude.stdin.Close()
-		if claude.cmd != nil && claude.cmd.Process != nil {
-			_ = terminateProcessGroup(claude.cmd.Process.Pid)
-		}
-		waitClaudeSessionExit(claude)
-		if claude.release != nil {
-			claude.release()
-		}
+		claude.close()
 		session.setClaudeSessionLocked(workerSlot, nil)
 	}
 }

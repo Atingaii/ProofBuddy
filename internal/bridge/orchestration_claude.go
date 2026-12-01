@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tencent/codex-bridge/internal/protocol"
 	"io"
 	"log/slog"
 	"net"
@@ -19,12 +18,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tencent/codex-bridge/internal/protocol"
 )
+
+var errClaudeStreamEndedBeforeResult = errors.New("claude stream ended before result")
 
 type orchestrationClaudeSession struct {
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	stdout         *bufio.Reader
+	stdoutPipe     *os.File
 	stderr         *syncBuffer
 	sessionID      string
 	mode           string
@@ -80,6 +84,18 @@ func waitClaudeSessionExit(claude *orchestrationClaudeSession) {
 	select {
 	case <-claude.exited:
 	case <-time.After(10 * time.Second):
+	}
+}
+
+func (claude *orchestrationClaudeSession) close() {
+	_ = claude.stdin.Close()
+	_ = claude.stdoutPipe.Close()
+	if !claudeSessionExited(claude) && claude.cmd != nil && claude.cmd.Process != nil {
+		_ = terminateProcessGroup(claude.cmd.Process.Pid)
+	}
+	waitClaudeSessionExit(claude)
+	if claude.release != nil {
+		claude.release()
 	}
 }
 
@@ -177,7 +193,9 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		claude.approvalServer.updateTurn(turnID, role)
 	}
 	if err := writeClaudeStreamUserMessage(claude.stdin, prompt); err != nil {
-		m.resetClaudeSessionIfDead(session, workerSlot, claude, payload.RunID)
+		if claudeSessionExited(claude) {
+			m.discardClaudeSession(session, workerSlot, claude, payload.RunID)
+		}
 		return "", nil, claude.mode, err
 	}
 	timeouts := newExplicitTimeoutWatchdogs(m, payload.RunID, turnID, role, "claude", func() {
@@ -203,6 +221,14 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		ExplicitTimeouts:    timeouts,
 		Model:               m.claudeModelForPayloadSlot(payload, workerSlot),
 	})
+	streamEnded := errors.Is(err, errClaudeStreamEndedBeforeResult) || (claudeSessionExited(claude) && errors.Is(err, os.ErrDeadlineExceeded))
+	if streamEnded {
+		// stdout can reach EOF before exec has drained stderr. Stop sending
+		// input and wait for that drain before reporting the provider error.
+		cancelLive()
+		_ = claude.stdin.Close()
+		waitClaudeSessionExit(claude)
+	}
 	if timeoutErr := timeouts.Err(); timeoutErr != nil {
 		err = timeoutErr
 	}
@@ -212,8 +238,8 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 			err = errors.New(msg)
 		}
 	}
-	if err != nil {
-		m.resetClaudeSessionIfDead(session, workerSlot, claude, payload.RunID)
+	if err != nil && (streamEnded || claudeSessionExited(claude)) {
+		m.discardClaudeSession(session, workerSlot, claude, payload.RunID)
 	}
 	if err == nil {
 		m.registerClaudeNativeResume(state.NativeSession, claude, workerSlot, payload.RunID, sessionCWD)
@@ -244,23 +270,17 @@ func (m *OrchestrationManager) claudeSessionAvailableForResumeLocked(session *or
 	return ok, nil
 }
 
-// resetClaudeSessionIfDead drops a cached interactive session whose CLI
-// process has exited so the next turn respawns it, instead of leaving every
-// following turn to fail against the same broken pipes.
-func (m *OrchestrationManager) resetClaudeSessionIfDead(session *orchestrationNativeSession, workerSlot string, claude *orchestrationClaudeSession, runID string) {
-	if !claudeSessionExited(claude) {
+// discardClaudeSession removes an exited session or one whose stream ended.
+func (m *OrchestrationManager) discardClaudeSession(session *orchestrationNativeSession, workerSlot string, claude *orchestrationClaudeSession, runID string) {
+	session.mu.Lock()
+	if session.claudeSessionLocked(workerSlot) != claude {
+		session.mu.Unlock()
 		return
 	}
-	session.mu.Lock()
-	if session.claudeSessionLocked(workerSlot) == claude {
-		session.setClaudeSessionLocked(workerSlot, nil)
-	}
+	session.setClaudeSessionLocked(workerSlot, nil)
 	session.mu.Unlock()
-	_ = claude.stdin.Close()
-	if claude.release != nil {
-		claude.release()
-	}
-	slog.Warn("[bridge] claude interactive session process died; next turn will respawn", "run_id", runID)
+	claude.close()
+	slog.Warn("[bridge] claude interactive session ended; next turn will respawn", "run_id", runID)
 }
 
 func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.Context, payload protocol.OrchestrationStartPayload, state *orchestrationSessionState, workerSlot string, runtime orchestrationWorkerRuntime) (*orchestrationClaudeSession, error) {
@@ -271,12 +291,8 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		}
 		// The CLI process died between turns; tear the cached session down and
 		// respawn instead of writing every following turn into a broken pipe.
-		stale := current
 		session.setClaudeSessionLocked(workerSlot, nil)
-		_ = stale.stdin.Close()
-		if stale.release != nil {
-			stale.release()
-		}
+		current.close()
 		slog.Warn("[bridge] claude interactive session process exited; respawning", "run_id", payload.RunID)
 	}
 	resume := state.claudeStarted(workerSlot)
@@ -313,19 +329,25 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		releaseApprovalServer()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Keep the reader under session ownership. cmd.Wait would close a
+	// StdoutPipe before the turn reader could consume any final frames.
+	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		releaseApprovalServer()
 		return nil, err
 	}
+	defer stdoutWriter.Close()
+	cmd.Stdout = stdoutWriter
 	stderr := &syncBuffer{}
 	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = stdout.Close()
 		releaseApprovalServer()
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
 		releaseApprovalServer()
 		return nil, err
 	}
@@ -337,6 +359,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		cmd:            cmd,
 		stdin:          &lockedClaudeInput{WriteCloser: stdin},
 		stdout:         bufio.NewReaderSize(stdout, 64*1024),
+		stdoutPipe:     stdout,
 		stderr:         stderr,
 		sessionID:      state.claudeSessionID(workerSlot),
 		mode:           mode,
@@ -346,6 +369,8 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 	}
 	go func(c *orchestrationClaudeSession) {
 		_ = c.cmd.Wait()
+		// A child of the CLI can still hold stdout open after CLI exit.
+		_ = c.stdoutPipe.SetReadDeadline(time.Now().Add(c.cmd.WaitDelay))
 		close(c.exited)
 	}(claude)
 	session.setClaudeSessionLocked(workerSlot, claude)
@@ -1181,7 +1206,7 @@ func (m *OrchestrationManager) scanClaudeJSONLWithOptions(stdout io.Reader, runI
 		scheduleIdleClose()
 	}
 	if options.ReturnAfterResult && !receivedResult {
-		return strings.TrimSpace(content.String()), tools, errors.New("claude stream ended before result")
+		return strings.TrimSpace(content.String()), tools, errClaudeStreamEndedBeforeResult
 	}
 	if pendingFailedTool != nil {
 		return strings.TrimSpace(content.String()), tools, failedToolWithoutFollowupError("claude", *pendingFailedTool)

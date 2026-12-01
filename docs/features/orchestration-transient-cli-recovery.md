@@ -65,6 +65,13 @@ returned result:
 | cancellation/deadline | stop immediately |
 | permanent CLI or command failure | report the concrete error without retry |
 
+An interactive Claude process may emit its final result immediately before
+exiting. The Bridge reads remaining stdout independently of process reaping.
+If stdout ends before the result, the Bridge closes input and allows stderr
+to drain within the exit timeout so a provider capacity error can still be
+classified. The stdout reader also has a deadline after exit to bound pipes
+inherited by subprocesses.
+
 Active-writer, transport, and missing-final retries have separate counters. An
 active-writer response cannot be merged with stream recovery because Codex
 rejected `turn/start` before accepting the prompt; that class must retry the

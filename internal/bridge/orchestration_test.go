@@ -2191,7 +2191,18 @@ func TestRelayCLIModelCapacityRetryWaitHonorsCancellation(t *testing.T) {
 func TestOrchestrationModelCapacityExhaustionEndsWithProviderReason(t *testing.T) {
 	tmp := t.TempDir()
 	claudePath := filepath.Join(tmp, "claude")
-	if err := os.WriteFile(claudePath, []byte(fakeClaudeErrorScript("Selected model is at capacity. Please try a different model.")), 0o755); err != nil {
+	// Close stdout before stderr is delivered to exercise the two streams'
+	// independent lifetimes. Wait for the Bridge to release its input.
+	script := `#!/usr/bin/env python3
+import os
+import sys
+
+os.close(sys.stdout.fileno())
+sys.stdin.read()
+print("Selected model is at capacity. Please try a different model.", file=sys.stderr, flush=True)
+sys.exit(1)
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
@@ -2212,6 +2223,50 @@ func TestOrchestrationModelCapacityExhaustionEndsWithProviderReason(t *testing.T
 	}
 	if orchestrationEventsContain(events, "turn.delta", "claude", "continuing this same turn") {
 		t.Fatalf("capacity exhaustion incorrectly started missing-final continuation: %#v", events)
+	}
+}
+
+func TestClaudeInteractivePreservesFinalFrameAfterProcessExit(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/bin/sh
+read -r prompt
+echo '{"type":"result","result":"CLI result after exit"}'
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_final_frame"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	native.mu.Lock()
+	session, err := manager.ensureClaudeInteractiveSessionLocked(
+		context.Background(), payload, state, orchestrationClaudeDefaultSlot, orchestrationWorkerRuntime{},
+	)
+	native.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudeStreamUserMessage(session.stdin, "finish"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Claude fixture did not exit")
+	}
+	content, _, err := manager.scanClaudeJSONLWithOptions(session.stdout, runID, "turn_1", "implementer", claudeScanOptions{ReturnAfterResult: true})
+	if err != nil || content != "CLI result after exit" {
+		t.Fatalf("final result = %q, %v", content, err)
 	}
 }
 
