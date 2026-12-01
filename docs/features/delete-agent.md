@@ -22,9 +22,9 @@ agent is asked to shut down before its Hub connection is closed.
   Graphs awaiting further dispatch stop until the owner explicitly resumes work.
 - Upgrade removes legacy revocation markers and repair tokens still bound to
   deleted machines. Earlier legacy repair tokens did not record their machine.
-  Upgrade invalidates unused unbound tokens with the old `repair ` label prefix,
-  including custom enrollment tokens that used the same label. Reissue the
-  command when needed. New repair tokens are bound to the original machine in
+  Upgrade invalidates unused unbound tokens with the old `repair` label or
+  `repair ` prefix, including custom enrollment tokens with those labels. Reissue
+  the command when needed. New repair tokens are bound to the original machine in
   both connection modes. Enrollment reserves the legacy marker prefix so it
   cannot become a machine identity.
 - `DELETE /api/agents/{agentID}` deletes only agents visible to the current
@@ -36,6 +36,9 @@ agent is asked to shut down before its Hub connection is closed.
   For `nohup` fallback endpoints, exiting the process is the cleanup action.
 - Hub requests shutdown only after the transaction commits. A storage failure
   leaves the machine and its work intact so the owner can retry the deletion.
+- Run creation checks machine availability in the same transaction as the first
+  durable work records. A pending manual run deletion can finish as part of
+  machine settlement.
 
 ## Implementation Steps
 

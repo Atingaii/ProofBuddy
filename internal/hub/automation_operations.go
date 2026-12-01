@@ -167,6 +167,9 @@ func (s *Server) createOrchestrationOperation(ctx context.Context, uid string, r
 		run, err = s.store.CreateOrchestrationRun(ctx, params)
 	}
 	if err != nil {
+		if errors.Is(err, store.ErrOrchestrationAgentUnavailable) {
+			return store.OrchestrationRun{}, &operationError{http.StatusConflict, "AGENT_OFFLINE", "the selected machine is no longer available"}
+		}
 		if req.ProjectTask != nil && (errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrProjectArchived)) {
 			serverutil.WriteError(w, http.StatusConflict, "PROJECT_TASK_CHANGED", "the project task changed before execution was accepted")
 			return store.OrchestrationRun{}, response.failure()

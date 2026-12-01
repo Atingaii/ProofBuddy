@@ -189,7 +189,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`WITH deleted_machines AS (SELECT machine_id FROM agents WHERE deleted_at IS NOT NULL)
 		DELETE FROM enroll_tokens WHERE substr(used_by_machine, 1, 8) = 'deleted:'
 			OR used_by_machine IN deleted_machines OR target_machine_id IN deleted_machines
-			OR (binding_version = 0 AND COALESCE(used_by_machine, '') = '' AND target_machine_id = '' AND label GLOB 'repair *');`,
+			OR (binding_version = 0 AND COALESCE(used_by_machine, '') = '' AND target_machine_id = ''
+				AND (label = 'repair' OR label GLOB 'repair *'));`,
 		`CREATE TABLE IF NOT EXISTS orchestration_runs (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
@@ -968,7 +969,13 @@ func settleCancelingOrchestrationRunsTx(ctx context.Context, tx *sql.Tx, agentID
 			return nil, err
 		}
 		if changed {
-			events = append(events, event)
+			deleted, err := deleteOrchestrationRunIfRequested(ctx, tx, id)
+			if err != nil {
+				return nil, err
+			}
+			if !deleted {
+				events = append(events, event)
+			}
 		}
 	}
 	return events, nil
@@ -2220,6 +2227,13 @@ func createOrchestrationRunTx(ctx context.Context, tx *sql.Tx, now int64, params
 	if params.Mode != "collaboration" && params.Mode != "debate" {
 		return OrchestrationRun{}, errors.New("mode must be collaboration or debate")
 	}
+	var activeAgent bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM agents WHERE id = ? AND deleted_at IS NULL)`, params.AgentID).Scan(&activeAgent); err != nil {
+		return OrchestrationRun{}, err
+	}
+	if !activeAgent {
+		return OrchestrationRun{}, ErrOrchestrationAgentUnavailable
+	}
 	params.WorkerPair = normalizeOrchestrationWorkerPair(params.WorkerPair)
 	params.FirstCLI = normalizeOrchestrationFirstCLI(params.FirstCLI)
 	if params.WorkerPair == protocol.WorkerPairCodexCodex {
@@ -2473,7 +2487,11 @@ func (s *Store) RequestDeleteOrchestrationRun(ctx context.Context, id, userID st
 }
 
 func (s *Store) DeleteOrchestrationRunIfRequested(ctx context.Context, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `
+	return deleteOrchestrationRunIfRequested(ctx, s.db, id)
+}
+
+func deleteOrchestrationRunIfRequested(ctx context.Context, exec orchestrationExecutor, id string) (bool, error) {
+	res, err := exec.ExecContext(ctx, `
 		DELETE FROM orchestration_runs
 		WHERE id = ? AND delete_requested = 1 AND status IN (?, ?, ?)
 	`, id, OrchestrationCompleted, OrchestrationFailed, OrchestrationCanceled)

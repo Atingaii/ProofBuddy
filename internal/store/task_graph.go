@@ -107,7 +107,10 @@ type DurableOrchestrationContinuation struct {
 	WorkerProfiles        map[string]protocol.WorkerProfileBinding
 }
 
-var ErrOrchestrationRunActive = errors.New("orchestration run is still active")
+var (
+	ErrOrchestrationRunActive        = errors.New("orchestration run is still active")
+	ErrOrchestrationAgentUnavailable = errors.New("orchestration machine is unavailable")
+)
 
 func (s *Store) CreateDurableOrchestrationRun(ctx context.Context, params CreateOrchestrationRunParams, message OrchestrationEvent,
 	define func(runID string, promptSeq int64) (OrchestrationTaskGraphDefinition, error)) (OrchestrationRun, OrchestrationEvent, OrchestrationTaskGraph, error) {

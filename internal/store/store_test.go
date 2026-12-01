@@ -817,6 +817,7 @@ func TestMigrateRemovesLegacyDeletedMachineCredentials(t *testing.T) {
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO enroll_tokens (token, used_by_machine, target_machine_id, label)
 		VALUES ('legacy-revoked', 'deleted:machine-legacy', '', ''), ('legacy-repair', NULL, 'machine-legacy', ''),
 		       ('legacy-interrupted', 'machine-legacy', '', ''), ('legacy-unscoped-repair', NULL, '', 'repair Lab'),
+		       ('legacy-unscoped-blank-name', NULL, '', 'repair'),
 		       ('legacy-unbound', NULL, '', '')`); err != nil {
 		t.Fatal(err)
 	}
@@ -826,7 +827,7 @@ func TestMigrateRemovesLegacyDeletedMachineCredentials(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []string{"legacy-revoked", "legacy-repair", "legacy-interrupted", "legacy-unscoped-repair"} {
+	for _, token := range []string{"legacy-revoked", "legacy-repair", "legacy-interrupted", "legacy-unscoped-repair", "legacy-unscoped-blank-name"} {
 		if err := st.ConsumeEnrollToken(ctx, token, "machine-legacy"); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("legacy credential still accepted: %v", err)
 		}
@@ -890,6 +891,11 @@ func TestDeleteAgentRollsBackWhenDurableSettlementFails(t *testing.T) {
 	}
 	if events, err := st.DeleteAgent(ctx, agent.ID); err != nil || len(events) != 1 || events[0].RunID != run.ID {
 		t.Fatalf("retry did not commit the orchestration outcome: %+v, %v", events, err)
+	}
+	if _, err := st.CreateOrchestrationRun(ctx, CreateOrchestrationRunParams{
+		UserID: user.ID, AgentID: agent.ID, Title: "after deletion", Mode: "collaboration", Prompt: "continue", MaxTurns: 2,
+	}); !errors.Is(err, ErrOrchestrationAgentUnavailable) {
+		t.Fatalf("creation accepted a machine that was removed: %v", err)
 	}
 }
 
