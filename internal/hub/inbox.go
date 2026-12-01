@@ -75,14 +75,13 @@ func (s *Server) addInboxKnowledgeReviews(ctx context.Context, uid string, respo
 		return
 	}
 	user, err := s.store.UserByID(ctx, uid)
-	if err != nil {
-		response["knowledgeReviewsUnavailable"] = true
-		return
+	var items []store.KnowledgeReviewProposal
+	if err == nil {
+		if !s.featureEnabled(rollout.FeatureScheduledKnowledgeReview, user) {
+			return
+		}
+		items, err = s.store.PendingInboxKnowledgeReviews(ctx, uid)
 	}
-	if !s.featureEnabled(rollout.FeatureScheduledKnowledgeReview, user) {
-		return
-	}
-	items, err := s.store.PendingInboxKnowledgeReviews(ctx, uid)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "[hub] inbox knowledge reviews unavailable", "error", err)

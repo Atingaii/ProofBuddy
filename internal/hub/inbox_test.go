@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/protocol"
+	"github.com/tencent/codex-bridge/internal/rollout"
 	"github.com/tencent/codex-bridge/internal/store"
 )
 
@@ -278,5 +279,34 @@ func TestInboxKeepsRunStateWhenScheduleIssuesAreUnavailable(t *testing.T) {
 	}
 	if unavailable := view["unavailableRunIds"].([]any); len(unavailable) != 1 || unavailable[0] != run.ID {
 		t.Fatalf("schedule failure affected run reporting: %#v", view)
+	}
+}
+
+func TestInboxKeepsRunStateWhenKnowledgeReviewsAreUnavailable(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	s.rollouts = rollout.New(map[string]string{rollout.FeatureScheduledKnowledgeReview: "all"})
+	run := createOrchestrationRun(t, st, uid, agentID)
+	response := make(map[string]any)
+	s.addInboxKnowledgeReviews(context.Background(), "missing-user", response)
+	if items, ok := response["knowledgeReviews"].([]store.KnowledgeReviewProposal); !ok || items == nil || len(items) != 0 ||
+		response["hasMoreKnowledgeReviews"] != false || response["knowledgeReviewsUnavailable"] != true {
+		t.Fatalf("user lookup failure returned a partial envelope: %#v", response)
+	}
+
+	db, err := sql.Open("sqlite", s.cfg.Hub.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DROP TABLE project_knowledge_review_proposals`); err != nil {
+		t.Fatal(err)
+	}
+	view := getJSON(t, s, uid, "/api/inbox", http.StatusOK)
+	if items, ok := view["knowledgeReviews"].([]any); !ok || len(items) != 0 ||
+		view["knowledgeReviewsUnavailable"] != true || view["hasMoreKnowledgeReviews"] != false {
+		t.Fatalf("knowledge review failure returned a partial envelope: %#v", view)
+	}
+	if unavailable := view["unavailableRunIds"].([]any); len(unavailable) != 1 || unavailable[0] != run.ID {
+		t.Fatalf("knowledge review failure affected run reporting: %#v", view)
 	}
 }

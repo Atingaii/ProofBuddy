@@ -14,12 +14,12 @@ Skill 优化由[完整 Dreaming 边界](proofbuddy-multi-agent-workspace.md#51-�
 
 - Hub 通过 `scheduled-knowledge-review` rollout 允许对应账号访问，默认关闭。
   计划设置按项目归属检查。保存使用当前设置修订，首次启用从保存时间开始计时。
-- 间隔使用 UTC 秒，限一天至三十天。只读扫描按项目、知识条目顺序分批执行。
-  每批最多读取 32 条知识版本引用。循环每次最多处理 8 个项目各一批，
-  以可继续的顺序跨项目轮转。项目和账号暂停均阻止下一批。
+- 间隔使用 UTC 秒，限一天至三十天。调度按到期时间和项目 ID 轮转，计划内部按知识条目
+  顺序分批。每批最多读取 32 条知识版本引用。每轮在 4 秒内检查最多 32 个候选项目，
+  另读一条判断后续页，最多处理 8 个符合开放条件的项目各一批。项目和账号暂停均阻止下一批。
 - 扫描回执记录计划修订、到期槽、进度和实际新增数量。重启后继续未完成批次，
   错过的时点合并记录。编辑间隔或禁用计划时结束已开始的扫描，
-  已产生提案仍可审阅。归档项目可读历史。
+  已产生提案仍可审阅。归档项目停止计划，保留历史读取。
 
 ## 来源与决定
 
@@ -33,19 +33,23 @@ Skill 优化由[完整 Dreaming 边界](proofbuddy-multi-agent-workspace.md#51-�
 
 ## HTTP 契约
 
-`/api/me` 的 `features` 包含 `scheduled-knowledge-review` 时显示入口。以下接口
+`/api/me` 的 `user.features` 包含 `scheduled-knowledge-review` 时显示入口。以下接口
 沿用项目 ID 和现有身份验证。能力关闭或项目不属于当前账号时返回 `404 NOT_FOUND`。
 列表以现有项目页大小和不透明 `beforeId` 分页。
 
 | 调用 | 输入和结果 |
 | --- | --- |
 | `GET /api/projects/{projectID}/knowledge-review/policy` | `{ policy }`。初始为禁用，修订为 1，间隔为 604800 秒 |
-| `PUT /api/projects/{projectID}/knowledge-review/policy` | `{ enabled, intervalSeconds, expectedRevision }`。返回 `{ policy }`；保存冲突返回 `409 KNOWLEDGE_REVIEW_POLICY_CHANGED` |
+| `PUT /api/projects/{projectID}/knowledge-review/policy` | `{ enabled, intervalSeconds, expectedRevision }`。启停均需提交有效的 `intervalSeconds`。保存冲突返回 `409 KNOWLEDGE_REVIEW_POLICY_CHANGED` |
 | `GET /api/projects/{projectID}/knowledge-review/sweeps` | `{ sweeps, nextBeforeId }`，按最新回执排列 |
 | `GET /api/projects/{projectID}/knowledge-review/proposals` | `{ proposals, nextBeforeId }`，包括历史决定 |
 | `GET /api/projects/{projectID}/knowledge-review/proposals/{proposalID}` | `{ proposal, knowledge, sourceSpecification, targetSpecification }`，显示不可变的审阅来源 |
-| `POST /api/projects/{projectID}/knowledge-review/proposals/{proposalID}/approve` | `{ title, body }`，返回 `{ proposal }`。并发变更返回 `409 KNOWLEDGE_REVIEW_STALE` |
-| `POST /api/projects/{projectID}/knowledge-review/proposals/{proposalID}/reject` | `{}`，返回 `{ proposal }`。相反决定或批准内容不一致返回 `409 KNOWLEDGE_REVIEW_DECIDED` |
+| `POST /api/projects/{projectID}/knowledge-review/proposals/{proposalID}/approve` | `{ title, body }`，返回 `{ proposal }`。并发变更返回 `409 KNOWLEDGE_REVIEW_STALE`。同一决定使用不同正文重放时返回 `409 KNOWLEDGE_REVIEW_DECIDED` |
+| `POST /api/projects/{projectID}/knowledge-review/proposals/{proposalID}/reject` | `{}`，返回 `{ proposal }`，也允许拒绝基线已过时的待审核提案 |
+
+相反的决定返回 `409 KNOWLEDGE_REVIEW_DECIDED`。归档项目的写入返回
+`409 PROJECT_ARCHIVED`。冲突响应以 `{ code, message }` 表达，客户端通过 GET
+重新读取计划或提案。
 
 计划字段为 `enabled`、`revision`、`intervalSeconds`、`nextAt`。停止时 `nextAt`
 为 0，扫描中保留原计划的下一时间槽。回执字段为 `id`、`policyRevision`、

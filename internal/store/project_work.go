@@ -185,6 +185,10 @@ func (s *Store) ArchiveProject(ctx context.Context, userID, id string) (Project,
 	if err := cancelKnowledgeReviewSweep(ctx, tx, project.ID, project.ArchivedAt); err != nil {
 		return Project{}, err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE project_knowledge_review_policies
+		SET enabled = 0, next_at = 0, revision = revision + 1 WHERE project_id = ? AND enabled = 1`, project.ID); err != nil {
+		return Project{}, err
+	}
 	return project, tx.Commit()
 }
 

@@ -37,53 +37,85 @@ type Subject struct {
 }
 
 type Evaluator struct {
-	policies map[string]string
+	policies map[string]policy
+}
+
+type policyKind uint8
+
+const (
+	rolloutOff policyKind = iota
+	rolloutAll
+	rolloutAdmin
+	rolloutPercent
+	rolloutUsers
+)
+
+type policy struct {
+	kind    policyKind
+	percent int
+	users   []string
+}
+
+func parsePolicy(value string) policy {
+	value = strings.TrimSpace(strings.ToLower(value))
+	switch value {
+	case "all", "on", "enabled":
+		return policy{kind: rolloutAll}
+	case "admin":
+		return policy{kind: rolloutAdmin}
+	}
+	if raw, ok := strings.CutPrefix(value, "percent:"); ok {
+		percent, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err == nil && percent > 0 {
+			if percent >= 100 {
+				return policy{kind: rolloutAll}
+			}
+			return policy{kind: rolloutPercent, percent: percent}
+		}
+	}
+	if raw, ok := strings.CutPrefix(value, "users:"); ok {
+		var users []string
+		for candidate := range strings.SplitSeq(raw, ",") {
+			if name := strings.TrimSpace(candidate); name != "" {
+				users = append(users, name)
+			}
+		}
+		if len(users) > 0 {
+			return policy{kind: rolloutUsers, users: users}
+		}
+	}
+	return policy{}
 }
 
 func New(policies map[string]string) Evaluator {
-	copy := make(map[string]string, len(policies))
-	for feature, policy := range policies {
-		feature = normalizeFeature(feature)
-		if feature != "" {
-			copy[feature] = strings.TrimSpace(strings.ToLower(policy))
+	parsed := make(map[string]policy, len(policies))
+	for feature, value := range policies {
+		if feature = normalizeFeature(feature); feature != "" {
+			parsed[feature] = parsePolicy(value)
 		}
 	}
-	return Evaluator{policies: copy}
+	return Evaluator{policies: parsed}
 }
 
 func (e Evaluator) Enabled(feature string, subject Subject) bool {
 	feature = normalizeFeature(feature)
-	policy := e.policies[feature]
-	switch policy {
-	case "all", "on", "enabled":
+	p := e.policies[feature]
+	switch p.kind {
+	case rolloutAll:
 		return true
-	case "admin":
+	case rolloutAdmin:
 		return subject.Admin
-	case "off", "disabled", "":
-		return false
-	}
-	if raw, ok := strings.CutPrefix(policy, "percent:"); ok {
-		percent, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil || percent <= 0 {
-			return false
-		}
-		if percent >= 100 {
-			return true
-		}
+	case rolloutPercent:
 		if strings.TrimSpace(subject.ID) == "" {
 			return false
 		}
 		h := fnv.New32a()
 		_, _ = h.Write([]byte(feature + "\x00" + subject.ID))
-		return int(h.Sum32()%100) < percent
-	}
-	if raw, ok := strings.CutPrefix(policy, "users:"); ok {
+		return int(h.Sum32()%100) < p.percent
+	case rolloutUsers:
 		username := strings.TrimSpace(subject.Username)
-		if username == "" {
-			return false
-		}
-		for _, candidate := range strings.Split(raw, ",") {
-			if configured := strings.TrimSpace(candidate); configured != "" && strings.EqualFold(configured, username) {
+		for _, configured := range p.users {
+			if strings.EqualFold(configured, username) {
 				return true
 			}
 		}
@@ -94,12 +126,7 @@ func (e Evaluator) Enabled(feature string, subject Subject) bool {
 // HasRollout avoids polling for work whose rollout is absent or disabled.
 // Use Enabled to authorize any subject.
 func (e Evaluator) HasRollout(feature string) bool {
-	switch e.policies[normalizeFeature(feature)] {
-	case "", "off", "disabled":
-		return false
-	default:
-		return true
-	}
+	return e.policies[normalizeFeature(feature)].kind != rolloutOff
 }
 
 func (e Evaluator) EnabledFeatures(features []string, subject Subject) []string {

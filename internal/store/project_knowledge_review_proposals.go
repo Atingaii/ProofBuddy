@@ -76,10 +76,12 @@ func (s *Store) ListKnowledgeReviewProposals(ctx context.Context, uid, projectID
 	return readProjectRows(rows, err, scanKnowledgeReviewProposal)
 }
 
+const pendingInboxKnowledgeReviewsQuery = `SELECT ` + knowledgeReviewProposalColumns + knowledgeReviewProposalFrom + `
+		WHERE p.user_id = ? AND a.state = 'pending' AND ` + knowledgeReviewCurrent + `
+		ORDER BY a.created_at DESC, a.id DESC LIMIT ?`
+
 func (s *Store) PendingInboxKnowledgeReviews(ctx context.Context, uid string) ([]KnowledgeReviewProposal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+knowledgeReviewProposalColumns+knowledgeReviewProposalFrom+`
-		WHERE p.user_id = ? AND a.state = 'pending' AND `+knowledgeReviewCurrent+`
-		ORDER BY a.created_at DESC, a.id DESC LIMIT ?`, uid, ProjectPageSize+1)
+	rows, err := s.db.QueryContext(ctx, pendingInboxKnowledgeReviewsQuery, uid, ProjectPageSize+1)
 	return readProjectRows(rows, err, scanKnowledgeReviewProposal)
 }
 

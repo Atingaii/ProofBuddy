@@ -33,9 +33,14 @@ type KnowledgeReviewSweep struct {
 }
 
 type KnowledgeReviewTarget struct {
+	KnowledgeReviewCursor
+	UserID   string
+	Username string
+}
+
+type KnowledgeReviewCursor struct {
+	NextAt    int64
 	ProjectID string
-	UserID    string
-	Username  string
 }
 
 var ErrKnowledgeReviewInterval = errors.New("knowledge review interval is out of range")
@@ -49,9 +54,13 @@ func (s *Store) migrateProjectKnowledgeReview(ctx context.Context) error {
 	for _, ddl := range []string{
 		`CREATE TABLE IF NOT EXISTS project_knowledge_review_policies (
 			project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
-			enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
-			interval_seconds INTEGER NOT NULL, next_at INTEGER NOT NULL
+			enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+			revision INTEGER NOT NULL CHECK (revision >= 1),
+			interval_seconds INTEGER NOT NULL CHECK (interval_seconds > 0),
+			next_at INTEGER NOT NULL
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_project_knowledge_review_due
+			ON project_knowledge_review_policies(next_at, project_id) WHERE enabled = 1`,
 		`CREATE TABLE IF NOT EXISTS project_knowledge_review_sweeps (
 			id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
 			policy_revision INTEGER NOT NULL, scheduled_at INTEGER NOT NULL,
@@ -82,6 +91,8 @@ func (s *Store) migrateProjectKnowledgeReview(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_project_knowledge_review_proposals
 			ON project_knowledge_review_proposals(project_id, created_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_project_knowledge_review_pending
+			ON project_knowledge_review_proposals(project_id, created_at DESC, id DESC) WHERE state = 'pending'`,
 	} {
 		if _, err := tx.ExecContext(ctx, ddl); err != nil {
 			return err
@@ -152,7 +163,7 @@ func (s *Store) SetKnowledgeReviewPolicy(ctx context.Context, uid, projectID str
 
 func cancelKnowledgeReviewSweep(ctx context.Context, tx *sql.Tx, projectID string, finishedAt int64) error {
 	_, err := tx.ExecContext(ctx, `UPDATE project_knowledge_review_sweeps
-		SET state = 'canceled', finished_at = ? WHERE project_id = ? AND state = 'scanning'`, finishedAt, projectID)
+		SET state = 'canceled', finished_at = MAX(?, started_at) WHERE project_id = ? AND state = 'scanning'`, finishedAt, projectID)
 	return err
 }
 
@@ -173,21 +184,28 @@ func (s *Store) ListKnowledgeReviewSweeps(ctx context.Context, uid, projectID, b
 	})
 }
 
-// DueKnowledgeReviews returns the next bounded page in project order. The Hub
-// moves past entries whose owners are outside its current rollout.
-func (s *Store) DueKnowledgeReviews(ctx context.Context, afterProjectID string, now time.Time) ([]KnowledgeReviewTarget, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.id, p.user_id, u.username
+const dueKnowledgeReviewsQuery = `SELECT plan.next_at, p.id, p.user_id, u.username
 		FROM project_knowledge_review_policies plan
 		JOIN projects p ON p.id = plan.project_id JOIN users u ON u.id = p.user_id
 		LEFT JOIN project_dispatch_policies dispatch ON dispatch.user_id = p.user_id
-		WHERE plan.project_id > ? AND plan.enabled = 1 AND plan.next_at <= ?
+		WHERE (plan.next_at, plan.project_id) > (?, ?) AND plan.enabled = 1 AND plan.next_at <= ?
 		AND p.archived_at = 0 AND COALESCE(dispatch.paused, 0) = 0
-		ORDER BY plan.project_id LIMIT ?`, afterProjectID, now.Unix(), KnowledgeReviewTickLimit)
-	return readProjectRows(rows, err, func(row interface{ Scan(...any) error }) (KnowledgeReviewTarget, error) {
+		ORDER BY plan.next_at, plan.project_id LIMIT ?`
+
+// DueKnowledgeReviews reads beyond the execution limit so owners outside the
+// rollout do not consume an eligible project's execution slot.
+func (s *Store) DueKnowledgeReviews(ctx context.Context, after KnowledgeReviewCursor, now time.Time) ([]KnowledgeReviewTarget, bool, error) {
+	const candidatesPerTick = 4 * KnowledgeReviewTickLimit
+	rows, err := s.db.QueryContext(ctx, dueKnowledgeReviewsQuery, after.NextAt, after.ProjectID, now.Unix(), candidatesPerTick+1)
+	targets, err := readProjectRows(rows, err, func(row interface{ Scan(...any) error }) (KnowledgeReviewTarget, error) {
 		var target KnowledgeReviewTarget
-		err := row.Scan(&target.ProjectID, &target.UserID, &target.Username)
+		err := row.Scan(&target.NextAt, &target.ProjectID, &target.UserID, &target.Username)
 		return target, err
 	})
+	if len(targets) > candidatesPerTick {
+		return targets[:candidatesPerTick], true, err
+	}
+	return targets, false, err
 }
 
 // AdvanceKnowledgeReview inspects one page. The sweep, cursor and proposals
@@ -207,6 +225,9 @@ func (s *Store) AdvanceKnowledgeReview(ctx context.Context, uid, projectID strin
 	}
 	if !policy.Enabled || policy.NextAt > now.Unix() {
 		return nil
+	}
+	if policy.IntervalSeconds <= 0 {
+		return ErrKnowledgeReviewInterval
 	}
 	dispatch, err := readProjectDispatchPolicy(ctx, tx, uid)
 	if err != nil || dispatch.Paused {

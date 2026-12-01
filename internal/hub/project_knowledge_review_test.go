@@ -73,13 +73,13 @@ func TestKnowledgeReviewRequiresRolloutAndExplicitApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.rollouts = rollout.New(map[string]string{rollout.FeatureScheduledKnowledgeReview: "users:" + other.Username})
-	s.advanceKnowledgeReviews(ctx, "", due)
+	s.advanceKnowledgeReviews(ctx, store.KnowledgeReviewCursor{}, due)
 	s.rollouts = rollout.New(map[string]string{rollout.FeatureScheduledKnowledgeReview: "users:" + owner.Username})
 	sweeps := getJSON(t, s, uid, reviewPath+"/sweeps", http.StatusOK)["sweeps"].([]any)
 	if len(sweeps) != 0 {
 		t.Fatalf("disabled owner received a sweep: %#v", sweeps)
 	}
-	s.advanceKnowledgeReviews(ctx, "", due)
+	s.advanceKnowledgeReviews(ctx, store.KnowledgeReviewCursor{}, due)
 	list := inbox(uid)["knowledgeReviews"].([]any)
 	if len(list) != 1 || inbox(other.ID)["knowledgeReviews"] != nil {
 		t.Fatalf("review Inbox scope mismatch: %#v", list)
@@ -128,13 +128,36 @@ func TestKnowledgeReviewRequiresRolloutAndExplicitApproval(t *testing.T) {
 
 func TestKnowledgeReviewTickRotatesAcrossDueProjects(t *testing.T) {
 	s, st, uid, agentID := newOrchestrationTestServer(t)
-	s.rollouts = rollout.New(map[string]string{rollout.FeatureScheduledKnowledgeReview: "all"})
 	ctx := context.Background()
+	owner, err := st.UserByID(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.rollouts = rollout.New(map[string]string{rollout.FeatureScheduledKnowledgeReview: "users:" + owner.Username})
 	machine, err := st.AgentByID(ctx, agentID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	start := time.Unix(1_800_000_000, 0)
+	excludedOwner, err := st.UpsertUser(ctx, "excluded-review-owner", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	excludedMachine, err := st.UpsertAgentForUser(ctx, excludedOwner.ID, "fixture", "excluded-review-machine", "", "", []string{"/test/excluded"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range store.KnowledgeReviewTickLimit {
+		project, err := st.CreateProject(ctx, excludedOwner.ID, store.Project{Name: "Excluded", AgentID: excludedMachine.ID, CWD: "/test/excluded"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SetKnowledgeReviewPolicy(ctx, excludedOwner.ID, project.ID, store.KnowledgeReviewPolicy{
+			Enabled: true, IntervalSeconds: store.MinKnowledgeReviewInterval, Revision: 1,
+		}, start.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var projects []string
 	for range store.KnowledgeReviewTickLimit + 1 {
 		project, err := st.CreateProject(ctx, uid, store.Project{Name: "Review project", AgentID: agentID, CWD: machine.WorkingDirs[0]})
@@ -149,12 +172,12 @@ func TestKnowledgeReviewTickRotatesAcrossDueProjects(t *testing.T) {
 		}
 	}
 	due := start.Add(store.MinKnowledgeReviewInterval * time.Second)
-	cursor := s.advanceKnowledgeReviews(ctx, "", due)
-	remaining, err := st.DueKnowledgeReviews(ctx, "", due)
-	if cursor == "" || err != nil || len(remaining) != 1 {
-		t.Fatalf("first pass should leave one project due: cursor %q, due %#v, error %v", cursor, remaining, err)
+	cursor := s.advanceKnowledgeReviews(ctx, store.KnowledgeReviewCursor{}, due)
+	remaining, _, err := st.DueKnowledgeReviews(ctx, store.KnowledgeReviewCursor{}, due)
+	if cursor == (store.KnowledgeReviewCursor{}) || err != nil || len(remaining) != store.KnowledgeReviewTickLimit+1 {
+		t.Fatalf("first pass should leave excluded owners and one eligible project due: cursor %#v, due %#v, error %v", cursor, remaining, err)
 	}
-	if s.advanceKnowledgeReviews(ctx, cursor, due) != "" {
+	if s.advanceKnowledgeReviews(ctx, cursor, due) != (store.KnowledgeReviewCursor{}) {
 		t.Fatal("cursor did not wrap after the final due project")
 	}
 	for _, projectID := range projects {

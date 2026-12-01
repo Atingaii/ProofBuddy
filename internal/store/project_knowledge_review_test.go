@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,7 +110,7 @@ func TestKnowledgeReviewSweepResumesAfterRestartAndPause(t *testing.T) {
 	}
 	st = reopen()
 	advance(due)
-	if entries, err := st.DueKnowledgeReviews(ctx, "", due); err != nil || len(entries) != 0 {
+	if entries, _, err := st.DueKnowledgeReviews(ctx, KnowledgeReviewCursor{}, due); err != nil || len(entries) != 0 {
 		t.Fatalf("paused project was due: %#v, %v", entries, err)
 	}
 	if got := sweeps()[0]; got.State != "scanning" || got.Scanned != knowledgeReviewPageSize {
@@ -170,8 +171,38 @@ func TestKnowledgeReviewSweepResumesAfterRestartAndPause(t *testing.T) {
 	if _, err := st.ArchiveProject(ctx, owner.ID, project.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := sweeps()[0]; got.State != "canceled" || got.Scanned != knowledgeReviewPageSize {
+	if got := sweeps()[0]; got.State != "canceled" || got.Scanned != knowledgeReviewPageSize || got.FinishedAt < got.StartedAt {
 		t.Fatalf("archive did not preserve canceled scan: %#v", got)
+	}
+	if archived, err := st.KnowledgeReviewPolicy(ctx, owner.ID, project.ID); err != nil || archived.Enabled || archived.NextAt != 0 {
+		t.Fatalf("archive left a live schedule: %#v, %v", archived, err)
+	}
+}
+
+func TestKnowledgeReviewPollingUsesPartialIndexes(t *testing.T) {
+	st := openTestStore(t)
+	for _, tt := range []struct {
+		name, query, index string
+		args               []any
+	}{
+		{"due", dueKnowledgeReviewsQuery, "idx_project_knowledge_review_due", []any{0, "", 1, 33}},
+		{"pending", pendingInboxKnowledgeReviewsQuery, "idx_project_knowledge_review_pending", []any{"user", ProjectPageSize + 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := st.db.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+tt.query, tt.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			details, err := readProjectRows(rows, nil, func(row interface{ Scan(...any) error }) (string, error) {
+				var id, parent, unused int
+				var detail string
+				err := row.Scan(&id, &parent, &unused, &detail)
+				return detail, err
+			})
+			if err != nil || !strings.Contains(strings.Join(details, "\n"), tt.index) {
+				t.Fatalf("query plan must use %s: %v, %v", tt.index, details, err)
+			}
+		})
 	}
 }
 

@@ -136,9 +136,11 @@ func (s *Server) decideKnowledgeReview(w http.ResponseWriter, r *http.Request, u
 func (s *Server) runKnowledgeReviews(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	cursor := ""
+	var cursor store.KnowledgeReviewCursor
 	for {
-		cursor = s.advanceKnowledgeReviews(ctx, cursor, time.Now())
+		tickCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		cursor = s.advanceKnowledgeReviews(tickCtx, cursor, time.Now())
+		cancel()
 		select {
 		case <-ctx.Done():
 			return
@@ -147,25 +149,35 @@ func (s *Server) runKnowledgeReviews(ctx context.Context) {
 	}
 }
 
-func (s *Server) advanceKnowledgeReviews(ctx context.Context, cursor string, now time.Time) string {
-	targets, err := s.store.DueKnowledgeReviews(ctx, cursor, now)
+func (s *Server) advanceKnowledgeReviews(ctx context.Context, cursor store.KnowledgeReviewCursor, now time.Time) store.KnowledgeReviewCursor {
+	targets, more, err := s.store.DueKnowledgeReviews(ctx, cursor, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "[hub] could not load due knowledge reviews", "error", err)
 		}
 		return cursor
 	}
+	processed := 0
 	for _, target := range targets {
+		if ctx.Err() != nil || processed == store.KnowledgeReviewTickLimit {
+			return cursor
+		}
 		if !s.featureEnabled(rollout.FeatureScheduledKnowledgeReview, store.User{ID: target.UserID, Username: target.Username}) {
+			cursor = target.KnowledgeReviewCursor
 			continue
 		}
 		err := s.store.AdvanceKnowledgeReview(ctx, target.UserID, target.ProjectID, now)
-		if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrProjectArchived) {
+		if ctx.Err() != nil {
+			return cursor
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrProjectArchived) {
 			slog.WarnContext(ctx, "[hub] could not advance knowledge review", "project_id", target.ProjectID, "error", err)
 		}
+		cursor = target.KnowledgeReviewCursor
+		processed++
 	}
-	if len(targets) < store.KnowledgeReviewTickLimit {
-		return ""
+	if more {
+		return cursor
 	}
-	return targets[len(targets)-1].ProjectID
+	return store.KnowledgeReviewCursor{}
 }
