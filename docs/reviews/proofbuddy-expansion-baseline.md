@@ -312,11 +312,12 @@ Codex 使用 GPT-6.2 Sol XHigh，真实 Antigravity 在 ACP 确认 Gemini 4 Neon
 二进制验证 R1。Oracle ARM64 运行隔离 Hub 和来源 Bridge。OptiPlex 7000 x86_64
 通过仅允许访问临时回环端口的 SSH 转发接入同一个 Hub，先运行旧版
 `bcca760ca055532ee97de91ae09b814fcbd72068` Bridge，再用原机器身份接入当前
-版。测试使用临时 Git 仓库与 SQLite。
+版。两端使用临时 Git 仓库和 `echo` 运行器，SQLite 中预置已验收的交付回执。
 
 两种 Git 格式均在桌面观察到旧端点不支持、缺少本地提交、就绪和端点离线。就绪
 回执的提交与根树分别与两台机器独立生成的 Git 对象一致。另一已认证账号获得
-HTTP 404。来源和目标各自的 refs 和 `HEAD` 指向的提交保持不变，目标工作树保持干净。
+HTTP 404。就绪及离线检查前后，来源和目标各自的 refs 和 `HEAD` 指向的提交保持不变，
+目标工作树保持干净。
 测试任务的运行关联始终为空，未从远端拉取 Git 对象，SQLite `quick_check` 通过。
 验收后已撤销临时 SSH 访问。连接替换后旧响应隔离另由该发布树的 Hub 定向测试覆盖。
 
