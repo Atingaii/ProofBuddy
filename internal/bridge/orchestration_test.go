@@ -3707,8 +3707,11 @@ func TestFormalProofRunUsesLightweightWorkspaceWithoutConsumingTurns(t *testing.
 
 func TestDefaultProfileStillUsesLegacyUploadMaterialization(t *testing.T) {
 	cfg := config.Default()
-	cfg.Bridge.CWD = filepath.Join(t.TempDir(), "configured")
-	runCWD := filepath.Join(t.TempDir(), "plain-run")
+	cfg.Bridge.CWD = t.TempDir()
+	runCWD := filepath.Join(cfg.Bridge.CWD, "plain-run")
+	if err := os.Mkdir(runCWD, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	prompt, _, err := PrepareOrchestrationPromptFiles(&cfg, runCWD, "orc_plain", "read this", []protocol.AttachmentPayload{{
 		Name:     "Main.v",
 		MimeType: "application/octet-stream",
