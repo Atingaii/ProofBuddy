@@ -1,0 +1,6 @@
+import{N as l,ap as e}from"./index-D2drgPRp.js";import{C as i}from"./CommandBlock-D5O4RW8y.js";import{a as m}from"./info-MmEV_FoH.js";/**
+ * @license lucide-react v0.487.0 - ISC
+ *
+ * This source code is licensed under the ISC license.
+ * See the LICENSE file in the root directory of this source tree.
+ */const x=[["path",{d:"m7 11 2-2-2-2",key:"1lz0vl"}],["path",{d:"M11 13h4",key:"1p7l4v"}],["rect",{width:"18",height:"18",x:"3",y:"3",rx:"2",ry:"2",key:"1m3agn"}]],c=l("square-terminal",x);function v({command:r,nativeId:s,available:t,copied:n,onCopy:o,t:a}){const d=t&&!!r;return e.jsxs("div",{className:"rounded-md border border-border bg-muted/20 p-2.5 space-y-2",children:[e.jsxs("div",{className:"flex items-center gap-1.5 text-xs font-medium",children:[e.jsx(c,{className:"h-3.5 w-3.5 text-muted-foreground"}),e.jsx("span",{children:a.takeoverTitle})]}),d?e.jsxs(e.Fragment,{children:[e.jsx("p",{className:"text-[11px] text-muted-foreground leading-relaxed",children:a.takeoverHint}),e.jsx(i,{label:s?`${a.takeoverTitle} · ${s}`:a.takeoverTitle,value:r,copied:n,onCopy:o,t:a})]}):e.jsxs("div",{className:"flex items-start gap-1.5 text-[11px] text-muted-foreground leading-relaxed",children:[e.jsx(m,{className:"mt-0.5 h-3.5 w-3.5 shrink-0"}),e.jsx("span",{children:a.takeoverUnavailable})]})]})}export{v as T};
