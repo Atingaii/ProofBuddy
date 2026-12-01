@@ -150,7 +150,23 @@ func TestKnowledgeReviewSweepResumesAfterRestartAndPause(t *testing.T) {
 			t.Fatalf("explicit stale rejection/replay: %#v, %v", item, err)
 		}
 	}
-	advance(exit.Add(time.Duration(policy.IntervalSeconds) * time.Second))
+	scanAt := exit.Add(time.Duration(policy.IntervalSeconds) * time.Second)
+	advance(scanAt)
+	policy.Enabled = false
+	policy, err = st.SetKnowledgeReviewPolicy(ctx, owner.ID, project.ID, policy, scanAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance(scanAt.Add(2 * time.Hour))
+	if got := sweeps()[0]; got.State != "canceled" || got.Scanned != knowledgeReviewPageSize {
+		t.Fatalf("disabling did not preserve the partially completed scan: %#v", got)
+	}
+	policy.Enabled = true
+	policy, err = st.SetKnowledgeReviewPolicy(ctx, owner.ID, project.ID, policy, scanAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance(time.Unix(policy.NextAt, 0))
 	if _, err := st.ArchiveProject(ctx, owner.ID, project.ID); err != nil {
 		t.Fatal(err)
 	}

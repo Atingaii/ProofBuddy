@@ -125,3 +125,42 @@ func TestKnowledgeReviewRequiresRolloutAndExplicitApproval(t *testing.T) {
 		t.Fatalf("MCP did not return the approved version: %#v", entries)
 	}
 }
+
+func TestKnowledgeReviewTickRotatesAcrossDueProjects(t *testing.T) {
+	s, st, uid, agentID := newOrchestrationTestServer(t)
+	s.rollouts = rollout.New(map[string]string{rollout.FeatureScheduledKnowledgeReview: "all"})
+	ctx := context.Background()
+	machine, err := st.AgentByID(ctx, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Unix(1_800_000_000, 0)
+	var projects []string
+	for range store.KnowledgeReviewTickLimit + 1 {
+		project, err := st.CreateProject(ctx, uid, store.Project{Name: "Review project", AgentID: agentID, CWD: machine.WorkingDirs[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		projects = append(projects, project.ID)
+		if _, err := st.SetKnowledgeReviewPolicy(ctx, uid, project.ID, store.KnowledgeReviewPolicy{
+			Enabled: true, IntervalSeconds: store.MinKnowledgeReviewInterval, Revision: 1,
+		}, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due := start.Add(store.MinKnowledgeReviewInterval * time.Second)
+	cursor := s.advanceKnowledgeReviews(ctx, "", due)
+	remaining, err := st.DueKnowledgeReviews(ctx, "", due)
+	if cursor == "" || err != nil || len(remaining) != 1 {
+		t.Fatalf("first pass should leave one project due: cursor %q, due %#v, error %v", cursor, remaining, err)
+	}
+	if s.advanceKnowledgeReviews(ctx, cursor, due) != "" {
+		t.Fatal("cursor did not wrap after the final due project")
+	}
+	for _, projectID := range projects {
+		sweeps, err := st.ListKnowledgeReviewSweeps(ctx, uid, projectID, "")
+		if err != nil || len(sweeps) != 1 || sweeps[0].State != "completed" {
+			t.Fatalf("project %s did not complete exactly one due sweep: %#v, %v", projectID, sweeps, err)
+		}
+	}
+}
