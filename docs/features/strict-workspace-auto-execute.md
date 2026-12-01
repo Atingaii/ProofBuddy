@@ -126,15 +126,19 @@ profile's confidentiality goal; install or activate it as a shared tool, or
 place the project-local environment inside the bound workspace.
 
 The first strict-mode run for a workspace seeds private Codex and Claude state
-with the existing configuration, credentials, skills, and session state. Later
-turns reuse that workspace-scoped state. The child keeps the real `HOME` and
+with existing configuration, credentials, and skills. A resume also imports
+the requested transcript when needed. Later turns reuse that workspace-scoped
+state. The child keeps the real `HOME` and
 XDG environment for normal shell and tool-manager path resolution, while
 `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and temporary paths point to Bridge-owned
 state. Landlock still makes top-level hidden home entries read-only and denies
 unrecognized ordinary home directories. Large skill/plugin trees can add
 one-time initialization work, but are never linked back to the real CLI state.
-`CODEX_BRIDGE_RUNTIME_DIR` can place private state on a machine-appropriate
-local filesystem.
+`CODEX_BRIDGE_RUNTIME_DIR` can place private state on a persistent local
+filesystem when `XDG_RUNTIME_DIR` is cleared at reboot. For a shared Codex
+standalone installation outside the permitted paths, list its required
+companion executables in `BRIDGE_STRICT_WORKSPACE_READ_ONLY`. Codex 0.172.0
+ships `codex-code-mode-host` and `codex-exec-server` alongside `codex`.
 
 The hidden-entry compatibility rule is deliberately read-only and only covers
 entries that already exist directly below the real home when a CLI child is
