@@ -30,7 +30,9 @@
 能力 `projectHandoffCheck: 1` 使用 `project_handoff_probe` 与
 `project_handoff_probe_result` 帧。Hub 每次给当前连接发送唯一请求号、已绑定的目录
 和完整提交号。Bridge 验证目录仍是其公布的规范路径与仓库根，只使用本地配置和
-本地对象读操作。仓库身份采用 GitHub 的规范 `owner/repo`（忽略大小写），支持
+本地对象读操作。commit 与根 tree 的正文各限 32 MiB，流式计算的 Git 对象号必须与
+请求或解析所得的对象号一致。预检不遍历子树或 blob。仓库身份采用 GitHub 的规范
+`owner/repo`（忽略大小写），支持
 标准 HTTPS、`ssh://git@github.com/` 和 `git@github.com:` 地址。其他地址及不唯一的
 `origin` 返回 `repository_unavailable`。地址中的凭据不进入响应或日志。
 

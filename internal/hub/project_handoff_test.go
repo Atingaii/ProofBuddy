@@ -44,7 +44,11 @@ func TestProjectHandoffThroughTwoBridges(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git(root, "init", "-q", sourceDir)
-	git(sourceDir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Accepted version")
+	if err := os.WriteFile(filepath.Join(sourceDir, "README.md"), []byte("# Reviewed project\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(sourceDir, "add", "README.md")
+	git(sourceDir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Accepted version")
 	commit := git(sourceDir, "rev-parse", "HEAD")
 	tree := git(sourceDir, "rev-parse", "HEAD^{tree}")
 	git(sourceDir, "remote", "add", "origin", "https://example-user:sample-value@github.com/Example/Project.git")
@@ -179,11 +183,15 @@ func TestProjectHandoffThroughTwoBridges(t *testing.T) {
 	assertOutcome("commit_unavailable", "target")
 	git(targetDir, "fetch", "-q", sourceDir, "HEAD")
 	before := git(targetDir, "for-each-ref")
+	beforeHEAD := git(targetDir, "symbolic-ref", "HEAD")
 	if got := check(uid, path, input, http.StatusOK); got["status"] != "ready" || got["commit"] != commit || got["tree"] != tree || got["repository"] != "github.com/example/project" {
 		t.Fatalf("verified handoff = %#v", got)
 	}
 	if after := git(targetDir, "for-each-ref"); after != before {
 		t.Fatalf("target refs changed: %q -> %q", before, after)
+	}
+	if after := git(targetDir, "symbolic-ref", "HEAD"); after != beforeHEAD {
+		t.Fatalf("target HEAD changed: %q -> %q", beforeHEAD, after)
 	}
 	git(targetDir, "remote", "set-url", "origin", "https://github.com/other/project.git")
 	assertOutcome("repository_mismatch", "")

@@ -3,18 +3,27 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"hash"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tencent/codex-bridge/internal/config"
 	"github.com/tencent/codex-bridge/internal/protocol"
 )
+
+const maxHandoffObjectBytes = 32 * 1024 * 1024
 
 func (c *Client) handleProjectHandoffProbe(ctx context.Context, env protocol.Envelope, out chan<- protocol.Envelope) {
 	probe, err := protocol.Decode[protocol.ProjectHandoffProbe](env)
@@ -61,11 +70,11 @@ func probeProjectHandoff(ctx context.Context, cfg *config.Config, probe protocol
 	}
 
 	result.Status = protocol.HandoffCommitUnavailable
-	if readGit("cat-file", "-t", probe.Commit) != "commit\n" {
+	if !verifyHandoffObject(ctx, directory, probe.Commit, "commit") {
 		return handoffProbeStatus(ctx, result)
 	}
 	tree := strings.TrimSuffix(readGit("rev-parse", "--verify", "--end-of-options", probe.Commit+"^{tree}"), "\n")
-	if len(tree) != len(probe.Commit) || !projectGitHeadPattern.MatchString(tree) || readGit("cat-file", "-t", tree) != "tree\n" {
+	if len(tree) != len(probe.Commit) || !projectGitHeadPattern.MatchString(tree) || !verifyHandoffObject(ctx, directory, tree, "tree") {
 		return handoffProbeStatus(ctx, result)
 	}
 	return protocol.ProjectHandoffProbeResult{
@@ -91,18 +100,53 @@ func (output *handoffGitOutput) Write(data []byte) (int, error) {
 }
 
 func readHandoffGit(ctx context.Context, directory string, args ...string) string {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
-	cmd.Dir = directory
-	cmd.WaitDelay = 250 * time.Millisecond
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "GIT_") })
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
+	cmd := handoffGitCommand(ctx, directory, args...)
 	var output handoffGitOutput
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil {
 		return ""
 	}
 	return output.buffer.String()
+}
+
+func verifyHandoffObject(ctx context.Context, directory, objectID, objectType string) bool {
+	sizeText := readHandoffGit(ctx, directory, "cat-file", "-s", objectID)
+	size, err := strconv.ParseInt(strings.TrimSuffix(sizeText, "\n"), 10, 64)
+	if err != nil || size < 0 || size > maxHandoffObjectBytes {
+		return false
+	}
+	var digest hash.Hash
+	if len(objectID) == sha1.Size*2 {
+		digest = sha1.New() // Git SHA-1 object identity.
+	} else {
+		digest = sha256.New()
+	}
+	_, _ = fmt.Fprintf(digest, "%s %d\x00", objectType, size)
+	cmd := handoffGitCommand(ctx, directory, "cat-file", objectType, objectID)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return false
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		return false
+	}
+	written, readErr := io.Copy(digest, io.LimitReader(stdout, size+1))
+	_ = stdout.Close()
+	if err := cmd.Wait(); err != nil || readErr != nil || written != size {
+		return false
+	}
+	return hex.EncodeToString(digest.Sum(nil)) == objectID
+}
+
+func handoffGitCommand(ctx context.Context, directory string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)
+	cmd.Dir = directory
+	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool { return strings.HasPrefix(value, "GIT_") })
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
+	return cmd
 }
 
 func handoffGitHubIdentity(remote string) string {
