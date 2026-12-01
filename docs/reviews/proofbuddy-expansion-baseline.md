@@ -330,3 +330,29 @@ R2 的完整原生 Work 验收仍受指定测试网关阻塞。Oracle 发往模�
 消息端点的请求均返回 HTTP 403，模型列表响应含 Cloudflare 错误 1010。原生
 Claude CLI 请求超时。网关恢复允许标准 API 客户端接入后，还需以服务端的实际
 模型与推理档位证据核对 GPT-6.2 Sol XHigh，再复跑原生续接与故障恢复。
+
+### 2026-12-01 原生续接与指定网关复验
+
+验收使用提交 `776c960e7d15333421c7a49e68683fde4d252768` 的嵌入桌面、Go Hub
+和 Bridge。模型测试使用指定网关，仓库、账号、SQLite 和原生 CLI 配置均为隔离夹具。
+此前的 HTTP 403 已解除。网关接受 Codex Responses 和 Claude Messages 的
+`gpt-6.2-sol`、`xhigh` 请求并返回 HTTP 200。Responses 回传 `xhigh`，Claude
+原生请求的 `output_config.effort` 由回环测试记录核对。
+
+- **Chat**。真实 Codex 在 Hub 和 Bridge 重启后，离开聊天页再返回。浏览器会话和原生
+  线程 ID 保持一致，下一轮取回第一轮的随机标记。另一轮收到原生工具审批，浏览器拒绝
+  原请求，目标文件未创建，回复正常落库。独立启动的两个 Claude Code 进程也使用
+  `--resume` 保留同一原生会话。
+- **Work 回执**。桌面首个提交已落库后，测试故意丢弃 HTTP 响应。Hub 和 Bridge
+  重启后，页面重试取得原 `runId` 和 `promptSeq`，SQLite 仍只有一个任务图。新指令
+  接受后再次重放旧请求，原回执可读，当前指令、任务图和两条已登记回执不变。
+- **Work 原生续接**。默认模板的候选、整合与审查任务在两轮中均成功完成。两轮沿用
+  同一 `runId`，真实 Codex 和 Claude 的四个原生会话 ID 全部保留，Git 工作树保持
+  干净。另一次测试中，首轮未建立后续任务所需的 Claude 原生绑定，续接在派发前停止。
+- **交付与知识**。嵌入桌面和真实 Hub 通过定向验收。协议夹具驱动工作验收和交付知识
+  候选。定时复核测试验证暂停、重启、过期提案 HTTP 409、审批重放、授权 MCP 检索、
+  旧 Hub 回退和 SQLite 完整性。
+
+本次指定网关的 Gemini 模型目录未列出 Gemini 4 Neon，直接模型查询返回 HTTP 404。
+三运行时模板的本次原生复跑仍需同一获准网关提供 Antigravity 可用的 Gemini 4 Neon
+XHigh 路由。
