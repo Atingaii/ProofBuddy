@@ -20,6 +20,7 @@ keeps only the top frequent subset.
 | Add or change WebSocket frame | `internal/protocol/envelope.go`, Hub handler, Bridge handler, frontend parser, integration tests, `docs/architecture.md` |
 | Add or change SQLite table/column | `internal/store.Store.Migrate`, store structs/scanners/CRUD, store tests, `docs/code-map.md`, architecture storage table |
 | Event read predicates or partial indexes | Store migration and exact query predicates, query-plan/equivalence tests, full-history progress/usage semantics, [ADR 027](adr/027-sparse-orchestration-read-indexes.md) |
+| Usage timeline decoding or batching | Shared typed and legacy event decoding, raw-byte batch budget, read cutoff and full notification snapshot, authenticated usage/recovery equivalence, [loading performance](features/site-loading-performance.md#per-run-usage-reads) |
 | Add or change auth/cookie behavior | `internal/auth/`, `internal/hub/server.go`, frontend login/logout handling, security docs |
 | Add a user-visible feature rollout | Register the key in `internal/rollout/rollout.go:RegisteredFeatures`, add the default `hub.feature_rollouts` policy, enforce it at backend mutation boundaries, consume `user.features` in the frontend, and add allowed/denied tests |
 | Add or change runner behavior | `internal/bridge/runner.go` or `internal/bridge/orchestration.go`, protocol payload if needed, tests, runner notes in docs |

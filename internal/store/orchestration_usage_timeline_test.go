@@ -22,6 +22,13 @@ func TestUsageTimelineDecoderMatchesLegacy(t *testing.T) {
 		`{"extra":{"round":3},"round":7,"turnStartData":{"round":4,"model":"typed","promptText":"long prompt"},"task":{"round":5,"workerSlot":"codex-a"}}`,
 		`{"extra":{"round":3},"turnStartData":{"round":"invalid","model":"typed"}}`,
 		`{"extra":{"round":3},"turnStartData":{"promptText":42}}`,
+		`{"extra":{"round":3,"promptText":"duplicate copy"},"turnStartData":{"promptText":"typed copy"}}`,
+		`{"extra":{"round":3},"turnStartData":{"promptText":"valid","promptText":42}}`,
+		`{"extra":{"round":3},"TurnStartData":{"PromptText":42},"turnStartData":{"promptText":"valid"}}`,
+		`{"extra":{"round":3},"task":42,"turnStartData":{"promptText":"valid"}}`,
+		`{"turnStartData":{"PromptText":"valid","round":3},"TurnStartData":{"promptText":null,"model":"m"}}`,
+		`{"turnStartData":{"promptText":"literal \"promptText\" and \u597d"},"extra":{"workerSlot":"fallback"}}`,
+		`{"turnStartData":{"promptText":"valid"},"TurnStartData":null}`,
 		`{"extra":{"round":3},"task":42}`,
 		`{"extra":42,"runStartData":{"round":3}}`,
 		`{"extra":{"category":"native-identity","nativeSessionId":"session","model":"model"},"bridgeNoteData":{"category":"native-identity"}}`,
@@ -36,6 +43,13 @@ func TestUsageTimelineDecoderMatchesLegacy(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s / %s: got %+v, want %+v", kind, payload, got, want)
 			}
+			if want.TurnStartData != nil {
+				want.TurnStartData.PromptText = ""
+			}
+			got = decodeOrchestrationEventBytes(event, []byte(payload), true)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("usage %s / %s: got %+v, want %+v", kind, payload, got, want)
+			}
 		}
 	}
 }
@@ -47,7 +61,7 @@ func TestUsageTimelineBatchesReleaseConnectionAndKeepHighWater(t *testing.T) {
 	for i := 1; i <= count; i++ {
 		data := `{"extra":{"round":1},"turnStartData":{"model":"model","promptText":"small"}}`
 		if i == 1 {
-			data = `{"extra":{"round":1},"turnStartData":{"promptText":"` + strings.Repeat("x", orchestrationUsageBatchBytes+1) + `"}}`
+			data = `{"extra":{"round":1,"promptText":"second copy"},"turnStartData":{"promptText":"` + strings.Repeat("x", orchestrationUsageBatchBytes+1) + `"}}`
 		}
 		if _, err := st.db.Exec(`INSERT INTO orchestration_events(id,run_id,seq,kind,data_json,created_at) VALUES (?, 'usage', ?, 'turn.start', ?, 1)`, fmt.Sprint(i), i*3, data); err != nil {
 			t.Fatal(err)
@@ -74,7 +88,7 @@ func TestUsageTimelineBatchesReleaseConnectionAndKeepHighWater(t *testing.T) {
 		}
 		for _, raw := range batch {
 			seen = append(seen, raw.event.Seq)
-			if got, want := decodeOrchestrationEvent(raw.event, raw.dataJSON), legacyUsageDecode(raw.event, raw.dataJSON); !reflect.DeepEqual(got, want) {
+			if got, want := decodeOrchestrationEventBytes(raw.event, raw.dataJSON, false), legacyUsageDecode(raw.event, string(raw.dataJSON)); !reflect.DeepEqual(got, want) {
 				t.Fatal("batched decoding changed event")
 			}
 		}
@@ -91,6 +105,13 @@ func TestUsageTimelineBatchesReleaseConnectionAndKeepHighWater(t *testing.T) {
 	all, err := st.ListOrchestrationUsageTimeline(context.Background(), "usage")
 	if err != nil || len(all) != count+1 || all[count].Kind != "run.end" {
 		t.Fatalf("next read must include appended terminal: rows=%d err=%v", len(all), err)
+	}
+	if all[0].TurnStartData == nil || all[0].TurnStartData.PromptText != "" || all[0].Data["promptText"] != "second copy" {
+		t.Fatal("usage projection lost metadata or retained the typed prompt")
+	}
+	full, err := st.ListOrchestrationEventsAfter(context.Background(), "usage", 0, 1)
+	if err != nil || len(full) != 1 || full[0].TurnStartData == nil || len(full[0].TurnStartData.PromptText) != orchestrationUsageBatchBytes+1 {
+		t.Fatalf("history lost the full typed prompt: rows=%d err=%v", len(full), err)
 	}
 }
 

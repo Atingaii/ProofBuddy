@@ -14,6 +14,9 @@ func TestAutomationUsageCutoffReadAndFreezeCAS(t *testing.T) {
 	s, u, a := automationFixture(t)
 	ctx := context.Background()
 	sub, run := startAutomationFixture(t, s, u, a, "usage-cutoff")
+	if _, err := s.AddOrchestrationEvent(ctx, OrchestrationEvent{RunID: run.ID, Kind: "turn.start", TurnStartData: &protocol.TurnStartData{PromptText: "original prompt"}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.AddOrchestrationEvent(ctx, OrchestrationEvent{RunID: run.ID, Kind: "turn.usage", CLI: "codex", Data: map[string]any{"inputTokens": 100, "model": "private-model"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -32,8 +35,11 @@ func TestAutomationUsageCutoffReadAndFreezeCAS(t *testing.T) {
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	input, err := s.ReadAutomationNotificationUsage(readCtx, u.ID, run.ID, result.UsageCutoffSeq)
-	if err != nil || !input.CutoffExists || input.HasLaterPrompt || len(input.Timeline) != 2 {
+	if err != nil || !input.CutoffExists || input.HasLaterPrompt || len(input.Timeline) != 3 {
 		t.Fatalf("bounded single-connection read: %v", err)
+	}
+	if input.Timeline[0].TurnStartData == nil || input.Timeline[0].TurnStartData.PromptText != "original prompt" {
+		t.Fatal("notification snapshot lost the full typed prompt")
 	}
 	if _, err = s.ReadAutomationNotificationUsage(ctx, "other", run.ID, result.UsageCutoffSeq); !errors.Is(err, ErrNotFound) {
 		t.Fatal("read crossed ownership")

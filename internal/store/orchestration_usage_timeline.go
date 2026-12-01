@@ -1,6 +1,12 @@
 package store
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/tencent/codex-bridge/internal/protocol"
+)
 
 const (
 	orchestrationUsageBatchRows  = 64
@@ -9,19 +15,20 @@ const (
 
 const orchestrationUsageBatchQuery = `
 	SELECT id, run_id, seq, kind, COALESCE(source,''), COALESCE(severity,''), COALESCE(role,''), COALESCE(cli,''), COALESCE(turn_id,''),
-		COALESCE(content,''), COALESCE(status,''), COALESCE(error,''), COALESCE(data_json,''), created_at
+		COALESCE(content,''), COALESCE(status,''), COALESCE(error,''), COALESCE(CAST(data_json AS BLOB), X''), created_at
 	FROM orchestration_events
 	WHERE run_id = ? AND seq > ? AND seq <= ? AND ` + orchestrationUsageTimelinePredicate + `
 	ORDER BY seq ASC LIMIT ?`
 
 type rawOrchestrationUsageEvent struct {
 	event    OrchestrationEvent
-	dataJSON string
+	dataJSON []byte
 }
 
 // ListOrchestrationUsageTimeline returns every usage/session event through the
 // initial sequence high-water mark. Events are append-only. Short batches let
 // other requests use the single connection, including during JSON decoding.
+// Typed turn-start prompt text is omitted from this usage-only projection.
 func (s *Store) ListOrchestrationUsageTimeline(ctx context.Context, runID string) ([]OrchestrationEvent, error) {
 	var out []OrchestrationEvent
 	err := s.readOrchestrationUsageTimeline(ctx, runID, func(batch []rawOrchestrationUsageEvent) error {
@@ -29,7 +36,7 @@ func (s *Store) ListOrchestrationUsageTimeline(ctx context.Context, runID string
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			out = append(out, decodeOrchestrationEvent(raw.event, raw.dataJSON))
+			out = append(out, decodeOrchestrationEventBytes(raw.event, raw.dataJSON, true))
 		}
 		return ctx.Err()
 	})
@@ -37,6 +44,36 @@ func (s *Store) ListOrchestrationUsageTimeline(ctx context.Context, runID string
 		return nil, err
 	}
 	return out, nil
+}
+
+type usageTurnStartData struct {
+	protocol.TurnStartData
+	PromptText discardedUsagePrompt `json:"promptText"`
+}
+
+type discardedUsagePrompt struct{}
+
+func (*discardedUsagePrompt) UnmarshalJSON(data []byte) error {
+	// encoding/json validates the value before calling UnmarshalJSON. Keep the
+	// string field's type check so a malformed typed event still falls back.
+	if data[0] == '"' || string(data) == "null" {
+		return nil
+	}
+	return errors.New("turn-start prompt must be a JSON string or null")
+}
+
+func unmarshalOrchestrationUsageData(data []byte, event *orchestrationEventData) error {
+	projected := struct {
+		*orchestrationEventData
+		TurnStartData *usageTurnStartData `json:"turnStartData"`
+	}{orchestrationEventData: event}
+	if err := json.Unmarshal(data, &projected); err != nil {
+		return err
+	}
+	if projected.TurnStartData != nil {
+		event.TurnStartData = &projected.TurnStartData.TurnStartData
+	}
+	return nil
 }
 
 // The consumer runs only after rows are closed, never while holding a database

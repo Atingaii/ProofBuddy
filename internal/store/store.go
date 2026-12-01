@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -3201,23 +3202,35 @@ func scanOrchestrationEvent(row interface{ Scan(dest ...any) error }) (Orchestra
 	return decodeOrchestrationEvent(event, dataJSON), nil
 }
 
+type orchestrationEventData struct {
+	Extra          map[string]any           `json:"extra,omitempty"`
+	CommandData    *protocol.CommandData    `json:"commandData,omitempty"`
+	RunStartData   *protocol.RunStartData   `json:"runStartData,omitempty"`
+	TurnStartData  *protocol.TurnStartData  `json:"turnStartData,omitempty"`
+	TurnEndData    *protocol.TurnEndData    `json:"turnEndData,omitempty"`
+	RunEndData     *protocol.RunEndData     `json:"runEndData,omitempty"`
+	BridgeNoteData *protocol.BridgeNoteData `json:"bridgeNoteData,omitempty"`
+	RunConclusion  *protocol.RunConclusion  `json:"runConclusion,omitempty"`
+	Task           *protocol.TaskAttemptRef `json:"task,omitempty"`
+}
+
+func decodeOrchestrationEvent(event OrchestrationEvent, dataJSON string) OrchestrationEvent {
+	return decodeOrchestrationEventBytes(event, []byte(dataJSON), false)
+}
+
 // Decode after rows are closed on bulk reads so JSON work does not retain the
 // only SQLite connection. Typed events need one decode; legacy/error fallbacks
 // preserve the original map semantics.
-func decodeOrchestrationEvent(event OrchestrationEvent, dataJSON string) OrchestrationEvent {
-	if strings.TrimSpace(dataJSON) != "" {
-		var typed struct {
-			Extra          map[string]any           `json:"extra,omitempty"`
-			CommandData    *protocol.CommandData    `json:"commandData,omitempty"`
-			RunStartData   *protocol.RunStartData   `json:"runStartData,omitempty"`
-			TurnStartData  *protocol.TurnStartData  `json:"turnStartData,omitempty"`
-			TurnEndData    *protocol.TurnEndData    `json:"turnEndData,omitempty"`
-			RunEndData     *protocol.RunEndData     `json:"runEndData,omitempty"`
-			BridgeNoteData *protocol.BridgeNoteData `json:"bridgeNoteData,omitempty"`
-			RunConclusion  *protocol.RunConclusion  `json:"runConclusion,omitempty"`
-			Task           *protocol.TaskAttemptRef `json:"task,omitempty"`
+func decodeOrchestrationEventBytes(event OrchestrationEvent, dataJSON []byte, omitTurnPrompt bool) OrchestrationEvent {
+	if len(bytes.TrimSpace(dataJSON)) != 0 {
+		var typed orchestrationEventData
+		var err error
+		if omitTurnPrompt {
+			err = unmarshalOrchestrationUsageData(dataJSON, &typed)
+		} else {
+			err = json.Unmarshal(dataJSON, &typed)
 		}
-		if err := json.Unmarshal([]byte(dataJSON), &typed); err == nil && (typed.Extra != nil ||
+		if err == nil && (typed.Extra != nil ||
 			typed.CommandData != nil || typed.RunStartData != nil || typed.TurnStartData != nil || typed.TurnEndData != nil ||
 			typed.RunEndData != nil || typed.BridgeNoteData != nil || typed.RunConclusion != nil || typed.Task != nil) {
 			event.Data = typed.Extra
@@ -3230,7 +3243,7 @@ func decodeOrchestrationEvent(event OrchestrationEvent, dataJSON string) Orchest
 			event.RunConclusion = typed.RunConclusion
 			event.Task = typed.Task
 		} else {
-			_ = json.Unmarshal([]byte(dataJSON), &event.Data)
+			_ = json.Unmarshal(dataJSON, &event.Data)
 		}
 	}
 	event.Source = normalizeOrchestrationEventSource(event.Source, event.Kind)
@@ -3254,17 +3267,7 @@ func orchestrationEventDataJSON(event OrchestrationEvent) (string, error) {
 		b, err := json.Marshal(event.Data)
 		return string(b), err
 	}
-	typed := struct {
-		Extra          map[string]any           `json:"extra,omitempty"`
-		CommandData    *protocol.CommandData    `json:"commandData,omitempty"`
-		RunStartData   *protocol.RunStartData   `json:"runStartData,omitempty"`
-		TurnStartData  *protocol.TurnStartData  `json:"turnStartData,omitempty"`
-		TurnEndData    *protocol.TurnEndData    `json:"turnEndData,omitempty"`
-		RunEndData     *protocol.RunEndData     `json:"runEndData,omitempty"`
-		BridgeNoteData *protocol.BridgeNoteData `json:"bridgeNoteData,omitempty"`
-		RunConclusion  *protocol.RunConclusion  `json:"runConclusion,omitempty"`
-		Task           *protocol.TaskAttemptRef `json:"task,omitempty"`
-	}{
+	typed := orchestrationEventData{
 		Extra:          event.Data,
 		CommandData:    event.CommandData,
 		RunStartData:   event.RunStartData,
