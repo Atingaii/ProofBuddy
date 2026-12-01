@@ -49,20 +49,30 @@ func (s *Server) handleProjectHandoffCheck(w http.ResponseWriter, r *http.Reques
 		serverutil.WriteError(w, http.StatusBadRequest, "BAD_TARGET_PROJECT", "select a target project")
 		return
 	}
+	requestCtx := r.Context()
 	loadScope := func() (projectHandoffScope, error) {
-		return s.projectHandoffScope(r.Context(), uid, r.PathValue("projectID"), r.PathValue("taskID"), r.PathValue("deliveryID"), input.TargetProjectID)
+		return s.projectHandoffScope(requestCtx, uid, r.PathValue("projectID"), r.PathValue("taskID"), r.PathValue("deliveryID"), input.TargetProjectID)
 	}
 	scope, err := loadScope()
+	if requestCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		writeProjectHandoffError(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(requestCtx, 12*time.Second)
 	defer cancel()
 	source, sourceStatus := s.pool.handoffConnection(scope.source.AgentID)
 	target, targetStatus := s.pool.handoffConnection(scope.target.AgentID)
 	result := s.checkProjectHandoff(ctx, scope, source, target, sourceStatus, targetStatus)
+	if requestCtx.Err() != nil {
+		return
+	}
 	currentScope, err := loadScope()
+	if requestCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		writeProjectHandoffError(w, err)
 		return
@@ -71,15 +81,23 @@ func (s *Server) handleProjectHandoffCheck(w http.ResponseWriter, r *http.Reques
 		serverutil.WriteError(w, http.StatusConflict, "PROJECT_HANDOFF_SCOPE_CHANGED", "the project handoff changed during the check")
 		return
 	}
-	if result.Status == protocol.HandoffReady || result.Status == protocol.HandoffRepositoryMismatch || result.Status == protocol.HandoffTreeMismatch {
-		currentSource, _ := s.pool.handoffConnection(scope.source.AgentID)
-		currentTarget, _ := s.pool.handoffConnection(scope.target.AgentID)
-		switch {
-		case currentSource != source:
-			result = projectHandoffCheck{Status: protocol.HandoffOffline, Side: "source"}
-		case currentTarget != target:
-			result = projectHandoffCheck{Status: protocol.HandoffOffline, Side: "target"}
+	for _, side := range []struct {
+		name string
+		conn *BridgeConn
+	}{{"source", source}, {"target", target}} {
+		if side.conn == nil || (result.Side != "" && result.Side != side.name) {
+			continue
 		}
+		current, status := s.pool.handoffConnection(side.conn.agentID)
+		if current == side.conn {
+			continue
+		}
+		if status == protocol.HandoffReady {
+			// A compatible replacement has yet to answer this probe.
+			status = protocol.HandoffOffline
+		}
+		result = projectHandoffCheck{Status: status, Side: side.name}
+		break
 	}
 	serverutil.WriteJSON(w, http.StatusOK, result)
 }

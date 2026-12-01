@@ -210,6 +210,52 @@ func TestProjectHandoffThroughTwoBridges(t *testing.T) {
 	if len(old.send) != 0 {
 		t.Fatal("legacy Bridge received an unsupported request")
 	}
+	for _, test := range []struct {
+		name      string
+		interrupt func(context.CancelFunc)
+		wantBody  string
+	}{
+		{"target reconnects with an older version", func(context.CancelFunc) {
+			s.pool.RegisterAgent(testBridgeConn(target.AgentID, 8))
+		}, `{"status":"unsupported","side":"target"}`},
+		{"client cancels the check", func(cancel context.CancelFunc) { cancel() }, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := testBridgeConn(target.AgentID, 8)
+			candidate.capabilities.ProjectHandoffCheck = protocol.ProjectHandoffCheckVersion
+			s.pool.RegisterAgent(candidate)
+			t.Cleanup(func() { s.pool.UnregisterAgent(target.AgentID, candidate) })
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			body := strings.NewReader(`{"targetProjectId":"` + target.ID + `"}`)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
+			req.SetPathValue("projectID", source.ID)
+			req.SetPathValue("taskID", task.ID)
+			req.SetPathValue("deliveryID", deliveryID)
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.handleProjectHandoffCheck(rec, req, uid)
+			}()
+			select {
+			case <-candidate.send:
+			case <-done:
+				t.Fatalf("check completed before target probe: %s", rec.Body.String())
+			case <-ctx.Done():
+				t.Fatal("target probe did not start")
+			}
+			test.interrupt(cancel)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("check did not return")
+			}
+			if body := strings.TrimSpace(rec.Body.String()); body != test.wantBody {
+				t.Fatalf("handoff response = %q, want %q", body, test.wantBody)
+			}
+		})
+	}
 	if err := st.TouchAgentWorkingDirs(ctx, target.AgentID, []string{root}); err != nil {
 		t.Fatal(err)
 	}

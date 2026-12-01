@@ -26,14 +26,15 @@
 `workspace_unavailable`、`repository_unavailable` 和 `commit_unavailable`。
 `repository_mismatch` 与 `tree_mismatch` 表示双侧证据不一致，不含 `side`。
 非 `ready` 结果不返回仓库、目录或对象证据。不新增表或持久化回执。
+端点在探测途中换成旧版时返回 `unsupported`。客户端取消 HTTP 请求时 Hub 停止等待结果。
 
 能力 `projectHandoffCheck: 1` 使用 `project_handoff_probe` 与
 `project_handoff_probe_result` 帧。Hub 每次给当前连接发送唯一请求号、已绑定的目录
 和完整提交号。Bridge 验证目录仍是其公布的规范路径与仓库根，只使用本地配置和
 本地对象读操作。commit 与根 tree 的正文各限 32 MiB，流式计算的 Git 对象号必须与
-请求或解析所得的对象号一致。预检不遍历子树或 blob。仓库身份采用 GitHub 的规范
-`owner/repo`（忽略大小写），支持
-标准 HTTPS、`ssh://git@github.com/` 和 `git@github.com:` 地址。其他地址及不唯一的
+请求或解析所得的对象号一致。部分克隆可能通过 `ready`，因为检查范围止于根 tree；
+离线检出还取决于子树和文件对象。仓库身份采用 GitHub 的规范 `owner/repo`（忽略大小写），
+支持标准 HTTPS、`ssh://git@github.com/` 和 `git@github.com:` 地址。其他地址及不唯一的
 `origin` 返回 `repository_unavailable`。地址中的凭据不进入响应或日志。
 
 ## 实施与退出条件

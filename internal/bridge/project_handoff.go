@@ -150,9 +150,11 @@ func handoffGitCommand(ctx context.Context, directory string, args ...string) *e
 }
 
 func handoffGitHubIdentity(remote string) string {
+	authority, scpPath, scp := strings.Cut(remote, ":")
+	user, host, _ := strings.Cut(authority, "@")
 	var path string
-	if strings.HasPrefix(strings.ToLower(remote), "git@github.com:") {
-		path = remote[len("git@github.com:"):]
+	if scp && user == "git" && strings.EqualFold(host, "github.com") {
+		path = scpPath
 	} else {
 		address, err := url.Parse(remote)
 		if err != nil || !strings.EqualFold(address.Hostname(), "github.com") || address.RawQuery != "" || address.ForceQuery || address.Fragment != "" || address.EscapedPath() != address.Path {
