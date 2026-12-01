@@ -439,7 +439,7 @@ func (s *orchestrationNativeSession) close() {
 		}
 	}
 	for _, claude := range claudeSessions {
-		claude.close()
+		claude.close(context.Background())
 	}
 	for _, runtime := range runtimes {
 		runtime.retainResumeMetadata()
@@ -1703,7 +1703,7 @@ func (m *OrchestrationManager) resetNativeInteractiveSessionForContinuation(cli,
 		if claude == nil {
 			return
 		}
-		claude.close()
+		claude.close(context.Background())
 		session.setClaudeSessionLocked(workerSlot, nil)
 	}
 }

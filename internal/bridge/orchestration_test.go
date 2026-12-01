@@ -2238,7 +2238,7 @@ from pathlib import Path
 sys.stdin.readline()
 ready, notify = os.pipe()
 if os.fork() == 0:
-    for fd in (ready, 0, 1, 2):
+    for fd in (ready, 0, 1):
         os.close(fd)
     def terminated(*_):
         Path("child-stopped").touch()
@@ -2281,8 +2281,8 @@ print('{"type":"result","result":"CLI result after exit"}', flush=True)
 	}
 	select {
 	case <-session.exited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Claude fixture did not exit")
+	case <-time.After(3 * time.Second):
+		t.Fatal("leader exit was delayed by a child holding stderr")
 	}
 	content, _, err := manager.scanClaudeJSONLWithOptions(session.stdout, runID, "turn_1", "implementer", claudeScanOptions{ReturnAfterResult: true})
 	session.finishTurn()
@@ -2308,9 +2308,22 @@ import time
 from pathlib import Path
 
 os.close(sys.stdout.fileno())
+ready, notify = os.pipe()
+if os.fork() == 0:
+    os.close(ready)
+    os.close(0)
+    os.setsid()
+    os.write(notify, b"1")
+    os.close(notify)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not Path("test-ended").exists():
+        time.sleep(0.02)
+    os._exit(0)
+os.close(notify)
+os.read(ready, 1)
+os.close(ready)
 sys.stdin.read()
 Path("input-closed").touch()
-time.sleep(30)
 `
 	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -2322,6 +2335,9 @@ time.sleep(30)
 	runID := "orc_claude_canceled_drain"
 	native := manager.nativeSession(runID, workspace)
 	t.Cleanup(native.close)
+	t.Cleanup(func() {
+		_ = os.WriteFile(filepath.Join(workspace, "test-ended"), nil, 0o600)
+	})
 	state := &orchestrationSessionState{
 		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
 		NativeSession:   native,
