@@ -39,14 +39,17 @@ type orchestrationClaudeSession struct {
 	mode           string
 	approvalServer *claudeApprovalServer
 	release        func()
-	// The monitor publishes reapErr before closing reapDone. The slot is safe
-	// to reuse only when cleanup has finished successfully.
+	// Reap state remains available even after the cached slot is detached.
 	exited      chan struct{}
-	reapDone    chan struct{}
-	reapErr     error
+	reap        *claudeProcessReap
 	stdoutMu    sync.Mutex
 	stdoutTurns int
 	retiring    bool
+}
+
+type claudeProcessReap struct {
+	done chan struct{}
+	err  error // Published before done closes.
 }
 
 type claudeProcessGroup struct {
@@ -121,11 +124,11 @@ func (claude *orchestrationClaudeSession) monitorExit(group *claudeProcessGroup,
 	if reaped {
 		_ = group.process.Release()
 	} else if err := claude.cmd.Wait(); err != nil && claude.cmd.ProcessState == nil && !errors.Is(err, syscall.ECHILD) {
-		claude.reapErr = fmt.Errorf("could not reap the previous Claude process: %w", err)
-		slog.Warn("[bridge] Claude worker slot remains reserved", "pid", group.pgid, "error", claude.reapErr)
+		claude.reap.err = fmt.Errorf("could not reap the previous Claude process: %w", err)
+		slog.Warn("[bridge] Claude worker slot remains reserved", "pid", group.pgid, "error", claude.reap.err)
 	}
 	claude.release()
-	close(claude.reapDone)
+	close(claude.reap.done)
 }
 
 // syncBuffer allows the stderr reader to copy while the turn reports an error.
@@ -164,10 +167,10 @@ func claudeSessionExited(claude *orchestrationClaudeSession) bool {
 	}
 }
 
-func (claude *orchestrationClaudeSession) waitForExit(ctx context.Context) error {
+func (reap *claudeProcessReap) wait(ctx context.Context) error {
 	select {
-	case <-claude.reapDone:
-		return claude.reapErr
+	case <-reap.done:
+		return reap.err
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(10 * time.Second):
@@ -218,7 +221,7 @@ func (claude *orchestrationClaudeSession) close(ctx context.Context) {
 	_ = claude.stdoutPipe.Close()
 	_ = claude.stderrPipe.Close()
 	claude.stopGroup()
-	_ = claude.waitForExit(ctx)
+	_ = claude.reap.wait(ctx)
 	if claude.release != nil {
 		claude.release()
 	}
@@ -272,6 +275,7 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		return "", nil, "claude-profile-error", err
 	}
 	var claude *orchestrationClaudeSession
+	sessionID := state.claudeSessionID(workerSlot)
 	session.mu.Lock()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -279,20 +283,32 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 			return "", nil, "claude-interactive-error", err
 		}
 		claude = session.claudeSessionLocked(workerSlot)
-		if claude == nil || claude.beginTurn() {
+		if claude != nil && claude.beginTurn() {
+			break
+		}
+		var reap *claudeProcessReap
+		reapSessionID := sessionID
+		if claude != nil {
+			reap = claude.reap
+			reapSessionID = claude.sessionID
+		} else if prior, present := m.claudeProcesses.Load(sessionID); present {
+			reap = prior.(*claudeProcessReap)
+		}
+		if reap == nil {
 			break
 		}
 		select {
-		case <-claude.reapDone:
-			if err := claude.reapErr; err != nil {
+		case <-reap.done:
+			if err := reap.err; err != nil {
 				session.mu.Unlock()
 				return "", nil, "claude-interactive-error", err
 			}
+			m.claudeProcesses.CompareAndDelete(reapSessionID, reap)
 			claude = nil
 		default:
 			// Group cleanup may still be finishing after leader exit.
 			session.mu.Unlock()
-			if err := claude.waitForExit(ctx); err != nil {
+			if err := reap.wait(ctx); err != nil {
 				return "", nil, "claude-interactive-error", err
 			}
 			session.mu.Lock()
@@ -443,9 +459,9 @@ func (m *OrchestrationManager) discardClaudeSession(ctx context.Context, session
 	session.mu.Unlock()
 	claude.close(ctx)
 	select {
-	case <-claude.reapDone:
+	case <-claude.reap.done:
 		session.mu.Lock()
-		if claude.reapErr == nil && session.claudeSessionLocked(workerSlot) == claude {
+		if claude.reap.err == nil && session.claudeSessionLocked(workerSlot) == claude {
 			session.setClaudeSessionLocked(workerSlot, nil)
 		}
 		session.mu.Unlock()
@@ -469,6 +485,17 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 	if !validNativeCLIIdentity(sessionID) {
 		return nil, errors.New("stored Claude session identity is invalid")
 	}
+	reap := &claudeProcessReap{done: make(chan struct{})}
+	if _, owned := m.claudeProcesses.LoadOrStore(sessionID, reap); owned {
+		return nil, errors.New("the Claude native session is still reserved by an earlier launch")
+	}
+	started := false
+	defer func() {
+		if !started {
+			m.claudeProcesses.CompareAndDelete(sessionID, reap)
+			close(reap.done)
+		}
+	}()
 	args := m.claudeArgsWithStreamInputForSlot(payload, workerSlot, sessionID, resume)
 	// Don't set --name, let Claude CLI use default project name based on cwd
 	approvalServer, releaseApprovalServer, err := m.prepareClaudeApprovalServer(ctx, payload, "", "", workerSlot)
@@ -529,6 +556,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		releaseApprovalServer()
 		return nil, err
 	}
+	started = true
 	mode := "claude-interactive-session"
 	if resume {
 		mode = "claude-interactive-resume"
@@ -549,7 +577,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		approvalServer: approvalServer,
 		release:        sync.OnceFunc(releaseApprovalServer),
 		exited:         make(chan struct{}),
-		reapDone:       make(chan struct{}),
+		reap:           reap,
 		stdoutTurns:    1,
 	}
 	go func() {
@@ -557,9 +585,14 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		_ = stderrPipe.Close()
 		close(claude.stderrDone)
 	}()
-	go claude.monitorExit(group, stdin, waitManagedProcessExit, func(pid int) (int, error) {
-		return syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-	})
+	go func() {
+		claude.monitorExit(group, stdin, waitManagedProcessExit, func(pid int) (int, error) {
+			return syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+		})
+		if reap.err == nil {
+			m.claudeProcesses.CompareAndDelete(sessionID, reap)
+		}
+	}()
 	session.setClaudeSessionLocked(workerSlot, claude)
 	return claude, nil
 }

@@ -31,6 +31,7 @@ type OrchestrationManager struct {
 	liveInputs              map[string]*liveInputMailbox
 	runs                    map[string]*orchestrationRunHandle
 	sessions                map[string]*orchestrationNativeSession
+	claudeProcesses         sync.Map // Native session ID to *claudeProcessReap.
 	output                  chan<- protocol.Envelope
 	pending                 []protocol.Envelope
 	userInputOutbox         *userInputOutbox

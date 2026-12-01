@@ -2333,7 +2333,7 @@ func TestClaudeInteractivePreservesCapacityErrorWhenPromptWriteFails(t *testing.
 }
 
 func TestClaudeInteractiveWaitsForPreviousGroupCleanup(t *testing.T) {
-	for _, cause := range []string{"natural exit", "canceled turn", "unconfirmed reap"} {
+	for _, cause := range []string{"natural exit", "canceled turn", "unconfirmed reap", "canceled run"} {
 		t.Run(cause, func(t *testing.T) {
 			testClaudeInteractiveWaitsForPreviousGroupCleanup(t, cause)
 		})
@@ -2358,8 +2358,12 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 	manager := NewOrchestrationManager(&cfg)
 	runID := "orc_claude_wait_for_cleanup"
 	native := manager.nativeSession(runID, workspace)
-	previous := &orchestrationClaudeSession{exited: make(chan struct{}), reapDone: make(chan struct{})}
-	if cause == "canceled turn" {
+	previous := &orchestrationClaudeSession{
+		sessionID: "11111111-1111-5111-8111-111111111111",
+		exited:    make(chan struct{}),
+		reap:      &claudeProcessReap{done: make(chan struct{})},
+	}
+	if cause == "canceled turn" || cause == "canceled run" {
 		// Bound close by the canceled turn while the old process monitor is
 		// still waiting to publish exit. Nothing may launch in this slot yet.
 		file, err := os.CreateTemp(workspace, "worker-pipe-*")
@@ -2369,7 +2373,8 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 		t.Cleanup(func() { _ = file.Close() })
 		previous.stdin, previous.stdoutPipe, previous.stderrPipe = file, file, file
 		previous.stopGroup = func() {}
-	} else {
+	}
+	if cause != "canceled turn" {
 		close(previous.exited)
 	}
 	native.mu.Lock()
@@ -2384,7 +2389,7 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 		native.close()
 	})
 	state := &orchestrationSessionState{
-		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		ClaudeSessionID: previous.sessionID,
 		NativeSession:   native,
 	}
 	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
@@ -2394,10 +2399,19 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 		manager.discardClaudeSession(canceled, native, orchestrationClaudeDefaultSlot, previous, runID)
 	}
 	wantErr := context.DeadlineExceeded
-	if cause == "unconfirmed reap" {
+	reapFailed := cause == "unconfirmed reap" || cause == "canceled run"
+	if reapFailed {
 		wantErr = errors.New("worker exit could not be confirmed")
-		previous.reapErr = wantErr
-		close(previous.reapDone)
+		previous.reap.err = wantErr
+		close(previous.reap.done)
+	}
+	if cause == "canceled run" {
+		_, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		manager.runs[runID] = &orchestrationRunHandle{cancel: cancel}
+		manager.claudeProcesses.Store(previous.sessionID, previous.reap)
+		manager.Cancel(runID)
+		state.NativeSession = manager.nativeSession(runID, workspace)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -2408,10 +2422,10 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 	if _, err := os.Stat(filepath.Join(workspace, "launched")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("replacement launched before cleanup: %v", err)
 	}
-	if cause == "unconfirmed reap" {
+	if reapFailed {
 		return
 	}
-	close(previous.reapDone)
+	close(previous.reap.done)
 	content, _, _, err := manager.runClaudeInteractive(context.Background(), payload, "turn_2", "implementer", "start", state)
 	if err != nil || content != "replacement ready" {
 		t.Fatalf("replacement result = %q, %v", content, err)
@@ -2455,7 +2469,7 @@ IFS= read -r finish`)
 				cmd: cmd, pid: group.pgid, stdin: stdin, stdoutPipe: stdout, stderrPipe: stderr,
 				sessionID: "11111111-1111-5111-8111-111111111111",
 				stopGroup: group.stop, release: func() {},
-				exited: make(chan struct{}), reapDone: make(chan struct{}), stdoutTurns: 1,
+				exited: make(chan struct{}), reap: &claudeProcessReap{done: make(chan struct{})}, stdoutTurns: 1,
 			}
 			waitError := make(chan struct{})
 			go claude.monitorExit(group, stdin, func(int) bool { return false }, func(pid int) (int, error) {
@@ -2505,7 +2519,7 @@ IFS= read -r finish`)
 			case "nonblocking wait error":
 				close(waitError)
 			}
-			if err := claude.waitForExit(ctx); err != nil {
+			if err := claude.reap.wait(ctx); err != nil {
 				t.Fatal(err)
 			}
 			group.mu.Lock()
