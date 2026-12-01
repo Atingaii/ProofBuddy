@@ -560,19 +560,12 @@ func TestDuplicatePromptRejectedWhileRunActive(t *testing.T) {
 func TestBrowserApprovalResponseRoutesToBridge(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+	ctx := t.Context()
 	tmp := t.TempDir()
-	port := freePort(t)
 	cfg := config.Default()
-	cfg.Gateway.Host = "127.0.0.1"
-	cfg.Gateway.Port = port
-	cfg.Gateway.ReadTimeout.Duration = 5 * time.Second
 	cfg.Hub.DBPath = tmp + "/bridge.db"
 	cfg.Auth.JWTSecret = "integration-test-secret-32-byte-minimum"
 	cfg.Auth.AccessTokenTTL.Duration = time.Hour
-	cfg.Bridge.HubURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 	cfg.Bridge.Token = store.NewToken("enr")
 
 	st, err := store.Open(cfg.Hub.DBPath)
@@ -590,18 +583,18 @@ func TestBrowserApprovalResponseRoutesToBridge(t *testing.T) {
 	createAdminEnrollToken(t, ctx, st, cfg.Bridge.Token, &expires)
 
 	srv := hub.NewServer(&cfg, st, hub.BuildInfo{Version: "test", BuildTime: "test"})
-	go func() { _ = srv.Run(ctx) }()
-	waitHTTP(t, cfg.Bridge.HubURL+"/health")
+	server := httptest.NewServer(srv)
+	t.Cleanup(server.Close)
 
-	fakeBridge := dialFakeBridge(t, cfg.Bridge.HubURL, cfg.Bridge.Token)
+	fakeBridge := dialFakeBridge(t, server.URL, cfg.Bridge.Token)
 	defer fakeBridge.Close()
 
 	client := httpClient(t)
-	postJSON(t, client, cfg.Bridge.HubURL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
-	waitAgents(t, client, cfg.Bridge.HubURL)
+	postJSON(t, client, server.URL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
+	waitAgents(t, client, server.URL)
 
-	sid := createSession(t, client, cfg.Bridge.HubURL, "approval")
-	ws := dialBrowserWS(t, client, cfg.Bridge.HubURL, sid)
+	sid := createSession(t, client, server.URL, "approval")
+	ws := dialBrowserWS(t, client, server.URL, sid)
 	defer ws.Close()
 	waitBridgeEnvelope(t, fakeBridge, protocol.TypeOpenSession, sid)
 
@@ -633,19 +626,12 @@ func TestBrowserApprovalResponseRoutesToBridge(t *testing.T) {
 func TestOrchestrationApprovalResponseRoutesToBridge(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+	ctx := t.Context()
 	tmp := t.TempDir()
-	port := freePort(t)
 	cfg := config.Default()
-	cfg.Gateway.Host = "127.0.0.1"
-	cfg.Gateway.Port = port
-	cfg.Gateway.ReadTimeout.Duration = 5 * time.Second
 	cfg.Hub.DBPath = tmp + "/bridge.db"
 	cfg.Auth.JWTSecret = "integration-test-secret-32-byte-minimum"
 	cfg.Auth.AccessTokenTTL.Duration = time.Hour
-	cfg.Bridge.HubURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 	cfg.Bridge.Token = store.NewToken("enr")
 
 	st, err := store.Open(cfg.Hub.DBPath)
@@ -664,16 +650,16 @@ func TestOrchestrationApprovalResponseRoutesToBridge(t *testing.T) {
 	createAdminEnrollToken(t, ctx, st, cfg.Bridge.Token, &expires)
 
 	srv := hub.NewServer(&cfg, st, hub.BuildInfo{Version: "test", BuildTime: "test"})
-	go func() { _ = srv.Run(ctx) }()
-	waitHTTP(t, cfg.Bridge.HubURL+"/health")
+	server := httptest.NewServer(srv)
+	t.Cleanup(server.Close)
 
-	fakeBridge := dialFakeBridge(t, cfg.Bridge.HubURL, cfg.Bridge.Token)
+	fakeBridge := dialFakeBridge(t, server.URL, cfg.Bridge.Token)
 	defer fakeBridge.Close()
 	registered := waitRegisteredAgent(t, st, "fake-bridge")
 
 	client := httpClient(t)
-	postJSON(t, client, cfg.Bridge.HubURL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
-	waitAgents(t, client, cfg.Bridge.HubURL)
+	postJSON(t, client, server.URL+"/api/login", map[string]string{"username": "admin", "password": "secret"}, http.StatusOK)
+	waitAgents(t, client, server.URL)
 	run, err := st.CreateOrchestrationRun(ctx, store.CreateOrchestrationRunParams{
 		UserID:   user.ID,
 		AgentID:  registered.ID,
@@ -686,7 +672,7 @@ func TestOrchestrationApprovalResponseRoutesToBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ws := dialOrchestrationWS(t, client, cfg.Bridge.HubURL, run.ID)
+	ws := dialOrchestrationWS(t, client, server.URL, run.ID)
 	defer ws.Close()
 	// The HTTP upgrade may finish before the Hub registers its subscription.
 	waitOrchestrationWSConnected(t, ws, run.ID)

@@ -3,6 +3,7 @@ package bridge
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -2191,7 +2192,18 @@ func TestRelayCLIModelCapacityRetryWaitHonorsCancellation(t *testing.T) {
 func TestOrchestrationModelCapacityExhaustionEndsWithProviderReason(t *testing.T) {
 	tmp := t.TempDir()
 	claudePath := filepath.Join(tmp, "claude")
-	if err := os.WriteFile(claudePath, []byte(fakeClaudeErrorScript("Selected model is at capacity. Please try a different model.")), 0o755); err != nil {
+	// Close stdout before stderr is delivered to exercise the two streams'
+	// independent lifetimes. Wait for the Bridge to release its input.
+	script := `#!/usr/bin/env python3
+import os
+import sys
+
+os.close(sys.stdout.fileno())
+sys.stdin.read()
+print("Selected model is at capacity. Please try a different model.", file=sys.stderr, flush=True)
+sys.exit(1)
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
@@ -2212,6 +2224,355 @@ func TestOrchestrationModelCapacityExhaustionEndsWithProviderReason(t *testing.T
 	}
 	if orchestrationEventsContain(events, "turn.delta", "claude", "continuing this same turn") {
 		t.Fatalf("capacity exhaustion incorrectly started missing-final continuation: %#v", events)
+	}
+}
+
+func TestClaudeInteractivePreservesFinalFrameAfterProcessExit(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/usr/bin/env python3
+import os
+import signal
+import sys
+from pathlib import Path
+
+sys.stdin.readline()
+ready, notify = os.pipe()
+if os.fork() == 0:
+    for fd in (ready, 0, 1):
+        os.close(fd)
+    def terminated(*_):
+        Path("child-stopped").touch()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, terminated)
+    os.write(notify, b"1")
+    os.close(notify)
+    signal.pause()
+    os._exit(1)
+os.close(notify)
+os.read(ready, 1)
+os.close(ready)
+print('{"type":"result","result":"CLI result after exit"}', flush=True)
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_final_frame"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	native.mu.Lock()
+	session, err := manager.ensureClaudeInteractiveSessionLocked(
+		context.Background(), payload, state, orchestrationClaudeDefaultSlot, orchestrationWorkerRuntime{},
+	)
+	native.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudeStreamUserMessage(session.stdin, "finish"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("leader exit was delayed by a child holding stderr")
+	}
+	content, _, err := manager.scanClaudeJSONLWithOptions(session.stdout, runID, "turn_1", "implementer", claudeScanOptions{ReturnAfterResult: true})
+	session.finishTurn()
+	if err != nil || content != "CLI result after exit" {
+		t.Fatalf("final result = %q, %v", content, err)
+	}
+	if _, err := session.stdoutPipe.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("exited session still holds stdout after the turn: %v", err)
+	}
+	native.close()
+	if _, err := os.Stat(filepath.Join(workspace, "child-stopped")); err != nil {
+		t.Fatalf("session teardown did not terminate the CLI's remaining child: %v", err)
+	}
+}
+
+func TestClaudeInteractivePreservesCapacityErrorWhenPromptWriteFails(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	const providerError = "Selected model is at capacity. Please try a different model."
+	if err := os.WriteFile(claudePath, []byte(fakeClaudeErrorScript(providerError)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_failed_write"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	// The fixture exits without reading stdin. The pipe cannot accept the
+	// entire prompt, so the provider error must survive a failed write.
+	_, _, _, err := manager.runClaudeInteractive(context.Background(),
+		protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}, "turn_1", "implementer", strings.Repeat("input ", 1<<17), state)
+	if err == nil || err.Error() != providerError {
+		t.Fatalf("initial prompt write returned %v", err)
+	}
+	native.mu.Lock()
+	cached := native.claudeSessionLocked(orchestrationClaudeDefaultSlot)
+	native.mu.Unlock()
+	if cached != nil {
+		t.Fatal("failed initial write left a reusable session")
+	}
+}
+
+func TestClaudeInteractiveWaitsForPreviousGroupCleanup(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/bin/sh
+touch launched
+IFS= read -r prompt
+printf '%s\n' '{"type":"result","result":"replacement ready"}'
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_wait_for_cleanup"
+	native := manager.nativeSession(runID, workspace)
+	exited := make(chan struct{})
+	close(exited)
+	previous := &orchestrationClaudeSession{exited: exited, reaped: make(chan struct{})}
+	native.mu.Lock()
+	native.setClaudeSessionLocked(orchestrationClaudeDefaultSlot, previous)
+	native.mu.Unlock()
+	t.Cleanup(func() {
+		native.mu.Lock()
+		if native.claudeSessionLocked(orchestrationClaudeDefaultSlot) == previous {
+			native.setClaudeSessionLocked(orchestrationClaudeDefaultSlot, nil)
+		}
+		native.mu.Unlock()
+		native.close()
+	})
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _, _, err := manager.runClaudeInteractive(ctx, payload, "turn_1", "implementer", "wait", state)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for the old group returned %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "launched")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement launched before cleanup: %v", err)
+	}
+	close(previous.reaped)
+	content, _, _, err := manager.runClaudeInteractive(context.Background(), payload, "turn_2", "implementer", "start", state)
+	if err != nil || content != "replacement ready" {
+		t.Fatalf("replacement result = %q, %v", content, err)
+	}
+}
+
+func TestClaudeInteractiveWithoutExitObserver(t *testing.T) {
+	for _, outcome := range []string{"natural exit", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			cmd := bridgeCommand(context.Background(), "/bin/sh", "-c", `IFS= read -r answer
+printf '%s\n' "$answer"
+IFS= read -r finish`)
+			configureManagedCommand(cmd)
+			stdout, stdoutWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+			defer stdoutWriter.Close()
+			stderr, stderrWriter, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderr.Close()
+			defer stderrWriter.Close()
+			cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdin.Close()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = stdoutWriter.Close()
+			_ = stderrWriter.Close()
+			group := &claudeProcessGroup{process: cmd.Process, pgid: cmd.Process.Pid}
+			claude := &orchestrationClaudeSession{
+				cmd: cmd, stdin: stdin, stdoutPipe: stdout, stderrPipe: stderr,
+				stopGroup: group.stop, release: func() {},
+				exited: make(chan struct{}), reaped: make(chan struct{}), stdoutTurns: 1,
+			}
+			go claude.monitorExit(group, stdin, func(int) bool { return false })
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			defer claude.close(ctx)
+			_ = stdout.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if _, err := io.WriteString(stdin, "healthy\n"); err != nil {
+				t.Fatal(err)
+			}
+			reply, err := bufio.NewReader(stdout).ReadString('\n')
+			if err != nil || reply != "healthy\n" {
+				t.Fatalf("fallback reply = %q, %v", reply, err)
+			}
+			if outcome == "natural exit" {
+				if _, err := io.WriteString(stdin, "done\n"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				group.stop()
+			}
+			if err := claude.waitForExit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			group.mu.Lock()
+			stopped := group.stopped
+			group.mu.Unlock()
+			if !stopped {
+				t.Fatal("reaped process still allows group signaling")
+			}
+		})
+	}
+}
+
+func TestClaudeInteractiveScopesStderrOnReuse(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/usr/bin/env python3
+import os
+import signal
+import sys
+
+sys.stdin.readline()
+os.close(0)
+print("Selected model is at capacity. Please try a different model.", file=sys.stderr, flush=True)
+os.close(2)
+print('{"type":"result","result":"first turn completed"}', flush=True)
+signal.pause()
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_stderr_reuse"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	content, _, _, err := manager.runClaudeInteractive(context.Background(), payload, "turn_1", "implementer", "first", state)
+	if err != nil || content != "first turn completed" {
+		t.Fatalf("first result = %q, %v", content, err)
+	}
+	native.mu.Lock()
+	session := native.claudeSessionLocked(orchestrationClaudeDefaultSlot)
+	native.mu.Unlock()
+	select {
+	case <-session.stderrDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first turn stderr was not drained")
+	}
+	if !strings.Contains(session.stderr.String(), "at capacity") {
+		t.Fatal("fixture did not buffer the first turn warning")
+	}
+	_, _, _, err = manager.runClaudeInteractive(context.Background(), payload, "turn_2", "implementer", "second", state)
+	if !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("second turn did not report the current pipe error: %v", err)
+	}
+}
+
+func TestClaudeInteractiveCancellationStopsErrorDrain(t *testing.T) {
+	workspace := t.TempDir()
+	claudePath := filepath.Join(workspace, "claude")
+	script := `#!/usr/bin/env python3
+import os
+import sys
+import time
+from pathlib import Path
+
+os.close(sys.stdout.fileno())
+ready, notify = os.pipe()
+if os.fork() == 0:
+    os.close(ready)
+    os.close(0)
+    os.setsid()
+    os.write(notify, b"1")
+    os.close(notify)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not Path("test-ended").exists():
+        time.sleep(0.02)
+    os._exit(0)
+os.close(notify)
+os.read(ready, 1)
+os.close(ready)
+sys.stdin.read()
+Path("input-closed").touch()
+`
+	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Bridge.ClaudePath = claudePath
+	cfg.Bridge.CWD = workspace
+	manager := NewOrchestrationManager(&cfg)
+	runID := "orc_claude_canceled_drain"
+	native := manager.nativeSession(runID, workspace)
+	t.Cleanup(native.close)
+	t.Cleanup(func() {
+		_ = os.WriteFile(filepath.Join(workspace, "test-ended"), nil, 0o600)
+	})
+	state := &orchestrationSessionState{
+		ClaudeSessionID: "11111111-1111-5111-8111-111111111111",
+		NativeSession:   native,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := manager.runClaudeInteractive(ctx,
+			protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}, "turn_1", "implementer", "finish", state)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(workspace, "input-closed")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture did not reach stderr drain")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceling stderr drain returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Claude stderr drain did not stop after cancellation")
 	}
 }
 

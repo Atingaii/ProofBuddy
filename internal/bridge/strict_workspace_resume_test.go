@@ -91,7 +91,7 @@ func testStrictWorkspaceResume(t *testing.T, configuredHomes bool) {
 	manager := NewOrchestrationManager(&cfg)
 	session := manager.nativeSession("strict-upgrade", workspace)
 	session.mu.Lock()
-	available, err := manager.claudeSessionAvailableForResumeLocked(session, orchestrationClaudeDefaultSlot, claudeID, orchestrationWorkerRuntime{})
+	available, err := manager.claudeSessionAvailableForResumeLocked(session, claudeID, orchestrationWorkerRuntime{})
 	session.mu.Unlock()
 	if err != nil || !available {
 		t.Fatalf("stored Claude transcript unavailable after upgrade: %v", err)
