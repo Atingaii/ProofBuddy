@@ -1683,13 +1683,7 @@ func (m *OrchestrationManager) resetNativeInteractiveSessionForContinuation(cli,
 	}
 	session := state.NativeSession
 	if cli == "claude" {
-		session.mu.Lock()
-		claude := session.claudeSessionLocked(workerSlot)
-		session.setClaudeSessionLocked(workerSlot, nil)
-		session.mu.Unlock()
-		if claude != nil {
-			claude.close(context.Background())
-		}
+		m.discardClaudeSession(context.Background(), session, workerSlot, nil, session.runID)
 		return
 	}
 	session.mu.Lock()

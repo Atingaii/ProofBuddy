@@ -177,13 +177,17 @@ An attempt contains:
 - dispatch, acknowledgement, and terminal timestamps;
 - terminal evidence JSON and error text.
 
-Native CLI ownership is also attempt-scoped. Each dispatched node starts with
-empty Codex and Claude resume metadata and uses its own execution key to create
-native sessions. A successful node may contribute compact handoff evidence to
-its dependants, but it must never make a different attempt resume its Codex
-thread or a Claude session id that has not been created for that attempt. This
-prevents a run-level `claude_started` marker from being mistaken for a
-transcript belonging to a newly dispatched node.
+Each node of a durable run without a project task or collaboration template
+starts with empty Codex and Claude resume metadata and uses its own execution
+key to create native sessions. Completed nodes pass compact handoff evidence
+to dependent nodes. The run-level thread map and `claude_started` marker
+describe earlier execution and do not resume a new node.
+
+Project tasks and collaboration templates can restore the same named node's
+native session from a previous generation.
+`internal/hub/task_graph.go:dispatchTaskAttempt` checks the saved runtime,
+worker slot, session ID and working directory before dispatch. An explicitly
+requested lane restart starts a new native session for that node.
 
 `internal/store/task_graph.go:ClaimReadyTask` runs in one SQLite transaction. It
 verifies dependencies and concurrency limits, creates the next attempt, and
@@ -369,7 +373,9 @@ events, graphs, tasks, and attempts.
   the next generation with compact evidence and native-session continuity.
 - The run cannot complete without a resolved final-generation reviewer.
 - Formal-proof review cannot succeed without successful checker evidence.
-- Follow-ups reuse the same run id, native thread metadata, and locked run cwd.
+- Follow-ups reuse the same run id and locked run cwd. Project tasks and
+  collaboration templates restore the validated native binding for the same
+  node. Other durable runs retain prior evidence and start new node sessions.
 - Public share payloads contain no private graph/attempt data.
 - `/usr/local/go/bin/go test ./...`
 - `make doc-lint`

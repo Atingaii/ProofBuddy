@@ -44,6 +44,7 @@ type orchestrationClaudeSession struct {
 	reaped      chan struct{}
 	stdoutMu    sync.Mutex
 	stdoutTurns int
+	retiring    bool
 }
 
 type claudeProcessGroup struct {
@@ -171,7 +172,7 @@ func (claude *orchestrationClaudeSession) waitForExit(ctx context.Context) error
 func (claude *orchestrationClaudeSession) beginTurn() bool {
 	claude.stdoutMu.Lock()
 	defer claude.stdoutMu.Unlock()
-	if claudeSessionExited(claude) {
+	if claude.retiring || claudeSessionExited(claude) {
 		return false
 	}
 	claude.stderr.Reset()
@@ -416,16 +417,28 @@ func (m *OrchestrationManager) claudeSessionAvailableForResumeLocked(session *or
 	return ok, nil
 }
 
-// discardClaudeSession removes an exited session or one whose stream ended.
-func (m *OrchestrationManager) discardClaudeSession(ctx context.Context, session *orchestrationNativeSession, workerSlot string, claude *orchestrationClaudeSession, runID string) {
+// A retiring process still owns its slot until the exit monitor reaps it.
+func (m *OrchestrationManager) discardClaudeSession(ctx context.Context, session *orchestrationNativeSession, workerSlot string, expected *orchestrationClaudeSession, runID string) {
 	session.mu.Lock()
-	if session.claudeSessionLocked(workerSlot) != claude {
+	claude := session.claudeSessionLocked(workerSlot)
+	if claude == nil || (expected != nil && claude != expected) {
 		session.mu.Unlock()
 		return
 	}
-	session.setClaudeSessionLocked(workerSlot, nil)
+	claude.stdoutMu.Lock()
+	claude.retiring = true
+	claude.stdoutMu.Unlock()
 	session.mu.Unlock()
 	claude.close(ctx)
+	select {
+	case <-claude.reaped:
+		session.mu.Lock()
+		if session.claudeSessionLocked(workerSlot) == claude {
+			session.setClaudeSessionLocked(workerSlot, nil)
+		}
+		session.mu.Unlock()
+	default:
+	}
 	slog.Warn("[bridge] claude interactive session ended; next turn will respawn", "run_id", runID)
 }
 

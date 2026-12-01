@@ -2333,6 +2333,15 @@ func TestClaudeInteractivePreservesCapacityErrorWhenPromptWriteFails(t *testing.
 }
 
 func TestClaudeInteractiveWaitsForPreviousGroupCleanup(t *testing.T) {
+	for _, cause := range []string{"natural exit", "canceled turn"} {
+		t.Run(cause, func(t *testing.T) {
+			testClaudeInteractiveWaitsForPreviousGroupCleanup(t, cause == "canceled turn")
+		})
+	}
+}
+
+func testClaudeInteractiveWaitsForPreviousGroupCleanup(t *testing.T, cancelTurn bool) {
+	t.Helper()
 	workspace := t.TempDir()
 	claudePath := filepath.Join(workspace, "claude")
 	script := `#!/bin/sh
@@ -2349,9 +2358,20 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 	manager := NewOrchestrationManager(&cfg)
 	runID := "orc_claude_wait_for_cleanup"
 	native := manager.nativeSession(runID, workspace)
-	exited := make(chan struct{})
-	close(exited)
-	previous := &orchestrationClaudeSession{exited: exited, reaped: make(chan struct{})}
+	previous := &orchestrationClaudeSession{exited: make(chan struct{}), reaped: make(chan struct{})}
+	if cancelTurn {
+		// Bound close by the canceled turn while the old process monitor is
+		// still waiting to publish exit. Nothing may launch in this slot yet.
+		file, err := os.CreateTemp(workspace, "worker-pipe-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		previous.stdin, previous.stdoutPipe, previous.stderrPipe = file, file, file
+		previous.stopGroup = func() {}
+	} else {
+		close(previous.exited)
+	}
 	native.mu.Lock()
 	native.setClaudeSessionLocked(orchestrationClaudeDefaultSlot, previous)
 	native.mu.Unlock()
@@ -2368,6 +2388,11 @@ printf '%s\n' '{"type":"result","result":"replacement ready"}'
 		NativeSession:   native,
 	}
 	payload := protocol.OrchestrationStartPayload{RunID: runID, CWD: workspace}
+	if cancelTurn {
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		manager.discardClaudeSession(canceled, native, orchestrationClaudeDefaultSlot, previous, runID)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, _, _, err := manager.runClaudeInteractive(ctx, payload, "turn_1", "implementer", "wait", state)

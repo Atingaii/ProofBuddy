@@ -75,10 +75,11 @@ the group while the leader's PID is reserved. It reaps the leader afterward.
 If the exit observer is unavailable, the Bridge lets the process run and
 serializes group cancellation with a nonblocking reap. In that fallback,
 natural leader exit relies on the CLI to finish its descendants.
-Cancellation stops the active reader. Reopening an exited slot waits for
-group cleanup and verifies the saved transcript before launching the next
-process. The Bridge clears buffered stderr when it starts a turn on a reused
-process. When an explicit command timeout fires, the Bridge closes that
+Cancellation stops the active reader. A slot stays unavailable while the old
+process is being reaped, including when a canceled cleanup wait returns before
+reaping finishes. The next turn verifies the saved transcript before launching
+the replacement. The Bridge clears buffered stderr when it starts a turn on a
+reused process. When an explicit command timeout fires, the Bridge closes that
 session and reports the timeout as the turn error.
 
 Active-writer, transport, and missing-final retries have separate counters. An
