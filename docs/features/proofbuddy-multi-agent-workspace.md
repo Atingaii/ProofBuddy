@@ -281,8 +281,8 @@
 2. **任意自主协调（Standing Assistant）与后台 Dreaming（条件依赖：`KRV-018–021, 025` 与显式预算/授权策略）**
    - **为何后置**：自主路由与定时知识整理需要持久化触发器、预算硬上限、受控 Git Home Repo 与人类审核闭环；未经实测就开放高权限自主执行会破坏确定性中继与安全边界。
    - **预留接口缝隙**：严格遵守附件 §0.1，**绝不新增独立的 `Captain` 或 `Dreaming` 一级导航页**。未来启用后：自主级别（`observe-only` / `plan` / `execute`）与全局暂停开关放在设置与顶栏状态指示中；路由决策以可展开审计卡内联于主线程；Dreaming 产出的知识变更与 Skill 优化候选统一作为可审批/拒绝/回滚的 Diff 卡片进入 **Action Inbox**，定时规则与补偿历史收纳在「设置 → 自动化」子页。
-3. **数据库由 SQLite 演进至 PostgreSQL（及可选 River / SSE 传输，条件依赖：规模与并发需求）**
-   - **为何后置**：ProofBuddy 现网核心优势是单二进制 + 单 SQLite 极简自托管；后端是否切换 PostgreSQL 属于独立 ADR 决策，前端不应与底层数据库实现耦合。
+3. **SQLite 容量演进（条件依赖：规模、并发与恢复需求）**
+   - ProofBuddy 保留单二进制和本地 SQLite 的自托管基线。MySQL / PostgreSQL 选型、Redis / RQ、Kafka 的引入条件及回退见[容量扩展计划](proofbuddy-capacity-evolution.md)。数据库切换以独立 ADR 决定，前端沿用现有业务和事件契约。
    - **自 S0 起执行的前端解耦契约**：
      - 所有分页与回放游标（`nextCursor`、`afterSeq`、`beforeSeq`、未来 SSE `cursor`）在 `frontend/src/app/lib/api.ts` 一律作为**不透明字符串（opaque token）**透传，不假定连续自增整数主键或单机 SQLite 延迟。
      - 将实时事件流封装在统一订阅适配层（`useThreadStream` / `useRunStream` / `useInboxStream`），底层可在现有 WS 帧与未来 SSE + `Last-Event-ID` 之间无感替换，同时保留 `event_id` 去重、`resource_version` 防倒退与 `snapshot_required` 全量快照回退。
