@@ -210,7 +210,7 @@ func (r *CodexExecRunner) Prompt(ctx context.Context, req RunnerRequest, onUpdat
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd, ""); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd, strictWorkspaceCommandOptions{resumeCLI: "codex", resumeID: req.RemoteThreadID}); err != nil {
 		return RunnerResult{}, err
 	}
 	stdout, err := cmd.StdoutPipe()

@@ -296,7 +296,7 @@ func (m *OrchestrationManager) runSilentVerifierCLI(ctx context.Context, payload
 	if err := isolateAutomationEntrypoint(cmd, assignment.CLI, cwd); err != nil {
 		return silentVerifierOutput{}, err
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, runtime.dir); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, strictWorkspaceCommandOptions{profileDir: runtime.dir}); err != nil {
 		return silentVerifierOutput{}, err
 	}
 	var stderr bytes.Buffer

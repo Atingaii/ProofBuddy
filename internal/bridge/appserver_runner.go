@@ -175,7 +175,7 @@ func (r *CodexAppServerRunner) startWithArgs(ctx context.Context, req RunnerRequ
 			return nil, err
 		}
 	}
-	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd, req.profileDir); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd, strictWorkspaceCommandOptions{profileDir: req.profileDir, resumeCLI: "codex", resumeID: req.RemoteThreadID}); err != nil {
 		return nil, err
 	}
 	stdin, err := cmd.StdinPipe()

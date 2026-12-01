@@ -79,6 +79,10 @@ in all permission profiles. It uses bounded archive extraction and rejects a
 directory outside the root before writing uploads or proof records. In strict
 mode, the Bridge also validates the directory before starting a native command.
 The native session keeps its stored working-directory identity for resumption.
+On resume, an endpoint upgrading from an inherited CLI home can import the
+matching Codex or Claude transcript into its private workspace state. Existing
+private transcripts take precedence. Configuration and other sessions remain
+in their original location, and the CLI receives no write grant to that home.
 Formal-proof archives share a per-prompt limit of 4,096 entries and 256 MiB
 expanded data, with a 64 MiB per-entry limit. TAR reads also bound the expanded
 stream, including metadata. If a later file cannot be extracted, already

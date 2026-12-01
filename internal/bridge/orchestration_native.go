@@ -262,10 +262,14 @@ func (m *OrchestrationManager) claudeNativeResumeInfoForSlotWithRuntime(workerSl
 		Command:    "claude --resume " + sessionID,
 		CWD:        cwd,
 	}
-	if configDir := runtime.claudeConfigDir(); configDir != "" {
+	configDir := runtime.claudeConfigDir()
+	if configDir == "" && m.cfg.Bridge.StrictWorkspace {
+		configDir, _ = strictClaudeConfigDirectory(m.cfg, cwd)
+	}
+	if configDir != "" {
 		info.Command = "CLAUDE_CONFIG_DIR=" + nativeResumeShellQuote(configDir) + " claude --resume " + sessionID
 	}
-	path := claudeSessionFilePathForConfig(cwd, sessionID, runtime.claudeConfigDir())
+	path := claudeSessionFilePathForConfig(cwd, sessionID, configDir)
 	info.TranscriptPath = path
 	if ok, reason := verifyClaudeTranscript(path, sessionID); ok {
 		info.Visible = true

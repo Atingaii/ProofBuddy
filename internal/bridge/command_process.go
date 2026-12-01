@@ -51,7 +51,13 @@ func configureManagedCommand(cmd *exec.Cmd) {
 	}
 }
 
-func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd, profileDir string) error {
+type strictWorkspaceCommandOptions struct {
+	profileDir string
+	resumeCLI  string
+	resumeID   string
+}
+
+func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd string, options strictWorkspaceCommandOptions) error {
 	if cmd == nil || cfg == nil || !cfg.Bridge.StrictWorkspace {
 		return nil
 	}
@@ -62,14 +68,25 @@ func configureStrictWorkspaceCommand(cmd *exec.Cmd, cfg *config.Config, cwd, pro
 	if err != nil {
 		return err
 	}
-	profileEnv, err := strictWorkerProfileEnvironment(profileDir)
+	profileEnv, err := strictWorkerProfileEnvironment(options.profileDir)
 	if err != nil {
 		return err
 	}
-	runtimeDir := filepath.Join(strictWorkspaceRuntimeBase(), strictWorkspaceID(workspace))
+	runtimeDir := strictRuntimeDirectory(workspace)
 	privateStateHome, err := prepareStrictWorkspaceHome(runtimeDir)
 	if err != nil {
 		return err
+	}
+	if options.profileDir == "" && options.resumeID != "" {
+		switch options.resumeCLI {
+		case "codex":
+			err = importStrictCodexTranscript(privateStateHome, options.resumeID)
+		case "claude":
+			err = copyStrictClaudeTranscript(filepath.Join(privateStateHome, ".claude"), cwd, options.resumeID)
+		}
+		if err != nil {
+			return fmt.Errorf("restore strict workspace native session: %w", err)
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {

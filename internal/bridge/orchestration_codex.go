@@ -453,7 +453,7 @@ func (m *OrchestrationManager) runCodexExecAttempt(ctx context.Context, payload 
 	if err := isolateAutomationEntrypoint(cmd, "codex", cwd); err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, runtime.dir); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd, strictWorkspaceCommandOptions{profileDir: runtime.dir, resumeCLI: "codex", resumeID: threadID}); err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
 	}
 	stdout, err := cmd.StdoutPipe()

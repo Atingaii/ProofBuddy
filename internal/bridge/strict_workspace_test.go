@@ -40,7 +40,7 @@ func TestStrictWorkspaceCommandUsesCanonicalBoundRoot(t *testing.T) {
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, ""); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(cmd.Args, " ")
@@ -50,7 +50,7 @@ func TestStrictWorkspaceCommandUsesCanonicalBoundRoot(t *testing.T) {
 
 	outsideCmd := exec.Command("/bin/true")
 	outsideCmd.Dir = outside
-	if err := configureStrictWorkspaceCommand(outsideCmd, &cfg, outside, ""); err == nil || !strings.Contains(err.Error(), "outside bound workspace") {
+	if err := configureStrictWorkspaceCommand(outsideCmd, &cfg, outside, strictWorkspaceCommandOptions{}); err == nil || !strings.Contains(err.Error(), "outside bound workspace") {
 		t.Fatalf("outside cwd error = %v", err)
 	}
 }
@@ -65,7 +65,7 @@ func TestStrictWorkspaceCommandDisabledLeavesExistingRunnersUntouched(t *testing
 	wantArgs := append([]string(nil), cmd.Args...)
 	wantEnv := append([]string(nil), cmd.Env...)
 
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, "/outside/does-not-need-to-exist", ""); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, "/outside/does-not-need-to-exist", strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if cmd.Path != wantPath || !reflect.DeepEqual(cmd.Args, wantArgs) || !reflect.DeepEqual(cmd.Env, wantEnv) || cmd.Dir != "/legacy/workspace" {
@@ -114,7 +114,7 @@ func TestStrictWorkspaceCommandPreservesRealHomeAndXDGConfig(t *testing.T) {
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/true")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, ""); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	env := "\n" + strings.Join(cmd.Env, "\n") + "\n"
@@ -143,7 +143,7 @@ func TestStrictWorkspaceCommandPreservesRealHomeAndXDGConfig(t *testing.T) {
 	}
 	profileCmd := exec.Command("/bin/true")
 	profileCmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(profileCmd, &cfg, workspace, profileDir); err != nil {
+	if err := configureStrictWorkspaceCommand(profileCmd, &cfg, workspace, strictWorkspaceCommandOptions{profileDir: profileDir}); err != nil {
 		t.Fatal(err)
 	}
 	if env := commandEnvValues(profileCmd, "CODEX_HOME"); env["CODEX_HOME"] != profileHome {
@@ -745,7 +745,7 @@ func TestConfiguredStrictWorkspaceRunsPATHToolWithoutExposingSiblingProject(t *t
 	cfg.Bridge.StrictWorkspace = true
 	cmd := exec.Command("/bin/sh", "-c", "first-run-tool")
 	cmd.Dir = workspace
-	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, ""); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, &cfg, workspace, strictWorkspaceCommandOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	helperArgs := append([]string{"-test.run=TestStrictWorkspaceSandboxHelper", "--"}, cmd.Args[2:]...)

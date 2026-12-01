@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -393,6 +394,10 @@ func writeRootFile(root *os.Root, path string, data []byte, mode os.FileMode) er
 }
 
 func copyRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode) error {
+	return installRootFile(root, path, source, mode, true)
+}
+
+func installRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode, replace bool) error {
 	dir := filepath.Dir(path)
 	if err := root.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -413,6 +418,13 @@ func copyRootFile(root *os.Root, path string, source io.Reader, mode os.FileMode
 		err = closeErr
 	}
 	if err != nil {
+		return err
+	}
+	if !replace {
+		err := root.Link(name, path)
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
 		return err
 	}
 	return root.Rename(name, path)

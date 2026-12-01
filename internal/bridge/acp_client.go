@@ -67,7 +67,7 @@ func startACPClient(ctx context.Context, command string, args []string, cwd stri
 	if env != nil {
 		cmd.Env = bridgeChildEnvironment(env)
 	}
-	if err := configureStrictWorkspaceCommand(cmd, cfg, cwd, ""); err != nil {
+	if err := configureStrictWorkspaceCommand(cmd, cfg, cwd, strictWorkspaceCommandOptions{}); err != nil {
 		return nil, err
 	}
 	stdin, err := cmd.StdinPipe()
