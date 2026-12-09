@@ -102,7 +102,7 @@ Install these tools before building:
 
 ### Build from source
 
-Clone the `paper-v1.0` tag and build the embedded web UI together with the Go binary:
+The default `main` branch hosts this paper artifact, and the latest release tag `paper-v1.0` pins the release snapshot. Clone the `paper-v1.0` tag and build the embedded web UI together with the Go binary:
 
 ```bash
 git clone --branch paper-v1.0 https://github.com/Atingaii/ProofBuddy.git proofbridge
@@ -226,9 +226,9 @@ See the repository reference for additional configuration and operational checks
 
 ### Snapshot and provenance
 
-- **Fixed implementation snapshot (for citation).** [`0e2e351187a525025ab8278a0fc5b8bf532851f6`](https://github.com/Atingaii/ProofBuddy/tree/0e2e351187a525025ab8278a0fc5b8bf532851f6), the author-corrected paper-branch commit.
+- **Fixed implementation snapshot (for citation).** [`0e2e351187a525025ab8278a0fc5b8bf532851f6`](https://github.com/Atingaii/ProofBuddy/tree/0e2e351187a525025ab8278a0fc5b8bf532851f6), the author-corrected implementation commit on `main`.
 - **Source provenance.** `9e538062e705119480b8db72abeb991a4ae770e0`, the original commit whose Git tree matches `0e2e351187a525025ab8278a0fc5b8bf532851f6` identically.
-- **Release package.** [`paper-v1.0`](https://github.com/Atingaii/ProofBuddy/releases/tag/paper-v1.0), packaging the implementation snapshot together with this documentation.
+- **Latest release.** [`paper-v1.0`](https://github.com/Atingaii/ProofBuddy/releases/tag/paper-v1.0) (published as the repository's **Latest** release at [`c0f0c2316e30aca5381fde78e1ce1ed57f2de0e0`](https://github.com/Atingaii/ProofBuddy/tree/c0f0c2316e30aca5381fde78e1ce1ed57f2de0e0)), packaging the fixed implementation snapshot together with the paper documentation.
 
 ```bibtex
 @software{proofbridge_paper_v1_0,

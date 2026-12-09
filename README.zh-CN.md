@@ -102,7 +102,7 @@ flowchart LR
 
 ### 从源码构建
 
-克隆 `paper-v1.0` 标签，并构建内嵌网页前端与 Go 二进制文件：
+默认 `main` 分支即对应本论文版本，最新正式发布标签 `paper-v1.0` 固定了该发布快照。克隆 `paper-v1.0` 标签并构建内嵌网页前端与 Go 二进制文件：
 
 ```bash
 git clone --branch paper-v1.0 https://github.com/Atingaii/ProofBuddy.git proofbridge
@@ -226,9 +226,9 @@ Bridge 会自动将 `https://` 转换为 `wss://.../api/agents/connect`。工作
 
 ### 快照与来源溯源
 
-- **固定实现快照（建议引用）。** [`0e2e351187a525025ab8278a0fc5b8bf532851f6`](https://github.com/Atingaii/ProofBuddy/tree/0e2e351187a525025ab8278a0fc5b8bf532851f6)，已修正提交作者信息的论文分支提交。
+- **固定实现快照（建议引用）。** [`0e2e351187a525025ab8278a0fc5b8bf532851f6`](https://github.com/Atingaii/ProofBuddy/tree/0e2e351187a525025ab8278a0fc5b8bf532851f6)，`main` 分支上已修正提交作者信息的固定实现提交。
 - **原始来源提交。** `9e538062e705119480b8db72abeb991a4ae770e0`，其 Git 树内容与 `0e2e351187a525025ab8278a0fc5b8bf532851f6` 完全一致。
-- **发布归档。** [`paper-v1.0`](https://github.com/Atingaii/ProofBuddy/releases/tag/paper-v1.0)，打包了该实现快照与配套文档。
+- **最新正式发布（Latest Release）。** [`paper-v1.0`](https://github.com/Atingaii/ProofBuddy/releases/tag/paper-v1.0)（对应提交 [`c0f0c2316e30aca5381fde78e1ce1ed57f2de0e0`](https://github.com/Atingaii/ProofBuddy/tree/c0f0c2316e30aca5381fde78e1ce1ed57f2de0e0)），已设为本仓库的 **Latest** Release，打包了该固定实现快照与配套文档。
 
 ```bibtex
 @software{proofbridge_paper_v1_0,
