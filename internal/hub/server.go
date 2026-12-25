@@ -203,7 +203,19 @@ func NewServer(cfg *config.Config, st *store.Store, build BuildInfo) *Server {
 	return s
 }
 
-func (s *Server) Run(ctx context.Context) error {
+// Run shares one Hub across the supplied listeners. With no listeners the
+// legacy configuration supplies the single bind address.
+func (s *Server) Run(ctx context.Context, listeners ...net.Listener) error {
+	if len(listeners) == 0 {
+		listener, err := net.Listen("tcp", s.httpSrv.Addr)
+		if err != nil {
+			return err
+		}
+		listeners = []net.Listener{listener}
+	}
+	for _, ln := range listeners {
+		defer ln.Close()
+	}
 	// Recover only persisted reservations from the previous Hub lifetime. This
 	// must run before requests or dispatchers can create current reservations.
 	if err := s.store.ReconcileAutomationSubmissions(ctx); err != nil {
@@ -219,35 +231,31 @@ func (s *Server) Run(ctx context.Context) error {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(quit)
 
-	listener, err := net.Listen("tcp", s.httpSrv.Addr)
-	if err != nil {
-		return err
-	}
 	// Bridge reconnects can begin as soon as the listener is bound. Do not
 	// terminally recover active work before they get that bounded opportunity.
 	go s.recoverInterruptedRunsAfterGrace(ctx)
 
-	errc := make(chan error, 1)
-	go func() {
-		slog.Info("[hub] listening", "addr", listener.Addr().String())
-		if err := s.httpSrv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	errc := make(chan error, len(listeners))
+	for _, listener := range listeners {
+		go func() {
+			slog.Info("[hub] listening", "addr", listener.Addr().String())
+			err := s.httpSrv.Serve(listener)
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
 			errc <- err
-			return
-		}
-		errc <- nil
-	}()
-
+		}()
+	}
+	var serveErr error
 	select {
 	case <-ctx.Done():
 	case sig := <-quit:
 		slog.Info("[hub] shutdown requested", "signal", sig.String())
-	case err := <-errc:
-		return err
+	case serveErr = <-errc:
 	}
-
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.httpSrv.Shutdown(shutdownCtx)
+	return errors.Join(serveErr, s.httpSrv.Shutdown(shutdownCtx))
 }
 
 func (s *Server) recoverInterruptedRunsAfterGrace(ctx context.Context) {

@@ -48,6 +48,13 @@ in the user's Codex skills directory, together with its `grilling` dependency.
 Use `$grill-me` for a requirements interview; these user-level skills are not
 bundled in this repository. New Codex turns can discover the installed skills.
 
+## Isolated Hub commands
+
+`setup.go:runInstance` handles `start`, `setup` and `serve` before legacy environment loading.
+The private hub.yaml overlays Go defaults. The administrator and signing secret
+are required. The database resolves inside the instance. See [Hub setup](hub-setup.md)
+and [the design](features/hub-setup.md). `acceptance.go:runAcceptance` handles `pair` and `verify`. Test with `go test .`. See the [deployment skill](../deploy/proofbuddy-deploy/SKILL.md).
+
 ## Additional Administrators
 
 The bootstrap username remains an administrator. To grant the same privileges

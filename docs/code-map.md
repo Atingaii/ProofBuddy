@@ -17,6 +17,7 @@ allowlist across authorization, user metadata, and rollout evaluation.
 
 | Area | Files |
 | --- | --- |
+| Hub setup, pairing and acceptance | `setup.go:runInstance`, `setup.go:loadInstance`, `acceptance.go:runAcceptance`, `setup_test.go`, `acceptance_test.go`, [operator guide](hub-setup.md) |
 | CLI entry and subcommands | `main.go` |
 | Config structs/load and explicit environment files | `internal/config/config.go`, `internal/config/load.go:Load`, `internal/config/env_file.go:configurationEnvironment`, `internal/config/duration.go` |
 | User feature rollouts | `internal/rollout/rollout.go:Evaluator`, `internal/hub/server.go:featureEnabled`, `internal/hub/server.go:decorateUser` |

@@ -10,6 +10,7 @@
   <a href="#overview">Overview</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#capabilities">Capabilities</a> ·
+  <a href="#quick-deploy">Quick deploy</a> ·
   <a href="#local-walkthrough">Local walkthrough</a> ·
   <a href="#two-host-deployment">Two-host deployment</a> ·
   <a href="#citation-and-license">Citation and license</a> ·
@@ -19,6 +20,19 @@
 ProofBridge packages a reachable Go **Hub** and a private Go **Bridge** in one executable. The Hub serves the embedded web UI and stores accounts, conversations, and orchestration runs in SQLite. The Bridge runs on your workspace machine, dials outward to the Hub over WebSocket, and invokes local CLI agents and proof toolchains without exposing an inbound port.
 
 In this snapshot, the embedded web UI and CLI help still render the historical name **ProofBuddy**. The build commands below compile the executable as `bin/proofbridge`.
+
+## Quick deploy
+
+With internet access and a build environment, give your terminal-capable agent just the [deployment skill](deploy/proofbuddy-deploy/SKILL.md). It fetches the public main branch. For offline use, include a matching bundle. To build manually, run `make build-all BINARY=bin/proofbuddy`. Choose one command and substitute your address.
+
+| Scope | Command |
+| --- | --- |
+| Local only | `./bin/proofbuddy start 8080` |
+| Direct LAN access | `./bin/proofbuddy start 10.0.0.10:8080` |
+| Public HTTPS | `./bin/proofbuddy start https://hub.example.org` |
+
+Set the administrator password at the hidden prompt. Restart with `./bin/proofbuddy start`. For a trusted LAN or VPN open http://10.0.0.10:8080 directly. HTTPS needs DNS, TLS and a reverse proxy.
+Keep the database and key in `~/.proofbuddy` together. Use `make hub-package` for a native archive in `dist/`. See [installation and verification](docs/deployment.md#new-hub-installation). Existing deployments keep their configuration. The paper-v1.0 walkthrough is separate.
 
 ## Overview
 

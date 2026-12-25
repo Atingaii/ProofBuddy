@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -51,6 +52,13 @@ func run(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(managedIdentity())
 	}
 
+	if cmd == "verify" || cmd == "pair" {
+		return runAcceptance(cmd, args)
+	}
+	if cmd == "start" || cmd == "setup" || cmd == "serve" {
+		return runInstance(cmd, args)
+	}
+
 	cfg, err := config.Load("configs")
 	if err != nil {
 		return err
@@ -62,6 +70,9 @@ func run(args []string) error {
 
 	switch cmd {
 	case "hub":
+		if len(args) > 0 {
+			return errors.New("hub uses legacy configuration and takes no arguments; use serve --dir for setup instances")
+		}
 		return runHub(cfg)
 	case "bridge":
 		return bridge.NewClient(cfg, Version).Run(context.Background())
@@ -301,7 +312,7 @@ func isBoolConnectFlag(arg string) bool {
 	return arg == "-h" || arg == "--help" || arg == "--strict-workspace" || arg == "--managed-updates"
 }
 
-func runHub(cfg *config.Config) error {
+func runHub(cfg *config.Config, listeners ...net.Listener) error {
 	if len(cfg.Auth.JWTSecret) < 32 {
 		return errors.New("auth.jwt_secret must be at least 32 bytes")
 	}
@@ -315,7 +326,7 @@ func runHub(cfg *config.Config) error {
 	}
 
 	srv := hub.NewServer(cfg, st, hub.BuildInfo{Version: Version, BuildTime: BuildTime})
-	return srv.Run(context.Background())
+	return srv.Run(context.Background(), listeners...)
 }
 
 func runUser(cfg *config.Config, args []string) error {
@@ -387,7 +398,16 @@ func printUsage() {
 	fmt.Println(`ProofBuddy
 Remote browser chat + multi-CLI orchestration for Codex/Claude CLIs on a private machine.
 
-Hub (public server):
+New Hub (isolated configuration):
+  codex-bridge start 8080          Create or restart a local Hub on 127.0.0.1:8080
+  codex-bridge start 10.0.0.10:8080  Serve directly on this private IP and loopback
+  codex-bridge start               Restart using saved settings (first run: local 8088)
+  codex-bridge setup --help        Configure a local, lab or HTTPS site
+  codex-bridge serve               Start an existing setup directory
+  codex-bridge pair --endpoint NAME --out FILE   Issue a private Bridge enrollment file
+  codex-bridge verify --endpoint NAME            Check login, Bridge and MCP
+
+Hub (legacy YAML/environment configuration):
   codex-bridge hub                 Run the public Hub server
   codex-bridge user --username u --password p   Create or update a login user
   codex-bridge enroll [--ttl 24h]  Mint an enroll token for a new endpoint
@@ -403,5 +423,5 @@ Endpoint (private machine):
 Internal:
   codex-bridge claude-approval-mcp Claude permission-prompt MCP server (spawned by Bridge)
 
-Configuration is loaded from configs/${APP_ENV:-dev}.yaml, then environment variables.`)
+Legacy configuration is loaded from configs/${APP_ENV:-dev}.yaml, then environment variables.`)
 }

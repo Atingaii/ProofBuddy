@@ -9,3 +9,11 @@ android/
 configs/*.yaml
 configs/*.env
 !configs/*.yaml.example
+
+# Private Hub instances and local walkthrough state
+**/.proofbuddy/
+**/.proofbridge/
+**/hub.yaml
+**/hub.db*
+**/.proofbuddy-pair/
+**/turnstile.yaml

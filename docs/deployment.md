@@ -14,6 +14,28 @@ Browser ──WSS──> Hub (public) <──reverse WS── Bridge (your works
 You always run **one Hub** and **one or more Bridges**. This guide covers the
 common ways to deploy both.
 
+## New Hub installation
+
+Choose one [quick deploy command](../README.md#quick-deploy). The [agent skill](../deploy/proofbuddy-deploy/SKILL.md) is bundled with the native executable, user service and Chinese operator guide by `make hub-package`. Extract the archive into a new directory on a matching OS and architecture.
+
+On first use, `start` creates a private instance (default `~/.proofbuddy`), random JWT secret, SQLite database and administrator. Use a hidden password prompt or pipe a single line from a secret manager via `--password-stdin` (12–72 UTF-8 bytes). Restart with `start` and no arguments. For service installations use `setup --site URL` once, then `serve`. Use the same `--dir` each time.
+
+Local HTTP binds to 127.0.0.1. Private IPv4 HTTP binds the specified interface and loopback on the same port. Keep this inside a trusted LAN/VPN. MCP uses loopback and remote clients can use SSH forwarding. To retain a private reverse proxy, explicitly select `--upstream-port`. Public HTTPS requires DNS, TLS and a reverse proxy forwarding to 127.0.0.1:18089 by default. Validate and merge the generated Caddyfile for proxy deployments. For HTTPS, only the exact /mcp route forwards the backend loopback Host (including port) required by the MCP SDK. Preserve the browser Host on other paths. Existing private proxy configurations keep their original backend.
+
+Login is required. Self-registration defaults to closed. Use `--registration trusted` only for an isolated HTTP trial or pass a private Turnstile YAML path with the three registration fields listed in [the operator guide](hub-setup.md). Use `pair --endpoint NAME --out FILE` to enroll a new Bridge for the administrator. Securely deliver the file to the approved machine and set BRIDGE_TOKEN_FILE. Run `verify --endpoint NAME` to check the UI, login, policy, MCP context and matching online endpoint. Add `--echo` only to create a test conversation on an echo runner. Use `verify --hub-only` to explicitly skip the Bridge. Test the intended browser and MCP client separately.
+
+For the default instance, install the binary as `~/.local/bin/proofbuddy` and the
+[user unit](../deploy/proofbuddy-hub.service) under `~/.config/systemd/user/`.
+Stop the foreground process, run `systemctl --user daemon-reload` and
+`systemctl --user enable --now proofbuddy-hub.service`. Check that the user manager
+persists after logout. Before upgrades, stop the service when idle, back up the
+whole instance and old binary, replace the binary and restart. Restore both together
+for rollback. See the [Chinese operator guide](hub-setup.md) for commands.
+
+The remaining sections cover existing installations, manual operation and special
+builds. Keep existing Hub commands and storage for upgrades. The legacy `user`
+command may reset passwords and reads a separate configuration.
+
 ## Choose a deployment
 
 | Environment | Entry point | MCP |

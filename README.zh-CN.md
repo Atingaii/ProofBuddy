@@ -10,6 +10,7 @@
   <a href="#概述">概述</a> ·
   <a href="#架构与流程">架构与流程</a> ·
   <a href="#核心能力">核心能力</a> ·
+  <a href="#快速部署">快速部署</a> ·
   <a href="#本地复现">本地复现</a> ·
   <a href="#双机部署">双机部署</a> ·
   <a href="#引用与许可">引用与许可</a> ·
@@ -19,6 +20,22 @@
 ProofBridge 将可访问的 Go **Hub** 与私有 Go **Bridge** 打包在同一个可执行文件中。Hub 提供内嵌网页界面，并将账号、会话与编排运行记录保存在 SQLite 中。Bridge 运行在工作区主机上，通过出站 WebSocket 主动连接 Hub，在无需开放入站端口的前提下调用本地 CLI 代理与证明工具链。
 
 在当前代码快照中，内嵌网页界面与 CLI 帮助文本仍显示历史名称 **ProofBuddy**。下文构建命令将可执行文件输出为 `bin/proofbridge`。
+
+## 快速部署
+
+**交给 Agent**。有联网构建环境时，只需把[部署技能 SKILL.md](deploy/proofbuddy-deploy/SKILL.md) 发给能执行终端命令的 Agent，告诉它“帮我把 ProofBuddy 部署到实验室，确认我的电脑能登录、工作机在线、MCP 可用”。密码只在受保护的终端或密码管理器中输入。
+
+**自己启动**。在当前源码目录执行 `make build-all BINARY=bin/proofbuddy`，或直接解压离线包。以下三种场景选一种，地址换成自己的。
+
+| 范围 | 命令 |
+| --- | --- |
+| 仅本机 | `./bin/proofbuddy start 8080` |
+| 实验室内网直接访问 | `./bin/proofbuddy start 10.0.0.10:8080` |
+| 公网 HTTPS | `./bin/proofbuddy start https://hub.example.org` |
+
+首次按提示创建管理员，之后 `./bin/proofbuddy start` 即可重启。内网直接打开 http://10.0.0.10:8080，仅限受控内网或 VPN。公网需启用 DNS、证书和生成的反向代理配置。请保留 `~/.proofbuddy` 下的数据库和密钥。
+
+`make hub-package` 在 `dist/` 下生成同系统、同架构离线包。[部署指南](docs/hub-setup.md)介绍注册、常驻、配对、MCP 验收及升级。旧部署继续使用原配置，下面的论文快照复现步骤可单独使用。
 
 ## 概述
 

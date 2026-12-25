@@ -6,7 +6,7 @@ RELEASE_PLATFORM ?= $(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)
 VERSION ?= dev
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
-.PHONY: help tidy frontend frontend-8088 build build-all bridge-downloads managed-bridge-release portable-package test benchmark-formal-proof doc-lint run-hub run-bridge install clean docker
+.PHONY: help tidy frontend frontend-8088 build build-all hub-package bridge-downloads managed-bridge-release portable-package test benchmark-formal-proof doc-lint run-hub run-bridge install clean docker
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -25,6 +25,13 @@ build: ## Build the Go binary (assumes frontend is already built)
 	CGO_ENABLED=0 $(GO) build -ldflags "-s -w" -o $(BINARY) .
 
 build-all: frontend build ## Build the frontend then the Go binary
+
+hub-package: frontend ## Bundle the native Hub, user service and operator guide
+	$(MAKE) build BINARY=bin/proofbuddy
+	mkdir -p dist
+	tar -czf "dist/proofbuddy-hub-$(RELEASE_PLATFORM).tar.gz" \
+		bin/proofbuddy deploy/proofbuddy-hub.service deploy/proofbuddy-deploy/SKILL.md \
+		docs/hub-setup.md docs/features/hub-setup.md
 
 bridge-downloads: ## Build Linux and macOS amd64/arm64 endpoint binaries sequentially
 	mkdir -p "$(DOWNLOAD_DIR)"

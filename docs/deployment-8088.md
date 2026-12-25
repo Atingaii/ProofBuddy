@@ -1,5 +1,7 @@
 # 实验室服务器命令行部署
 
+新装普通网站可先看[简化部署](hub-setup.md)。用 `./bin/proofbuddy start 10.0.0.10:8088` 直接启动，网页走指定内网 IP，MCP 走同端口回环，无需 Caddy。下文保留特定前端版本和代理布局的完整复现流程。
+
 默认实验室方式：网页 http://服务器内网IP:8088，Codex/Claude MCP http://127.0.0.1:8088/mcp，
 Skill 来自 GitHub proofbuddy-skill-v1.2.0。该内网方案无需域名或证书；VPN/防火墙限制访问范围。
 文中的 10.0.0.10 是示例，请替换为目标服务器的实际内网/VPN IP。

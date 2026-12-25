@@ -20,6 +20,8 @@ Use this shape:
 Private tickets, scan reports, and operational notes belong in `docs/private/`,
 not in this directory.
 
+New Hub installation and restart [design](hub-setup.md) and [operations](../hub-setup.md).
+
 Public engineering article: [Orchestration design](orchestration-design-article.md).
 
 Native structured questions: [feature contract](native-structured-user-input.md), [v3 regression baseline](native-structured-user-input-regression-plan.md), and [runtime interaction plan awaiting review](native-structured-user-input-runtime-plan.md).
