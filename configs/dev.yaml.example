@@ -51,6 +51,7 @@ bridge:
   sandbox: workspace-write
   approval_policy: never
   strict_workspace: false
+  proof_compile_timeout: 0s  # opt in per compiler, e.g. 1h
   # Optional non-standard toolchain roots (for example a custom Isabelle
   # installation). Strict mode exposes these paths read-only.
   strict_workspace_read_only: []

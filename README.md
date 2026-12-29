@@ -101,6 +101,8 @@ This snapshot implements the capabilities below.
 | **Approvals and isolation** | Endpoints support browser approval (`review-required`), automatic execution (`auto-execute`), and fail-closed Linux Landlock workspace isolation (`BRIDGE_STRICT_WORKSPACE=true`). Active orchestration runs support queued or steering live input and negotiated native structured questions over the run WebSocket. |
 | **Account isolation and MCP** | Hub isolates endpoints, sessions, runs, and encrypted model presets per user in one SQLite database. Hub also exposes an optional authenticated Streamable HTTP MCP endpoint at `/mcp` for terminal submissions. Browser chat and orchestration do not require it. |
 
+Append `--proof-compile-timeout 1h` to the Bridge `connect` command to [limit each proof compiler invocation](docs/features/proof-compile-timeout.md) in formal-proof workers. This also protects common compiler pipelines in Claude Code’s Bash tool. The default is off.
+
 ## Local walkthrough
 
 This walkthrough builds `bin/proofbridge` from source and verifies the Hub, Bridge, and browser UI locally using the `echo` runner. No external model accounts, API keys, mail servers, or public domains are required.

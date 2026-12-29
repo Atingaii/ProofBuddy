@@ -32,6 +32,15 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "proof-pipeline-hook" {
+		if err := bridge.RunProofPipelineHook(os.Stdin, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "proof-compile" {
+		os.Exit(bridge.RunProofCompiler(os.Args[2:]))
+	}
 	if err := run(os.Args[1:]); err != nil {
 		if errors.Is(err, bridge.ErrReleaseDrained) {
 			os.Exit(bridgeupdate.DrainedExit)
@@ -129,6 +138,7 @@ func runConnectMode(cfg *config.Config, args []string, instance string) error {
 	machineID := fs.String("machine-id", "", "existing machine id to write before connecting")
 	sandbox := fs.String("sandbox", cfg.Bridge.Sandbox, "runner sandbox")
 	approvalPolicy := fs.String("approval-policy", cfg.Bridge.ApprovalPolicy, "runner approval policy")
+	fs.Var(&cfg.Bridge.ProofCompileTimeout, "proof-compile-timeout", "per-compiler timeout for formal proof workers (e.g. 5m, 0 disables)")
 	strictWorkspace := fs.Bool("strict-workspace", cfg.Bridge.StrictWorkspace, "restrict managed CLI processes to the configured workspace")
 	token, flagArgs, err := normalizeConnectArgs(args)
 	if err != nil {

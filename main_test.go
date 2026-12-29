@@ -34,6 +34,7 @@ func TestNormalizeConnectArgsHandlesStrictWorkspaceBoolean(t *testing.T) {
 		"--sandbox", "workspace-write",
 		"--approval-policy", "never",
 		"--strict-workspace",
+		"--proof-compile-timeout", "5m",
 		"--cwd", "/repo",
 		"--name", "strict-agent",
 		"enr_test",

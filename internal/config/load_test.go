@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestLoadAdditionalAdministrators(t *testing.T) {
@@ -40,5 +41,29 @@ func TestApplyEnvStrictWorkspace(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.Bridge.StrictWorkspaceReadOnly, want) {
 		t.Fatalf("strict read-only paths = %#v, want %#v", cfg.Bridge.StrictWorkspaceReadOnly, want)
+	}
+}
+
+func TestProofCompileTimeoutConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_BRIDGE_CONFIG_DIR", dir)
+	t.Setenv("APP_ENV", "dev")
+	if Default().Bridge.ProofCompileTimeout.Duration != 0 {
+		t.Fatal("timeout must be opt-in")
+	}
+	for _, tc := range []struct {
+		value   string
+		want    time.Duration
+		invalid bool
+	}{
+		{"0", 0, false}, {"5m", 5 * time.Minute, false}, {"-1s", 0, true}, {"30", 0, true}, {"300000000", 0, true}, {"0.1ns", 0, true}, {"0s", 0, false}, {"oops", 0, true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "dev.yaml"), []byte("bridge:\n  proof_compile_timeout: "+tc.value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(dir)
+		if (err != nil) != tc.invalid || err == nil && cfg.Bridge.ProofCompileTimeout.Duration != tc.want {
+			t.Fatalf("proof_compile_timeout %q returned %v", tc.value, err)
+		}
 	}
 }

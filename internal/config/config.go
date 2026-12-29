@@ -88,6 +88,7 @@ type BridgeConfig struct {
 	// Bridges; the default remains enabled.
 	DurableTaskGraph    bool                      `yaml:"durable_task_graph"`
 	MaxSessions         int                       `yaml:"max_sessions"`
+	ProofCompileTimeout CompileTimeout            `yaml:"proof_compile_timeout"`
 	LongCommandObserver LongCommandObserverConfig `yaml:"long_command_observer"`
 	ACP                 ACPConfig                 `yaml:"acp"`
 }

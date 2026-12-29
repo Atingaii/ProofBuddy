@@ -315,6 +315,8 @@ round contains only verifier invocation errors. A newer user instruction is
 evaluated under its own input version. See
 [the audit contract](features/audit-timeout-and-final-evidence.md) and
 [ADR-032](adr/032-audit-timeout-and-reuse.md).
+Separately, a private Bridge may [limit individual worker compilations](adr/034-proof-compile-timeout.md). An expired tool returns to the current CLI and cannot establish a verdict.
+
 Final rounds still verify; budget exhaustion is `max-turns` with a
 blocked conclusion unless independently verified. Bounded source/usage/blocker
 observations persist in graph JSON across internal rounds, reset on a new user

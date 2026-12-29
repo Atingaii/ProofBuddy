@@ -510,6 +510,12 @@ configured delay. Claude Code can receive a tagged stream-input note when the
 stream-input side channel is active; Codex currently records the same note in
 the browser timeline without injecting stdin.
 
+Set `bridge.proof_compile_timeout: 1h` in Bridge YAML or append
+`--proof-compile-timeout 1h` to `connect`. A flag overrides YAML. Use `0`
+to disable (default) or a duration with units of at least 1ms. This requires
+an updated Bridge and a new worker. The [per-compiler timeout](features/proof-compile-timeout.md)
+is independent of the long-command observer and verifier deadline.
+
 Orchestration native context compaction is also opt-in from the browser
 orchestration panel. The `after-turn` setting is persisted per run. Codex uses
 the app-server `thread/compact/start` native RPC after successful business

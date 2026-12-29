@@ -165,7 +165,7 @@ func explicitShellTimeout(command string) (time.Duration, bool) {
 		if token != "timeout" || !timeoutTokenAtCommandBoundary(fields, index) {
 			continue
 		}
-		if duration, ok := parseTimeoutInvocation(fields[index+1:]); ok {
+		if duration, _, ok := parseTimeoutInvocation(fields[index+1:]); ok {
 			return duration, true
 		}
 	}
@@ -186,7 +186,7 @@ func timeoutTokenAtCommandBoundary(fields []string, index int) bool {
 		strings.HasSuffix(previous, "(")
 }
 
-func parseTimeoutInvocation(fields []string) (time.Duration, bool) {
+func parseTimeoutInvocation(fields []string) (time.Duration, int, bool) {
 	var killAfter time.Duration
 	for index := 0; index < len(fields); index++ {
 		token := trimShellToken(fields[index])
@@ -196,18 +196,18 @@ func parseTimeoutInvocation(fields []string) (time.Duration, bool) {
 		case strings.HasPrefix(token, "--kill-after="):
 			value, ok := parseGNUTimeoutDuration(strings.TrimPrefix(token, "--kill-after="))
 			if !ok {
-				return 0, false
+				return 0, 0, false
 			}
 			killAfter = value
 			continue
 		case token == "--kill-after" || token == "-k":
 			index++
 			if index >= len(fields) {
-				return 0, false
+				return 0, 0, false
 			}
 			value, ok := parseGNUTimeoutDuration(trimShellToken(fields[index]))
 			if !ok {
-				return 0, false
+				return 0, 0, false
 			}
 			killAfter = value
 			continue
@@ -216,20 +216,20 @@ func parseTimeoutInvocation(fields []string) (time.Duration, bool) {
 		case token == "--signal" || token == "-s":
 			index++
 			if index >= len(fields) {
-				return 0, false
+				return 0, 0, false
 			}
 			continue
 		case strings.HasPrefix(token, "-"):
-			return 0, false
+			return 0, 0, false
 		default:
 			value, ok := parseGNUTimeoutDuration(token)
 			if !ok || value <= 0 {
-				return 0, false
+				return 0, 0, false
 			}
-			return value + killAfter, true
+			return value + killAfter, index + 1, true
 		}
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 func parseGNUTimeoutDuration(value string) (time.Duration, bool) {

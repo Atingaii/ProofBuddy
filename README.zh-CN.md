@@ -104,6 +104,8 @@ flowchart LR
 | **审批、隔离与实时输入** | 端点支持网页确认审批（`review-required`）、自动执行（`auto-execute`），以及 Linux 上默认拒绝的 Landlock 工作区隔离（`BRIDGE_STRICT_WORKSPACE=true`）。运行中的编排支持通过 WebSocket 发送排队或即时引导指令，并支持协商后的原生结构化提问。 |
 | **账号隔离与可选 MCP** | Hub 在单个 SQLite 数据库中按用户隔离端点、对话会话、编排运行与加密模型预设。Hub 同时在 `/mcp` 提供可选的受鉴权 Streamable HTTP MCP 入口用于终端提交任务。浏览器对话与编排不依赖该入口。 |
 
+在 Bridge 的 `connect` 命令末尾添加 `--proof-compile-timeout 1h`，即可为 `formal-proof` 工作器设置[单次编译超时](docs/features/proof-compile-timeout.md)。默认关闭。超时后编译器会返回失败提示，模型可以修改证明后重试。启用后，Claude Code 的 Bash 工具也会保留常见编译管道的失败状态。
+
 ## 本地复现
 
 本流程从源码构建 `bin/proofbridge`，并使用 `echo` 运行器在单机上完成 Hub、Bridge 与浏览器端到端验证，不需要任何外部模型账号、API 密钥、邮件服务或公网域名。

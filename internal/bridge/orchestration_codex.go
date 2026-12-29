@@ -20,6 +20,7 @@ type orchestrationCodexSession struct {
 	mode               string
 	loaded             bool
 	profileFingerprint string
+	compileLimit       time.Duration
 }
 
 type orchestrationMaintenanceResult struct {
@@ -199,7 +200,7 @@ func (m *OrchestrationManager) ensureCodexInteractiveSessionLocked(ctx context.C
 	workerSlot = normalizeCodexWorkerSlot(workerSlot)
 	if codex := session.codexSessionLocked(workerSlot); codex != nil && codex.client != nil && codex.threadID != "" {
 		state.setCodexThreadID(workerSlot, codex.threadID)
-		if codex.profileFingerprint != runtime.fingerprint {
+		if codex.profileFingerprint != runtime.fingerprint || codex.compileLimit != proofCompileLimit(m.cfg, payload.Profile) {
 			// A new process adopts the changed process-local settings, while
 			// resuming the same native thread and leaving role/turn rules intact.
 			codex.client.closeWithTimeout(appServerPrepareCloseTimeout)
@@ -235,6 +236,7 @@ func (m *OrchestrationManager) ensureCodexInteractiveSessionLocked(ctx context.C
 	}
 	runner := NewCodexAppServerRunner(m.cfg)
 	req := RunnerRequest{
+		WorkerProfile:   payload.Profile,
 		ManagedWorker:   true,
 		RemoteThreadID:  state.codexThreadID(workerSlot),
 		RunID:           payload.RunID,
@@ -286,7 +288,7 @@ func (m *OrchestrationManager) ensureCodexInteractiveSessionLocked(ctx context.C
 		client.resolvedModel = appServerResolvedModel(res)
 		mode = "codex-interactive-resume"
 	}
-	codex := &orchestrationCodexSession{client: client, threadID: threadID, mode: mode, loaded: true, profileFingerprint: runtime.fingerprint}
+	codex := &orchestrationCodexSession{client: client, threadID: threadID, mode: mode, loaded: true, profileFingerprint: runtime.fingerprint, compileLimit: proofCompileLimit(m.cfg, payload.Profile)}
 	session.setCodexSessionLocked(workerSlot, codex)
 	state.setCodexThreadID(workerSlot, threadID)
 	return codex, nil
@@ -449,9 +451,11 @@ func (m *OrchestrationManager) runCodexExecAttempt(ctx context.Context, payload 
 	if err := isolateAutomationEntrypoint(cmd, "codex", cwd); err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd); err != nil {
+	cleanup, err := configureProofWorker(cmd, m.cfg, cwd, payload.Profile)
+	if err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
 	}
+	defer cleanup()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return codexExecAttempt{threadID: threadID, err: err}
@@ -600,6 +604,7 @@ func (m *OrchestrationManager) runCodexAppServerWithThread(ctx context.Context, 
 		return "", nil, threadID, "codex-profile-error", runtimeErr
 	}
 	req := RunnerRequest{
+		WorkerProfile: payload.Profile,
 		ManagedWorker: true,
 		LiveInput:     m.liveInputFor(payload.RunID),
 		OnNativeIdentity: func(id, model string) {

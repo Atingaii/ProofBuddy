@@ -22,6 +22,7 @@ import (
 )
 
 type orchestrationClaudeSession struct {
+	compileLimit   time.Duration
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	stdout         *bufio.Reader
@@ -64,6 +65,17 @@ func claudeSessionExited(claude *orchestrationClaudeSession) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func (claude *orchestrationClaudeSession) close() {
+	_ = claude.stdin.Close()
+	if !claudeSessionExited(claude) && claude.cmd != nil && claude.cmd.Process != nil {
+		_ = terminateProcessGroup(claude.cmd.Process.Pid)
+	}
+	waitClaudeSessionExit(claude)
+	if claude.release != nil {
+		claude.release()
 	}
 }
 
@@ -131,11 +143,18 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 		return "", nil, "claude-profile-error", err
 	}
 	session.mu.Lock()
-	// Hub can remember that a previous Claude turn completed after this Bridge
-	// process has restarted. Only resume when the actual Claude transcript is
-	// present in this Bridge process's HOME and project directory.
+	// A follow-up may change the profile. Refresh this slot's PATH only,
+	// retaining the transcript and native ID for the ordinary resume check.
+	resumeDir := runtime.claudeConfigDir()
+	if current := session.claudeSessionLocked(workerSlot); current != nil && current.compileLimit != proofCompileLimit(m.cfg, payload.Profile) {
+		if resumeDir == "" && current.cmd != nil {
+			resumeDir = commandEnvValues(current.cmd, "CLAUDE_CONFIG_DIR")["CLAUDE_CONFIG_DIR"]
+		}
+		session.setClaudeSessionLocked(workerSlot, nil)
+		current.close()
+	}
 	transcriptMissing := false
-	if state.claudeStarted(workerSlot) && !claudeSessionAvailableForResumeLocked(session, workerSlot, state.claudeSessionID(workerSlot), runtime) {
+	if state.claudeStarted(workerSlot) && !claudeSessionAvailableForResumeLocked(session, workerSlot, state.claudeSessionID(workerSlot), resumeDir) {
 		state.setClaudeStarted(workerSlot, false)
 		state.ClaudeResumeMode = "claude-new-after-transcript-miss"
 		transcriptMissing = true
@@ -211,9 +230,8 @@ func (m *OrchestrationManager) runClaudeInteractiveSlot(ctx context.Context, pay
 }
 
 // claudeSessionAvailableForResumeLocked runs while session.mu is held. The
-// immutable worker runtime is supplied by the caller to avoid recursively
-// acquiring that mutex when resolving an isolated Claude config directory.
-func claudeSessionAvailableForResumeLocked(session *orchestrationNativeSession, workerSlot, sessionID string, runtime orchestrationWorkerRuntime) bool {
+// caller resolves the private config directory before checking transcripts.
+func claudeSessionAvailableForResumeLocked(session *orchestrationNativeSession, workerSlot, sessionID, configDir string) bool {
 	if session != nil && session.claudeSessionLocked(workerSlot) != nil && !claudeSessionExited(session.claudeSessionLocked(workerSlot)) {
 		return true
 	}
@@ -221,7 +239,7 @@ func claudeSessionAvailableForResumeLocked(session *orchestrationNativeSession, 
 	if session != nil {
 		cwd = session.cwd
 	}
-	ok, _ := verifyClaudeTranscript(claudeSessionFilePathForConfig(cwd, sessionID, runtime.claudeConfigDir()), sessionID)
+	ok, _ := verifyClaudeTranscript(claudeSessionFilePathForConfig(cwd, sessionID, configDir), sessionID)
 	return ok
 }
 
@@ -282,10 +300,16 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		releaseApprovalServer()
 		return nil, err
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, cwd); err != nil {
+	cleanup, err := configureClaudeProofWorker(cmd, m.cfg, cwd, payload.Profile)
+	if err != nil {
 		releaseApprovalServer()
 		return nil, err
 	}
+	defer func() {
+		if cmd.Process == nil {
+			cleanup()
+		}
+	}()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		releaseApprovalServer()
@@ -307,6 +331,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 		mode = "claude-interactive-resume"
 	}
 	claude := &orchestrationClaudeSession{
+		compileLimit:   proofCompileLimit(m.cfg, payload.Profile),
 		cmd:            cmd,
 		stdin:          &lockedClaudeInput{WriteCloser: stdin},
 		stdout:         bufio.NewReaderSize(stdout, 64*1024),
@@ -319,6 +344,7 @@ func (m *OrchestrationManager) ensureClaudeInteractiveSessionLocked(ctx context.
 	}
 	go func(c *orchestrationClaudeSession) {
 		_ = c.cmd.Wait()
+		cleanup()
 		close(c.exited)
 	}(claude)
 	session.setClaudeSessionLocked(workerSlot, claude)
@@ -383,9 +409,11 @@ func (m *OrchestrationManager) runClaudeWithSessionAttempt(ctx context.Context, 
 	if err := isolateAutomationEntrypoint(cmd, "claude", m.cwd(payload)); err != nil {
 		return "", nil, err
 	}
-	if err := configureStrictWorkspaceCommand(cmd, m.cfg, m.cwd(payload)); err != nil {
+	cleanup, err := configureClaudeProofWorker(cmd, m.cfg, m.cwd(payload), payload.Profile)
+	if err != nil {
 		return "", nil, err
 	}
+	defer cleanup()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", nil, err

@@ -83,6 +83,7 @@ type SessionHandle struct {
 
 type RunnerRequest struct {
 	ManagedWorker  bool
+	WorkerProfile  string
 	LiveInput      *liveInputMailbox
 	LiveInputReady <-chan struct{}
 	SID            string

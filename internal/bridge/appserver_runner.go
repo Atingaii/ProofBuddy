@@ -169,9 +169,19 @@ func (r *CodexAppServerRunner) startWithArgs(ctx context.Context, req RunnerRequ
 			return nil, err
 		}
 	}
-	if err := configureStrictWorkspaceCommand(cmd, r.cfg, cwd); err != nil {
+	var profile string
+	if req.ManagedWorker {
+		profile = req.WorkerProfile
+	}
+	cleanup, err := configureProofWorker(cmd, r.cfg, cwd, profile)
+	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if cmd.Process == nil {
+			cleanup()
+		}
+	}()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -188,6 +198,7 @@ func (r *CodexAppServerRunner) startWithArgs(ctx context.Context, req RunnerRequ
 		return nil, err
 	}
 	client := &appServerClient{
+		releasePath: cleanup,
 		cmd:         cmd,
 		stdin:       stdin,
 		pending:     make(map[int64]chan appServerResponse),
@@ -1284,6 +1295,7 @@ func approvalResponseFor(method, decision string) any {
 }
 
 type appServerClient struct {
+	releasePath           func()
 	resolvedModel         string // Set by thread preparation before consuming turn events.
 	cmd                   *exec.Cmd
 	stdin                 io.WriteCloser
@@ -1724,6 +1736,9 @@ func (c *appServerClient) waitProcess() <-chan struct{} {
 	c.wait.Do(func() {
 		go func() {
 			_ = c.cmd.Wait()
+			if c.releasePath != nil {
+				c.releasePath()
+			}
 			close(c.waitDone)
 		}()
 	})
